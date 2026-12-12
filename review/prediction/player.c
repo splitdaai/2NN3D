@@ -66,7 +66,9 @@ static prediction_t client;
 static prediction_buffer_t server;
 static player_t live, actual;
 static stream_t tx, rx;
+#ifdef __EMSCRIPTEN__
 static scene_t display;
+#endif
 static ease_spring_vec_t offset;
 static vec3_t drawn;
 #ifndef __EMSCRIPTEN__
