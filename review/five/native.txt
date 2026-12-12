@@ -1,0 +1,40 @@
+Running core_tests
+ok
+Exit=0
+Running replay
+Tick 60 hash 727ddbef16f77a89 expected 727ddbef16f77a89
+Tick 120 hash c4eda6704cf5dade expected c4eda6704cf5dade
+Tick 180 hash 8a2546cb18103a92 expected 8a2546cb18103a92
+Tick 240 hash 747550afef60c694 expected 747550afef60c694
+Tick 300 hash 67200fd2e9d37bd3 expected 67200fd2e9d37bd3
+Matched 300 raw step hashes across frame schedules. Changed input diverged.
+Exit=0
+Running properties A
+Property seed 0x13579bdf
+Scene removals 319, slot reuses 319, children 187, live resolves 426, stale resolves 96, stale after reuse 75
+Physics airborne 1876, landings 308, at speed cap 1576, spheres 14, boxes 18
+Math non-unit inputs 512, vectors changed by rotation 512
+Exit=0
+Running properties B
+Property seed 0x2468ace1
+Scene removals 313, slot reuses 313, children 169, live resolves 420, stale resolves 92, stale after reuse 79
+Physics airborne 1978, landings 293, at speed cap 1632, spheres 19, boxes 13
+Math non-unit inputs 512, vectors changed by rotation 512
+Exit=0
+Running properties C
+Property seed 0xc001d00d
+Scene removals 333, slot reuses 333, children 171, live resolves 371, stale resolves 140, stale after reuse 111
+Physics airborne 1762, landings 159, at speed cap 1602, spheres 18, boxes 14
+Math non-unit inputs 512, vectors changed by rotation 512
+Exit=0
+Running loop
+7964 of 10000 delivered (expected 80% +/- 2%), delay 3..8 ms, repeat hash ba52fc3db72ad09c
+10000 duplicate arrivals, 9915 arrivals behind a later datagram
+Exit=0
+Running corpus
+Exit=0
+Running course
+Exit=0
+Running codec
+SHA-1 vectors, HTTP upgrade and binary frame checks passed
+Exit=0

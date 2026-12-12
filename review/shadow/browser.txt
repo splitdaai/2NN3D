@@ -1,0 +1,78 @@
+Renderer WebKit WebGL
+Viewport 320 x 180
+PASS all off, draw calls (got 2, expected 2)
+PASS all off, triangles (got 24, expected 24)
+PASS all off, program binds (got 1, expected 1)
+PASS all off, texture binds (got 2, expected 2)
+PASS all off, GPU timing available (got 0, expected 0)
+PASS all off, foreground pixels (37238)
+PASS shadows (549)
+PASS open slope changes (0)
+PASS crest changes (0)
+PASS cast shadow red drop (38)
+PASS partial shadow pixels (0)
+PASS pixels brightened by shadows (0)
+PASS repeat after bypass (0)
+PASS filtered shadows (561)
+PASS open slope changes (0)
+PASS crest changes (0)
+PASS cast shadow red drop (38)
+PASS partial shadow pixels (36)
+PASS pixels brightened by shadows (0)
+PASS all off, draw calls (got 2, expected 2)
+PASS all off, triangles (got 24, expected 24)
+PASS all off, program binds (got 1, expected 1)
+PASS all off, texture binds (got 2, expected 2)
+PASS all off, GPU timing available (got 0, expected 0)
+PASS repeat after bypass (0)
+PASS fog (36274)
+PASS repeat after bypass (0)
+PASS post-processing (57600)
+PASS grayscale mismatches (0)
+PASS repeat after bypass (0)
+Viewport 160 x 90
+PASS all off, draw calls (got 2, expected 2)
+PASS all off, triangles (got 24, expected 24)
+PASS all off, program binds (got 1, expected 1)
+PASS all off, texture binds (got 2, expected 2)
+PASS all off, GPU timing available (got 0, expected 0)
+PASS all off, foreground pixels (9310)
+PASS shadows (138)
+PASS open slope changes (0)
+PASS crest changes (0)
+PASS cast shadow red drop (38)
+PASS partial shadow pixels (0)
+PASS pixels brightened by shadows (0)
+PASS repeat after bypass (0)
+PASS filtered shadows (139)
+PASS open slope changes (0)
+PASS crest changes (0)
+PASS cast shadow red drop (38)
+PASS partial shadow pixels (6)
+PASS pixels brightened by shadows (0)
+PASS all off, draw calls (got 2, expected 2)
+PASS all off, triangles (got 24, expected 24)
+PASS all off, program binds (got 1, expected 1)
+PASS all off, texture binds (got 2, expected 2)
+PASS all off, GPU timing available (got 0, expected 0)
+PASS repeat after bypass (0)
+PASS fog (9070)
+PASS repeat after bypass (0)
+PASS post-processing (14400)
+PASS grayscale mismatches (0)
+PASS repeat after bypass (0)
+PASS golden (strict): max channel delta 1, 0 pixels above 1
+PASS scene checks (switches 0, golden 0)
+Draws 5 triangles 49 program binds 3 texture binds 6
+Overlay GPU n/a
+PASS overlay panel and text pixels
+Draws 5 triangles 49 program binds 3 texture binds 5
+Overlay GPU n/a
+PASS overlay panel and text pixels
+Draws 5 triangles 49 program binds 3 texture binds 5
+Overlay GPU 10336 ns
+PASS overlay panel and text pixels
+Draws 5 triangles 49 program binds 3 texture binds 5
+Overlay GPU 100480 ns
+PASS overlay panel and text pixels
+PASS renderer checks

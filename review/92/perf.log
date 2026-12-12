@@ -1,0 +1,18 @@
+visibility.c
+mat.c
+vec.c
+Generating Code...
+   Creating library original.lib and object original.exp
+visibility.c
+mat.c
+vec.c
+Generating Code...
+   Creating library engine.lib and object engine.exp
+arbitrary matched 65536 visible 54552
+identity matched 65536 visible 31329
+inside matched 65536 visible 65536
+medians ns 98.61059188842773 9.336185455322266 ratio 10.562192917045467 wins 24
+outside matched 65536 visible 0
+medians ns 32.450294494628906 17.673492431640625 ratio 1.8360997194042736 wins 24
+mixed matched 65536 visible 24373
+medians ns 75.98419189453125 19.994068145751953 ratio 3.800336746910371 wins 24

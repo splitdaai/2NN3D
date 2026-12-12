@@ -1,0 +1,10 @@
+['./this.program', '--self-test', '--grayscale']
+forward delta 0.000 0.000 -9.136
+camera offset 0.000 2.771 6.427
+strafe delta 10.917 0.199 0.064
+crate z 3.173 start 10.000
+HUD panel 15 31 41
+HUD label 255 255 255
+top pixel 190 190 190
+bottom pixel 131 131 131
+self-test ok

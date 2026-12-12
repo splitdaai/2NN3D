@@ -1,0 +1,8 @@
+original-1 native-1 { changed: 0, max: 0, over1: 0 } 
+original-0 native-0 { changed: 0, max: 0, over1: 0 } 
+native-0 native-16 { changed: 0, max: 0, over1: 0 } 
+native-1 native-17 { changed: 39, max: 44, over1: 39 } { minX: 172, minY: 86, maxX: 210, maxY: 105 }
+web-0 web-16 { changed: 0, max: 0, over1: 0 } 
+web-1 web-17 { changed: 39, max: 44, over1: 39 } { minX: 172, minY: 86, maxX: 210, maxY: 105 }
+native-1 web-1 { changed: 0, max: 0, over1: 0 } 
+native-17 web-17 { changed: 0, max: 0, over1: 0 } 

@@ -1,0 +1,4 @@
+New tests with stock mat.c
+FAIL normal rotates positive X to Y
+FAIL normal rotates Y to -X
+FAIL normal stays perpendicular

@@ -1,0 +1,7 @@
+Unchanged public headers: 28
+Matching statuses and raw vertex/index buffers: 1018 {-5: 150, 0: 866, -4: 2}
+crate.obj stock ms 0.03737 new ms 0.04107 ratio 0.91 faster batches 15
+rover.obj stock ms 0.04663 new ms 0.04032 ratio 1.157 faster batches 20
+8x8 stock ms 0.05163 new ms 0.04872 ratio 1.06 faster batches 15
+32x32 stock ms 1.79524 new ms 0.3446 ratio 5.21 faster batches 32
+72x72 stock ms 37.55175 new ms 1.73135 ratio 21.689 faster batches 32
