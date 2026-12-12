@@ -1,6 +1,9 @@
 #ifndef NN_CAMERA_H
 #define NN_CAMERA_H
 
+#include <stdint.h>
+
+#include "nn3d/ease.h"
 #include "nn3d/physics.h"
 #include "nn3d/scene.h"
 
@@ -34,10 +37,45 @@ typedef struct {
     float extension_s; /* Seconds to extend a full boom. Zero restores it instantly. */
 } camera_chase_t;
 
+/* All settings are optional and nonnegative. Zero disables the corresponding effect.
+ * motion_scale in [0,1] controls only shake and field of view. Trauma takes decay_s
+ * seconds to fall from one to zero. shake_rad bounds each axis, shake_m the lateral
+ * displacement. Lead uses planar speed and is capped before spring smoothing.
+ * At full_speed_mps the lens widens by speed_fov_rad, with the given half-life. */
+typedef struct {
+    float motion_scale;
+    float decay_s;
+    float shake_hz;
+    float shake_rad;
+    float shake_m;
+    uint32_t seed;
+    float lead_s;
+    float lead_max_m;
+    float lead_hz;
+    float follow_hz;
+    float speed_fov_rad;
+    float full_speed_mps;
+    float fov_half_life_s;
+} camera_motion_cfg_t;
+
 typedef struct {
     camera_lens_t lens;
     camera_chase_t chase;
+    camera_motion_cfg_t motion;
 } camera_cfg_t;
+
+/* Presentation history. Lead and height use world coordinates. Noise phase is in cycles. */
+typedef struct {
+    bool sampled;
+    vec3_t previous_m;
+    ease_spring_vec_t lead;
+    ease_spring_t height;
+    float fov_rad;
+    double trauma;
+    double phase;
+    vec3_t angles_rad;
+    float shift_m;
+} camera_motion_t;
 
 /* follow.slot is NN_NONE when the camera node is driven on its own.
  * boom_rad lifts the chase arm and stays inside the chase limits. */
@@ -47,6 +85,7 @@ typedef struct {
     nn_ref_t follow;
     float boom_rad;
     float extension; /* Last successful eye distance as a fraction of the full boom. */
+    camera_motion_t motion;
 } camera_t;
 
 /* Optional collision sources. World matrices must be current. */
@@ -65,7 +104,7 @@ vec3_t camera_euler_from_forward(vec3_t forward);
 /* Stores the configuration with the boom at its minimum. Both reference
  * slots start at NN_NONE. Fails with CAMERA_ERR_ARG on NULL, a lens whose planes or
  * field of view are not positive and ordered, reversed boom limits, negative clearance,
- * nonpositive minimum length or zero terrain samples. */
+ * nonpositive minimum length, zero terrain samples or invalid motion settings. */
 camera_status_t camera_init(camera_t *camera, camera_cfg_t cfg);
 
 /* Parents camera_node to follow and switches it to a manual local matrix.
@@ -79,6 +118,9 @@ camera_status_t camera_detach(camera_t *camera, scene_t *scene);
 /* Adds mouse pixels into the chase boom. Positive pixels raise the boom. */
 camera_status_t camera_add_boom(camera_t *camera, float delta_px);
 
+/* Adds a finite nonnegative amount, saturating at one. Attach and detach reset motion. */
+camera_status_t camera_add_trauma(camera_t *camera, float amount);
+
 /* Writes the chase local matrix. No-op while detached. */
 camera_status_t camera_update(camera_t *camera, scene_t *scene);
 
@@ -90,7 +132,11 @@ camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
 /* Retracts immediately to the safe distance. Extends by elapsed_s / extension_s per frame.
  * Terrain can shorten the eye distance below min_length_m. A target at or below terrain
  * clearance has no safe segment: the eye stays on the target with the nominal look direction.
- * A zero elapsed time still handles a new obstacle. Invalid elapsed time returns CAMERA_ERR_ARG. */
+ * Supply frame time. The first frame samples the follow position, then subsequent frames
+ * estimate planar velocity from world displacement. A zero duration samples obstacles
+ * without advancing the motion filters. Use it to prime a freshly attached camera.
+ * Applied motion uses immediate local TRS. An unmodified pose keeps the manual matrix.
+ * Invalid elapsed time returns CAMERA_ERR_ARG. */
 camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obstacles_t obstacles,
                                   float elapsed_s);
 
