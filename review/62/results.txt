@@ -1,0 +1,113 @@
+Native OpenGL run 1
+Scatter 99 samples 11 cells hash 5b7af053
+Renderer Apple M4 Pro
+Alternating textures: 20 draws, 2 binds
+PASS render queue
+Grass 20736 instances 36 cells 3 draws 124556 triangles
+Grass wind changed 16491 pixels, same phase identical 1
+Grass off 32 frames mean 0.025518 ms (one final readback, no swap)
+Grass on 32 frames mean 0.860689 ms (one final readback, no swap)
+Culled field programs 1/1, textures 2/2
+Grass shadow darkened 401 green pixels, 3 draws
+PASS grass field
+PASS renderer checks
+100% tests passed, 0 tests failed out of 34
+
+Native OpenGL run 2
+Renderer Apple M4 Pro
+Alternating textures: 20 draws, 2 binds
+PASS render queue
+Grass 20736 instances 36 cells 3 draws 124556 triangles
+Grass wind changed 16491 pixels, same phase identical 1
+Grass off 32 frames mean 0.015638 ms (one final readback, no swap)
+Grass on 32 frames mean 0.833995 ms (one final readback, no swap)
+Culled field programs 1/1, textures 2/2
+Grass shadow darkened 401 green pixels, 3 draws
+PASS grass field
+PASS renderer checks
+100% tests passed, 0 tests failed out of 1
+
+Native OpenGL run 3
+Renderer Apple M4 Pro
+Alternating textures: 20 draws, 2 binds
+PASS render queue
+Grass 20736 instances 36 cells 3 draws 124556 triangles
+Grass wind changed 16491 pixels, same phase identical 1
+Grass off 32 frames mean 0.014342 ms (one final readback, no swap)
+Grass on 32 frames mean 0.817678 ms (one final readback, no swap)
+Culled field programs 1/1, textures 2/2
+Grass shadow darkened 401 green pixels, 3 draws
+PASS grass field
+PASS renderer checks
+100% tests passed, 0 tests failed out of 1
+
+Chrome WebGL 2 run 1
+Chrome 158.0.8127.108
+ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)
+Renderer WebKit WebGL
+Alternating textures: 20 draws, 2 binds
+PASS render queue
+Grass 20736 instances 36 cells 3 draws 124556 triangles
+Grass wind changed 16491 pixels, same phase identical 1
+Grass off 32 frames mean 0.031250 ms (one final readback, no swap)
+Grass on 32 frames mean 0.843750 ms (one final readback, no swap)
+Culled field programs 1/1, textures 2/2
+Grass shadow darkened 401 green pixels, 3 draws
+PASS grass field
+PASS renderer checks
+
+Chrome WebGL 2 run 2
+Chrome 158.0.8127.108
+ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)
+Renderer WebKit WebGL
+Alternating textures: 20 draws, 2 binds
+PASS render queue
+Grass 20736 instances 36 cells 3 draws 124556 triangles
+Grass wind changed 16491 pixels, same phase identical 1
+Grass off 32 frames mean 0.031250 ms (one final readback, no swap)
+Grass on 32 frames mean 0.437500 ms (one final readback, no swap)
+Culled field programs 1/1, textures 2/2
+Grass shadow darkened 401 green pixels, 3 draws
+PASS grass field
+PASS renderer checks
+
+Chrome WebGL 2 run 3
+Chrome 158.0.8127.108
+ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)
+Renderer WebKit WebGL
+Alternating textures: 20 draws, 2 binds
+PASS render queue
+Grass 20736 instances 36 cells 3 draws 124556 triangles
+Grass wind changed 16491 pixels, same phase identical 1
+Grass off 32 frames mean 0.000000 ms (one final readback, no swap)
+Grass on 32 frames mean 0.468750 ms (one final readback, no swap)
+Culled field programs 1/1, textures 2/2
+Grass shadow darkened 401 green pixels, 3 draws
+PASS grass field
+PASS renderer checks
+
+WebAssembly CTest
+Scatter 99 samples 11 cells hash 5b7af053
+100% tests passed, 0 tests failed out of 20
+
+Rover WebGL 2 with canvas antialias requested in Playwright. GL state sampled during the first instanced draw and after the frame.
+{'samples': 4, 'alphaToCoverage': True, 'restored': True}
+
+Rover before and after both toggles were restored (SHA-256)
+582da66553182fbf6bb4ea8a5c4799b0a8950f32282682e15c569e156811bd47
+
+CPU visibility check, 256 passes over 4,096 cells per run. Each pair lists the previous branch first and the optimized code second.
+478720 visible, 50.19 ns/cell
+478720 visible, 15.38 ns/cell
+478720 visible, 48.72 ns/cell
+478720 visible, 15.18 ns/cell
+478720 visible, 47.07 ns/cell
+478720 visible, 15.13 ns/cell
+478720 visible, 47.03 ns/cell
+478720 visible, 15.19 ns/cell
+478720 visible, 47.01 ns/cell
+478720 visible, 15.21 ns/cell
+
+Native Rover queue tours with the instancing changes
+LOD full cap=0 size=2560x1440 frames=120 triangles=2341908 median_ns=8326375.0 p95_ns=9389375 fine=47 trim=73 box=0
+LOD lean cap=1 size=2560x1440 frames=120 triangles=2283252 median_ns=8343187.0 p95_ns=9303458 fine=0 trim=85 box=35

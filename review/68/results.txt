@@ -1,0 +1,44 @@
+Renderer Apple M4 Pro
+Alternating textures: 20 draws, 2 binds
+Blended centre: 128 0 64
+Cutout gap and board: 0 255
+PASS golden (strict): max channel delta 0, 0 pixels above 1
+PASS renderer checks
+Native capture full frame 1 size 2560x1440 level 0
+Native capture full frame 46 size 2560x1440 level 0
+Native capture full frame 47 size 2560x1440 level 1
+Native capture lean frame 84 size 2560x1440 level 1
+Native capture lean frame 85 size 2560x1440 level 2
+Native 1 LOD full cap=0 size=2560x1440 frames=120 triangles=2341908 median_ns=8318563.0 p95_ns=9753916 fine=47 trim=73 box=0
+Native 1 LOD lean cap=1 size=2560x1440 frames=120 triangles=2283252 median_ns=8328708.0 p95_ns=8765708 fine=0 trim=85 box=35
+Native 2 LOD lean cap=1 size=2560x1440 frames=120 triangles=2283252 median_ns=8330271.0 p95_ns=9220125 fine=0 trim=85 box=35
+Native 2 LOD full cap=0 size=2560x1440 frames=120 triangles=2341908 median_ns=8331417.0 p95_ns=10178041 fine=47 trim=73 box=0
+Native 3 LOD full cap=0 size=2560x1440 frames=120 triangles=2341908 median_ns=8340479.0 p95_ns=10448875 fine=47 trim=73 box=0
+Native 3 LOD lean cap=1 size=2560x1440 frames=120 triangles=2283252 median_ns=8339250.5 p95_ns=9482292 fine=0 trim=85 box=35
+Chrome 158.0.8127.108
+GPU context ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)
+LOD full cap=0 size=2560x1440 frames=120 triangles=2341908 median_ns=17000000.0 p95_ns=17000000 fine=47 trim=73 box=0
+payload full [['rover.data', 559382, 559682], ['rover.html', 19598, 19898], ['rover.js', 192172, 192472], ['rover.wasm', 1103447, 1103747]] total 1874599 transferred 1875799
+Alternating textures: 20 draws, 2 binds
+Blended centre: 128 0 64
+Cutout gap and board: 0 255
+PASS golden (strict): max channel delta 1, 0 pixels above 1
+PASS renderer checks
+WebGL 2 1 LOD full cap=0 size=2560x1440 frames=120 triangles=2341908 median_ns=17000000.0 p95_ns=18000000 fine=47 trim=73 box=0
+WebGL 2 1 LOD lean cap=1 size=2560x1440 frames=120 triangles=2283252 median_ns=17000000.0 p95_ns=18000000 fine=0 trim=85 box=35
+WebGL 2 2 LOD lean cap=1 size=2560x1440 frames=120 triangles=2283252 median_ns=17000000.0 p95_ns=17000000 fine=0 trim=85 box=35
+WebGL 2 2 LOD full cap=0 size=2560x1440 frames=120 triangles=2341908 median_ns=17000000.0 p95_ns=18000000 fine=47 trim=73 box=0
+WebGL 2 3 LOD full cap=0 size=2560x1440 frames=120 triangles=2341908 median_ns=17000000.0 p95_ns=18000000 fine=47 trim=73 box=0
+WebGL 2 3 LOD lean cap=1 size=2560x1440 frames=120 triangles=2283252 median_ns=17000000.0 p95_ns=17000000 fine=0 trim=85 box=35
+WebGL 2 capture full 1 [2560, 1440, 1280, 720, 38]
+WebGL 2 capture full 46 [2560, 1440, 1280, 720, 84]
+WebGL 2 capture full 47 [2560, 1440, 1280, 720, 85]
+WebGL 2 capture lean 84 [2560, 1440, 1280, 720, 122]
+WebGL 2 capture lean 85 [2560, 1440, 1280, 720, 122]
+GPU context ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Pro, Unspecified Version)
+LOD lean cap=1 size=2560x1440 frames=120 triangles=2283252 median_ns=17000000.0 p95_ns=17000000 fine=0 trim=85 box=35
+payload thin [['rover.data', 521693, 521993], ['rover.html', 19598, 19898], ['rover.js', 192106, 192406], ['rover.wasm', 1103274, 1103574]] total 1836671 transferred 1837871
+LOD full cap=1 size=2560x1440 frames=120 triangles=2286612 median_ns=17000000.0 p95_ns=18000000 fine=0 trim=120 box=0
+WebGL 2 base68-web opaque RGBA8 frame 9 bytes 230400 sha256 5bf7ff0cdaf5a2cecc8fc39d9686679e9b6981f11d3cbb39652e739893473018
+WebGL 2 build68-web opaque RGBA8 frame 16 bytes 230400 sha256 5bf7ff0cdaf5a2cecc8fc39d9686679e9b6981f11d3cbb39652e739893473018
+PASS opaque WebGL 2 matches upstream 9d3b198 byte for byte
