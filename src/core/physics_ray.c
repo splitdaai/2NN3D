@@ -1,5 +1,6 @@
 /* physics_ray.c: read-only segment and sphere queries against occupied bodies. */
 
+#include <float.h>
 #include <math.h>
 
 #include "nn3d/physics.h"
@@ -18,6 +19,9 @@ static vec3_t physics_unit(double x, double y, double z);
 /* Clips an entry/exit interval to one box slab and records the latest entry face. */
 static bool physics_clip(physics_interval_t *interval, double start, double delta, double half,
                          vec3_t axis);
+
+/* Sphere entry from a relative start. A negative fraction or one past the end is a miss. */
+static double physics_sphere_entry(double x, double y, double z, vec3_t delta, double radius);
 
 /* Finds the first intersection in [0,1]. The caller initializes the interval. */
 static bool physics_find_hit(physics_interval_t *interval, physics_ray_t ray,
@@ -56,9 +60,7 @@ physics_status_t physics_cast_segment_hit(physics_segment_hit_t *out, const phys
             return PHYSICS_ERR_SCENE;
         if (node == ray.ignore_node)
             continue;
-        vec3_t center;
-        if (scene_world_position(world->scene, &center, node) != SCENE_OK)
-            return PHYSICS_ERR_SCENE;
+        vec3_t center = mat_translation(world->scene->nodes[node].world);
         physics_interval_t interval = {.leave = 1};
         if (!physics_find_hit(&interval, ray, body, center))
             continue;
@@ -150,32 +152,64 @@ static bool physics_find_hit(physics_interval_t *interval, physics_ray_t ray,
     double z = (double)ray.start.z - center.z;
     double dx = ray.delta.x, dy = ray.delta.y, dz = ray.delta.z;
     double padding = ray.clearance_m;
+    /* The projected travel must reach every padded slab. Allow for rounding the
+     * relative start and both sums so borderline casts reach the exact test. */
+    const double guard = 1 + 4 * DBL_EPSILON;
+    vec3_t half = body->half_m;
+    if (body->shape != PHYSICS_SHAPE_AABB)
+        half = (vec3_t){body->radius_m, body->radius_m, body->radius_m};
+    if (fabs(x) > guard * (half.x + padding + fabs(dx)) ||
+        fabs(y) > guard * (half.y + padding + fabs(dy)) ||
+        fabs(z) > guard * (half.z + padding + fabs(dz)))
+        return false;
     if (body->shape == PHYSICS_SHAPE_AABB) {
-        return physics_clip(interval, x, dx, body->half_m.x + padding, vec_make(1, 0, 0)) &&
-               physics_clip(interval, y, dy, body->half_m.y + padding, vec_up()) &&
-               physics_clip(interval, z, dz, body->half_m.z + padding, vec_make(0, 0, 1));
+        return physics_clip(interval, x, dx, body->half_m.x + padding, (vec3_t){1, 0, 0}) &&
+               physics_clip(interval, y, dy, body->half_m.y + padding, (vec3_t){0, 1, 0}) &&
+               physics_clip(interval, z, dz, body->half_m.z + padding, (vec3_t){0, 0, 1});
     }
     double radius = body->radius_m + padding;
-    double c = x * x + y * y + z * z - radius * radius;
+    double t = physics_sphere_entry(x, y, z, ray.delta, radius);
+    if (t < 0 || t > 1)
+        return false;
+    interval->enter = t;
+    if (t > 0)
+        interval->normal = radius == 0 ? physics_unit(-dx, -dy, -dz)
+                                       : physics_unit(x + t * dx, y + t * dy, z + t * dz);
+    return true;
+}
+
+static double physics_sphere_entry(double x, double y, double z, vec3_t delta, double radius)
+{
+    double dx = delta.x, dy = delta.y, dz = delta.z;
+    double squared = radius * radius;
+    double c = x * x + y * y + z * z - squared;
     if (c <= 0)
-        return true;
+        return 0;
     double a = dx * dx + dy * dy + dz * dz;
     double b = x * dx + y * dy + z * dz;
     if (a == 0 || b >= 0)
-        return false;
+        return -1;
     /* The cross product avoids subtracting two large nearly equal squares on long casts.
      * Use the conjugate quadratic root to avoid cancellation near the surface. */
     double u = y * dz - z * dy, v = z * dx - x * dz, w = x * dy - y * dx;
-    double disc = a * radius * radius - (u * u + v * v + w * w);
-    if (disc < 0)
-        return false;
-    double t = c / (-b + sqrt(disc));
-    if (t > 1)
-        return false;
-    interval->enter = t;
-    interval->normal = radius == 0 ? physics_unit(-dx, -dy, -dz)
-                                   : physics_unit(x + t * dx, y + t * dy, z + t * dz);
-    return true;
+    double limit = a * squared;
+    double disc = limit - (u * u + v * v + w * w);
+    /* Recheck near cancellation in the products and sums, or when the closest point
+     * is the endpoint. The guard selects a calculation, never inflates the sphere. */
+    const double roundoff = 8 * DBL_EPSILON;
+    double guard = roundoff * limit;
+    if (disc < -guard)
+        return -1;
+    if (disc <= guard || -b >= a) {
+        double t = -b >= a ? 1 : -b / a;
+        double px = x + t * dx, py = y + t * dy, pz = z + t * dz;
+        double gap = squared - (px * px + py * py + pz * pz);
+        if (gap <= 0)
+            return gap == 0 ? t : -1;
+        double slope = b + t * a;
+        disc = slope * slope + a * gap;
+    }
+    return c / (-b + sqrt(disc));
 }
 
 static bool physics_touches(physics_sphere_t sphere, const physics_body_t *body, vec3_t center)

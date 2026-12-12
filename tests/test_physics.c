@@ -72,6 +72,9 @@ static void test_physics_overflow(void);
 /* Segment hits report surface geometry. Overlap checks use the actual shapes. */
 static void test_physics_queries(void);
 
+/* A grazing cast must include the last point without changing exact slot ties. */
+static void test_physics_grazing_cast(void);
+
 void test_physics_run(void)
 {
     test_physics_stale_node();
@@ -84,6 +87,7 @@ void test_physics_run(void)
     test_physics_trigger_ground();
     test_physics_overflow();
     test_physics_queries();
+    test_physics_grazing_cast();
     for (size_t idx = 0; idx < (size_t)PHYSICS_TEST_PAIRS; idx++)
         test_physics_separate(PHYSICS_TEST_PAIR_CASES[idx]);
     test_physics_errors();
@@ -569,4 +573,50 @@ static void test_physics_queries(void)
                physics_resolve_ref(&world, &slot, old) == PHYSICS_ERR_STALE &&
                physics_resolve_ref(&world, &slot, refs[0]) == PHYSICS_ERR_STALE,
                "both query results go stale on replacement");
+}
+
+static void test_physics_grazing_cast(void)
+{
+    static scene_t scene;
+    static physics_world_t world;
+    size_t box = NN_NONE, sphere = NN_NONE;
+    size_t first = NN_NONE, second = NN_NONE;
+    const float r = PHYSICS_TEST_RADIUS_M;
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    physics_init(&world, &scene) == PHYSICS_OK &&
+                    test_add_root(&scene, &box, vec_make(r, r, 0)) &&
+                    test_add_root(&scene, &sphere, vec_zero()) &&
+                    test_physics_add(&world, &first, box, PHYSICS_SHAPE_AABB) &&
+                    test_physics_add(&world, &second, sphere, PHYSICS_SHAPE_SPHERE),
+                    "grazing cast setup"))
+        return;
+    scene_update(&scene);
+    physics_segment_hit_t hit;
+    physics_ray_t ray = {.ignore_node = box, .start = {-0.01f, r, 0}, .delta = {0.01f, 0, 0}};
+    test_check(physics_cast_segment_hit(&hit, &world, ray) == PHYSICS_OK &&
+               hit.body.slot == second && hit.fraction == 1 && hit.point.x == 0 &&
+               hit.normal.y == 1, "a tangent at the segment endpoint counts");
+    ray.start.y = nextafterf(r, 1);
+    test_check(physics_cast_segment_hit(&hit, &world, ray) == PHYSICS_OK &&
+               nn_ref_is_none(hit.body), "the adjacent parallel segment is still clear");
+    ray.delta.y = r - ray.start.y;
+    test_check(physics_cast_segment_hit(&hit, &world, ray) == PHYSICS_OK &&
+               hit.body.slot == second && hit.fraction == 1,
+               "a nearly parallel segment can reach the surface at its last point");
+    ray = (physics_ray_t){.ignore_node = NN_NONE, .start = {-0.05f, r, 0}, .delta = {0.1f, 0, 0}};
+    test_check(physics_cast_segment_hit(&hit, &world, ray) == PHYSICS_OK &&
+               hit.body.slot == first && hit.fraction == 0.5f && hit.normal.x == -1,
+               "the lower box slot wins an exact tie with a sphere tangent");
+    /* Each half-ulp addition alone rounds back to r. Together they reach the endpoint. */
+    const float part = ldexpf(r, -53);
+    mat4_t offset = mat_translate(vec_make(2 * part, 0, 0));
+    if (!test_check(scene_set_local(&scene, sphere, offset) == SCENE_OK,
+                    "offset the sphere by one double ulp"))
+        return;
+    scene_update(&scene);
+    ray = (physics_ray_t){.start = {-r, 0, 0}, .delta = {part, 0, 0},
+                          .clearance_m = part, .ignore_node = box};
+    test_check(physics_cast_segment_hit(&hit, &world, ray) == PHYSICS_OK &&
+               hit.body.slot == second && hit.fraction == 1,
+               "rounding the travel bound cannot hide a closed endpoint");
 }
