@@ -324,8 +324,17 @@ static void camera_advance(camera_t *camera, vec3_t position, const physics_worl
         motion->lead = (ease_spring_vec_t){0};
     if (!fov)
         motion->fov_rad = 0;
-    if (elapsed_s == 0)
+    if (elapsed_s == 0) {
+        /* A disabled channel restarts here. Keep samples for active filters
+         * until the next timed frame, including a shared planar sample. */
+        if (cfg.follow_hz == 0)
+            motion->previous_m.y = position.y;
+        if (!lead && !fov) {
+            motion->previous_m.x = position.x;
+            motion->previous_m.z = position.z;
+        }
         return;
+    }
 
     if (cfg.follow_hz > 0) {
         motion->height = camera_follow(motion->height, motion->previous_m.y, position.y,

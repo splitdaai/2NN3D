@@ -98,6 +98,9 @@ static void test_camera_fixed_target(void);
 /* Muting noise still consumes trauma. Detaching preserves the displayed roll. */
 static void test_camera_transition(void);
 
+/* A paused reset discards motion that occurred while its filters were off. */
+static void test_camera_reset(void);
+
 void test_camera_run(void)
 {
     test_camera_shake();
@@ -105,6 +108,7 @@ void test_camera_run(void)
     test_camera_rates();
     test_camera_fixed_target();
     test_camera_transition();
+    test_camera_reset();
     test_camera_replay_hash();
     test_camera_extension(30);
     test_camera_extension(120);
@@ -621,4 +625,27 @@ static void test_camera_rates(void)
         test_check(fabsf(pose_a.m[i] - pose_b.m[i]) < 1e-4f &&
                    fabsf(lens_a.m[i] - lens_b.m[i]) < 1e-4f,
                    "60 and 120 Hz agree on the displayed pose and projection");
+}
+
+static void test_camera_reset(void)
+{
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "camera reset setup"))
+        return;
+    camera_t *camera = &rig.camera;
+    camera_obstacles_t clear = {0};
+    vec3_t spawn = vec_make(10, 6, -4);
+    if (!test_check(camera_step_chase(camera, &rig.scene, clear, 0) == CAMERA_OK &&
+                    scene_set_position_immediate(&rig.scene, camera->follow.slot, spawn) ==
+                        SCENE_OK, "move the target with motion disabled"))
+        return;
+    scene_update(&rig.scene);
+    if (!test_check(camera_step_chase(camera, &rig.scene, clear, 0) == CAMERA_OK,
+                    "refresh at the new position while paused"))
+        return;
+    camera->cfg.motion = CAMERA_TEST_MOTION;
+    test_check(camera_step_chase(camera, &rig.scene, clear, 1.0f / 60) == CAMERA_OK &&
+               camera->motion.height.value == spawn.y &&
+               vec_near(camera->motion.lead.value, vec_zero(), 0) && camera->motion.fov_rad == 0,
+               "enabling motion on a stationary target cannot replay a paused move");
 }
