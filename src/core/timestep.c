@@ -57,14 +57,18 @@ float timestep_alpha(const timestep_t *timestep)
 
 static size_t timestep_count(const timestep_t *timestep)
 {
-    size_t steps = 0;
-    float left_s = timestep->accumulator_s;
-
-    assert(timestep->cfg.step_s > 0.0f);
-    while (steps < timestep->cfg.max_steps && left_s >= timestep->cfg.step_s) {
-        left_s -= timestep->cfg.step_s;
-        steps += 1;
-    }
+    float step = timestep->cfg.step_s;
+    assert(step > 0);
+    if (!(step > 0 && timestep->accumulator_s >= step))
+        return 0;
+    double ready = (double)timestep->accumulator_s / step;
+    if (ready >= (double)timestep->cfg.max_steps)
+        return timestep->cfg.max_steps;
+    size_t steps = (size_t)ready;
+    /* Match the rounded product used by timestep_consume. Repeated subtraction
+     * can miss an exact frame boundary and leave a hold active for another frame. */
+    if ((float)(steps + 1) * step <= timestep->accumulator_s)
+        ++steps;
     return steps;
 }
 

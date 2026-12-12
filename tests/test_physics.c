@@ -60,6 +60,12 @@ static void test_physics_impact(void);
 /* Trigger crossings do not alter motion. Removal forgets outstanding overlaps. */
 static void test_physics_trigger(void);
 
+/* Reusing a pair row for another role must preserve just the continuing overlaps. */
+static void test_physics_trigger_roles(void);
+
+/* Switching to a sensor over terrain releases ground support immediately. */
+static void test_physics_trigger_ground(void);
+
 /* Overflow is visible and does not lose the state of undisclosed overlaps. */
 static void test_physics_overflow(void);
 
@@ -74,6 +80,8 @@ void test_physics_run(void)
     test_physics_steep();
     test_physics_impact();
     test_physics_trigger();
+    test_physics_trigger_roles();
+    test_physics_trigger_ground();
     test_physics_overflow();
     test_physics_queries();
     for (size_t idx = 0; idx < (size_t)PHYSICS_TEST_PAIRS; idx++)
@@ -393,6 +401,61 @@ static void test_physics_trigger(void)
                event->b.generation != old.generation &&
                physics_resolve_ref(&world, &resolved, old) == PHYSICS_ERR_STALE,
                "new occupant starts its own overlap");
+}
+
+static void test_physics_trigger_roles(void)
+{
+    static scene_t scene;
+    static physics_world_t world;
+    size_t a = 0, b = 0;
+    physics_desc_t desc = {.radius_m = 0.5f};
+    if (!test_check(scene_init(&scene) == SCENE_OK && physics_init(&world, &scene) == PHYSICS_OK &&
+                    test_add_root(&scene, &desc.node, vec_zero()) &&
+                    physics_add(&world, &a, desc) == PHYSICS_OK &&
+                    test_add_root(&scene, &desc.node, vec_make(0.75f, 0, 0)) &&
+                    physics_add(&world, &b, desc) == PHYSICS_OK, "role switch setup"))
+        return;
+    const physics_event_t *event = world.report.events;
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world.report.count == 1 && event->kind == PHYSICS_CONTACT, "solid pair");
+    world.bodies[a].trigger = true;
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world.report.count == 1 && event->kind == PHYSICS_TRIGGER_BEGIN,
+               "a solid contact bit cannot hide the first begin");
+    world.bodies[a].trigger = false;
+    world.bodies[b].trigger = true;
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world.report.count == 0, "simultaneous trigger swap continues the overlap");
+    world.bodies[a].trigger = true;
+    test_check(physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world.report.count == 0, "lower trigger takes over without another begin");
+    world.bodies[a].trigger = false;
+    test_check(scene_set_position(&scene, desc.node, vec_make(2, 0, 0)) == SCENE_OK &&
+               physics_step(&world, NULL, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world.report.count == 1 && event->kind == PHYSICS_TRIGGER_END &&
+               event->a.slot == b && event->b.slot == a, "surviving trigger owns the end");
+}
+
+static void test_physics_trigger_ground(void)
+{
+    static scene_t scene;
+    static physics_world_t world;
+    terrain_t terrain = {0};
+    size_t node = 0, body = 0;
+    if (!test_check(scene_init(&scene) == SCENE_OK && physics_init(&world, &scene) == PHYSICS_OK &&
+                    test_add_root(&scene, &node, vec_make(0, PHYSICS_TEST_RADIUS_M, 0)) &&
+                    test_physics_add(&world, &body, node, PHYSICS_SHAPE_SPHERE) &&
+                    terrain_init_flat(&terrain, TERRAIN_MIN_GRID, 1, 0) == TERRAIN_OK,
+                    "grounded sensor setup"))
+        return;
+    test_check(physics_step(&world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               world.bodies[body].on_ground, "rest on terrain before changing roles");
+    world.bodies[body].trigger = true;
+    test_check(physics_step(&world, &terrain, PHYSICS_TEST_STEP_S) == PHYSICS_OK &&
+               !world.bodies[body].on_ground && world.bodies[body].velocity_mps.y < 0 &&
+               world.report.count == 1 && world.report.events[0].kind == PHYSICS_TRIGGER_BEGIN &&
+               nn_ref_is_none(world.report.events[0].b), "fall through terrain on the first tick");
+    terrain_deinit(&terrain);
 }
 
 static void test_physics_overflow(void)

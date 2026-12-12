@@ -69,6 +69,9 @@ static physics_status_t physics_validate_step(const physics_world_t *world, floa
 /* Sets one pair bit and reports a transition. A row's own slot represents terrain. */
 static bool physics_pair_changed(physics_body_t *body, size_t other, bool active);
 
+/* Transfer continuing overlaps before any newly solid row is reused for contacts. */
+static void physics_sync_triggers(physics_world_t *world);
+
 /* Appends one event using current generations. A full report never stops the solver. */
 static void physics_report(physics_world_t *world, size_t a, size_t b, physics_event_kind_t kind,
                            vec3_t normal, float approach_mps);
@@ -226,7 +229,7 @@ physics_status_t physics_remove(physics_world_t *world, size_t body)
     world->bodies[body].occupied = false;
     for (size_t i = 0; i < world->count; i++) {
         physics_body_t *other = &world->bodies[i];
-        if (other->occupied && other->trigger)
+        if (other->occupied && other->was_trigger)
             (void)physics_pair_changed(other, body, false);
     }
     physics_trim_slots(world);
@@ -272,6 +275,7 @@ physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, 
     PHYSICS_TRY(physics_pull(world, positions));
     world->report.count = 0;
     world->report.overflow = false;
+    physics_sync_triggers(world);
     physics_integrate_all(world, positions, dt_s);
     physics_terrain_all(world, positions, terrain);
     physics_solve_all(world, positions);
@@ -290,6 +294,33 @@ static bool physics_pair_changed(physics_body_t *body, size_t other, bool active
     else
         *word &= ~bit;
     return before != active;
+}
+
+static void physics_sync_triggers(physics_world_t *world)
+{
+    for (size_t i = 0; i < world->count; ++i) {
+        physics_body_t *body = &world->bodies[i];
+        if (!body->occupied || body->trigger == body->was_trigger)
+            continue;
+        if (body->trigger) {
+            /* Last step's solid contacts are not sensor history or ground support. */
+            memset(body->pairs, 0, sizeof(body->pairs));
+            body->on_ground = false;
+        }
+        /* A trigger owns its pairs with solids. Two triggers use the lower slot.
+         * Move just the pairs whose owner changes, including simultaneous swaps. */
+        for (size_t j = 0; j < world->count; ++j) {
+            physics_body_t *other = &world->bodies[j];
+            if (!other->occupied || !other->was_trigger || i == j)
+                continue;
+            if (body->trigger) {
+                if ((!other->trigger || i < j) && physics_pair_changed(other, i, false))
+                    (void)physics_pair_changed(body, j, true);
+            } else if (other->trigger && i < j && physics_pair_changed(body, j, false)) {
+                (void)physics_pair_changed(other, i, true);
+            }
+        }
+    }
 }
 
 static void physics_report(physics_world_t *world, size_t a, size_t b, physics_event_kind_t kind,
@@ -362,6 +393,7 @@ static void physics_fill_body(physics_body_t *body, nn_ref_t node, uint64_t gene
     *body = (physics_body_t){
         .occupied = true,
         .trigger = desc.trigger,
+        .was_trigger = desc.trigger,
         .generation = generation,
         .node = node,
         .shape = desc.shape,
@@ -425,6 +457,7 @@ static void physics_integrate_all(physics_world_t *world, vec3_t *positions, flo
         physics_body_t *body = &world->bodies[idx];
         if (!body->occupied)
             continue;
+        body->was_trigger = body->trigger;
         if (!body->trigger)
             memset(body->pairs, 0, sizeof(body->pairs));
         physics_integrate_body(body, &positions[idx], world->gravity_mps2, dt_s);

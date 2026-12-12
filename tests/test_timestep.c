@@ -111,6 +111,15 @@ static void test_timestep_hold(void)
     timestep_hold(&time, 1, 1);
     timestep_init(&time, time.cfg);
     test_check(time.held_steps == 0, "reinitializing clears the hold");
+
+    timestep_cfg_t film = {.step_s = 1.0f / 24, .max_frame_s = 1, .max_steps = 5};
+    test_check(timestep_init(&time, film) == TIMESTEP_OK &&
+               timestep_hold(&time, 2, 2) == TIMESTEP_OK &&
+               timestep_advance(&time, &steps, 3 * film.step_s) == TIMESTEP_OK &&
+               steps == 1 && time.held_steps == 0 && timestep_alpha(&time) == 0,
+               "a three-interval frame spends two held ticks and runs the third");
+    test_check(timestep_advance(&time, &steps, nextafterf(film.step_s, 0)) == TIMESTEP_OK &&
+               steps == 0 && timestep_alpha(&time) < 1, "a shorter frame still needs more time");
 }
 
 static void test_timestep_errors(void)

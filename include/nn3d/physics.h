@@ -78,8 +78,9 @@ typedef struct {
     uint64_t generation; /* Unique for the lifetime of this allocation. */
     bool occupied;
     bool on_ground;
-    bool trigger;
+    bool trigger; /* May change between steps. */
     /* Internal. Solid rows deduplicate this step. Trigger rows persist between steps. */
+    bool was_trigger;
     uint32_t pairs[PHYSICS_PAIR_WORDS];
 } physics_body_t;
 
@@ -182,7 +183,9 @@ physics_status_t physics_grounded(const physics_world_t *world, bool *out_ground
  * terrain NULL skips the heightfield. Bodies must be scene roots.
  * Writes local positions back to those roots. Replaces world->report with one
  * event per solid contact and trigger transitions at the final poses. Trigger
- * overlap requires penetration. No swept collision test is performed. */
+ * overlap requires penetration. No swept collision test is performed.
+ * When changing flags, a pair stays tracked if it still has a trigger. Disabling the
+ * last trigger forgets the overlap without an end event, as removal does. */
 physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, float dt_s);
 
 #endif /* NN_PHYSICS_H */
