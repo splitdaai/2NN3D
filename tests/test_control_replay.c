@@ -23,6 +23,12 @@ static const vec3_t CONTROL_TEST_RIGHT_M = {.x = 0.8f, .y = 0.5f, .z = -0.6f};
 static const vec3_t CONTROL_TEST_DROP_M = {.y = 0.6f};
 static const vec3_t CONTROL_TEST_FALL_MPS = {.y = -3};
 
+/* A half-metre correction and a nonuniform manual display basis. */
+static const float CONTROL_TEST_OFFSET_M = 0.5f;
+static const float CONTROL_TEST_SPRING_HZ = 3;
+static const vec3_t CONTROL_TEST_DISPLAY_ANGLES = {.y = 1};
+static const vec3_t CONTROL_TEST_DISPLAY_SCALE = {.x = 2, .y = 3, .z = 4};
+
 /* Keep both the rig and the replay scratch off the WebAssembly stack. */
 typedef struct {
     control_rig_t rig;
@@ -202,16 +208,17 @@ static void test_control_draw(const control_rig_t *rig, scene_t *display)
     const control_t *control = &rig->control;
     size_t slot = rig->node;
     vec3_t position = display->nodes[slot].position;
-    vec3_t before = vec_add(position, vec_make(0.5f, 0, 0));
+    vec3_t before = vec_add(position, vec_make(CONTROL_TEST_OFFSET_M, 0, 0));
     control_frame_t frame = {
-        .position = position, .frequency_hz = 3, .dt_s = CONTROL_TEST_STEP_S
+        .position = position, .frequency_hz = CONTROL_TEST_SPRING_HZ, .dt_s = CONTROL_TEST_STEP_S
     };
     ease_spring_vec_t error = {0};
     test_check(control_correct(&error, before, position, 1) == CONTROL_OK &&
                control_present(control, display, &error, frame) == CONTROL_OK &&
-               error.value.x > 0 && error.value.x < 0.5f, "smooth a small correction");
+               error.value.x > 0 && error.value.x < CONTROL_TEST_OFFSET_M,
+               "smooth a small correction");
     vec3_t cached = display->nodes[slot].position;
-    mat4_t local = mat_from_trs(position, vec_make(0, 1, 0), vec_make(2, 3, 4));
+    mat4_t local = mat_from_trs(position, CONTROL_TEST_DISPLAY_ANGLES, CONTROL_TEST_DISPLAY_SCALE);
     test_check(scene_set_local(display, slot, local) == SCENE_OK &&
                control_present(control, display, &error, frame) == CONTROL_OK,
                "display the next correction on a manual root");
@@ -291,9 +298,21 @@ static void test_control_stale(control_rig_t *rig, const control_state_t *saved,
         return;
     physics_step_context_t step = {.scratch = scratch};
     test_check(physics_step_single(world, saved->ref, step, CONTROL_TEST_STEP_S) ==
-                   PHYSICS_ERR_STALE &&
-               control_attach(&rig->control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS) ==
-                   CONTROL_OK &&
-               control_restore(&rig->control, saved) == CONTROL_ERR_ARG,
+                   PHYSICS_ERR_STALE, "the old reference cannot drive the replacement");
+    control_t *control = &rig->control;
+    if (!test_check(control_attach(control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS) ==
+                    CONTROL_OK, "attach the replacement"))
+        return;
+    test_check(control_restore(control, saved) == CONTROL_ERR_ARG,
                "a new lifetime cannot use the old checkpoint");
+
+    /* Only one generation is stale in each mixed checkpoint. */
+    control_state_t mixed = *saved;
+    mixed.ref = control->body;
+    test_check(control_restore(control, &mixed) == CONTROL_ERR_ARG,
+               "a current reference cannot revive a stale body");
+    mixed.ref = saved->ref;
+    mixed.body = world->bodies[rig->body];
+    test_check(control_restore(control, &mixed) == CONTROL_ERR_ARG,
+               "a current body cannot validate a stale reference");
 }

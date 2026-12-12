@@ -16,7 +16,7 @@ enum {
 };
 
 /* The steering guide and the signed yaw codec share one half-turn in radians. */
-static const float CONVOY_PI = 3.14159265f;
+extern const float CONVOY_PI;
 
 /* One private link per driver. The host sends a reliable steering guide before
  * play. The client uses its decoded heading samples while on autopilot. */

@@ -12,6 +12,8 @@ enum {
     CONVOY_BYTES_PER_S = 16384
 };
 
+const float CONVOY_PI = 3.14159265f;
+
 /* Encode one circuit in a dedicated reliable window. */
 static rover_status_t convoy_link_queue(convoy_link_t *link);
 /* Send the next due guide fragment, if any. */
