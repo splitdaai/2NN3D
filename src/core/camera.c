@@ -21,7 +21,11 @@ static camera_status_t camera_find_limit(const camera_t *camera, float *out, mat
                                          camera_obstacles_t obstacles, vec3_t lift);
 
 /* Advances only the presentation history. A failed pose update discards these changes. */
-static void camera_advance(camera_t *camera, vec3_t position, float elapsed_s);
+static void camera_advance(camera_t *camera, vec3_t position, const physics_world_t *world,
+                           float elapsed_s);
+
+/* Find the dynamic body bound to this allocation, if supplied by the caller. */
+static const physics_body_t *camera_follow_body(const physics_world_t *world, nn_ref_t follow);
 
 /* Follows a linearly moving height over one frame with a critically damped spring. */
 static ease_spring_t camera_follow(ease_spring_t spring, float from, float to, float hz, float dt);
@@ -126,6 +130,12 @@ camera_status_t camera_detach(camera_t *camera, scene_t *scene)
     CAMERA_TRY(camera_from_scene(scene_world(scene, &world, camera->node.slot)));
     vec3_t position = mat_translation(world);
     vec3_t euler = camera_euler_from_forward(mat_forward(world));
+    if (!vec_near(camera->motion.angles_rad, vec_zero(), 0)) {
+        /* Forward alone loses the displayed roll when leaving a shaken chase view. */
+        mat4_t level = quat_matrix(quat_from_euler(euler));
+        vec3_t right = mat_right(world);
+        euler.z = atan2f(vec_dot(right, mat_up_axis(level)), vec_dot(right, mat_right(level)));
+    }
     CAMERA_TRY(camera_from_scene(scene_set_parent(scene, camera->node.slot, NN_NONE)));
     CAMERA_TRY(camera_from_scene(scene_set_pose(scene, camera->node.slot, SCENE_POSE_TRS)));
     CAMERA_TRY(camera_from_scene(scene_set_position_immediate(scene, camera->node.slot, position)));
@@ -190,7 +200,7 @@ camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obsta
     CAMERA_TRY(camera_from_scene(scene_world(scene, &parent, camera->follow.slot)));
     camera_t next = *camera;
     vec3_t position = mat_translation(parent);
-    camera_advance(&next, position, elapsed_s);
+    camera_advance(&next, position, obstacles.world, elapsed_s);
     float lag = next.motion.height.value - position.y;
     vec3_t lift = camera_local_dir(parent, vec_make(0, lag, 0));
     float safe = 1;
@@ -282,7 +292,22 @@ static vec3_t camera_local_dir(mat4_t parent, vec3_t direction)
                     -vec_dot(mat_forward(parent), direction));
 }
 
-static void camera_advance(camera_t *camera, vec3_t position, float elapsed_s)
+static const physics_body_t *camera_follow_body(const physics_world_t *world, nn_ref_t follow)
+{
+    if (world == NULL || world->count > PHYSICS_MAX_BODIES)
+        return NULL;
+    for (size_t i = 0; i < world->count; ++i) {
+        const physics_body_t *body = &world->bodies[i];
+        if (body->occupied && body->inverse_mass > 0 &&
+            body->node.slot == follow.slot && body->node.generation == follow.generation &&
+            isfinite(body->velocity_mps.x) && isfinite(body->velocity_mps.z))
+            return body;
+    }
+    return NULL;
+}
+
+static void camera_advance(camera_t *camera, vec3_t position, const physics_world_t *world,
+                           float elapsed_s)
 {
     camera_motion_cfg_t cfg = camera->cfg.motion;
     camera_motion_t *motion = &camera->motion;
@@ -293,6 +318,12 @@ static void camera_advance(camera_t *camera, vec3_t position, float elapsed_s)
         motion->previous_m = position;
         motion->sampled = true;
     }
+    bool lead = cfg.lead_s > 0 && cfg.lead_max_m > 0 && cfg.lead_hz > 0;
+    bool fov = cfg.full_speed_mps > 0 && cfg.fov_half_life_s > 0 && cfg.speed_fov_rad > 0;
+    if (!lead)
+        motion->lead = (ease_spring_vec_t){0};
+    if (!fov)
+        motion->fov_rad = 0;
     if (elapsed_s == 0)
         return;
 
@@ -302,26 +333,24 @@ static void camera_advance(camera_t *camera, vec3_t position, float elapsed_s)
     }
     vec3_t delta = vec_sub(position, motion->previous_m);
     motion->previous_m = position;
-    if (cfg.lead_s == 0 && cfg.speed_fov_rad == 0) {
-        motion->lead = (ease_spring_vec_t){0};
-        motion->fov_rad = 0;
+    if (!lead && !fov)
         return;
-    }
-    double distance = hypot(delta.x, delta.z);
-    double speed = distance / elapsed_s;
-    if (cfg.lead_s > 0 && cfg.lead_max_m > 0 && cfg.lead_hz > 0) {
+
+    /* Fixed-step poses can repeat for several display frames. Differencing them would
+     * alternate between zero and a burst that saturates the lead and lens limits. */
+    const physics_body_t *body = camera_follow_body(world, camera->follow);
+    double vx = body ? body->velocity_mps.x : (double)delta.x / elapsed_s;
+    double vz = body ? body->velocity_mps.z : (double)delta.z / elapsed_s;
+    double speed = hypot(vx, vz);
+    if (lead) {
         double length = fmin(speed * cfg.lead_s, cfg.lead_max_m);
-        double scale = distance > 0 ? length / distance : 0;
-        vec3_t goal = vec_make((float)(delta.x * scale), 0, (float)(delta.z * scale));
+        double scale = speed > 0 ? length / speed : 0;
+        vec3_t goal = vec_make((float)(vx * scale), 0, (float)(vz * scale));
         motion->lead = ease_spring_vec(motion->lead, goal, cfg.lead_hz, 1, elapsed_s);
-    } else {
-        motion->lead = (ease_spring_vec_t){0};
     }
-    if (cfg.full_speed_mps > 0 && cfg.fov_half_life_s > 0 && cfg.speed_fov_rad > 0) {
+    if (fov) {
         float goal = cfg.speed_fov_rad * (float)fmin(1, speed / cfg.full_speed_mps);
         motion->fov_rad = ease_damp(motion->fov_rad, goal, cfg.fov_half_life_s, elapsed_s);
-    } else {
-        motion->fov_rad = 0;
     }
 }
 
@@ -376,10 +405,12 @@ static void camera_shake(camera_t *camera, float elapsed_s)
     camera_motion_t *motion = &camera->motion;
     motion->angles_rad = vec_zero();
     motion->shift_m = 0;
-    if (cfg.decay_s <= 0 || cfg.shake_hz <= 0)
+    if (cfg.decay_s <= 0)
+        return;
+    motion->trauma = fmax(0, motion->trauma - (double)elapsed_s / cfg.decay_s);
+    if (cfg.shake_hz <= 0)
         return;
     motion->phase = fmod(motion->phase + (double)elapsed_s * cfg.shake_hz, period);
-    motion->trauma = fmax(0, motion->trauma - (double)elapsed_s / cfg.decay_s);
     float strength = (float)(motion->trauma * motion->trauma) * cfg.motion_scale;
     if (strength == 0)
         return;

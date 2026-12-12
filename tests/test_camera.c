@@ -92,11 +92,19 @@ static void test_camera_shake_wall(void);
 /* Compares the same moving target at two frame rates and checks the comfort setting. */
 static void test_camera_rates(void);
 
+/* A 60 Hz actor still drives the lens and lead between simulation steps. */
+static void test_camera_fixed_target(void);
+
+/* Muting noise still consumes trauma. Detaching preserves the displayed roll. */
+static void test_camera_transition(void);
+
 void test_camera_run(void)
 {
     test_camera_shake();
     test_camera_shake_wall();
     test_camera_rates();
+    test_camera_fixed_target();
+    test_camera_transition();
     test_camera_replay_hash();
     test_camera_extension(30);
     test_camera_extension(120);
@@ -545,6 +553,63 @@ static void test_camera_motion(size_t frames, mat4_t *pose, mat4_t *lens)
             test_check(camera->motion.lead.value.x > 0, "reversal does not snap the lead");
     }
     test_check(test_near(camera->motion.lead.value.x, -3), "fast reverse reaches the lead limit");
+}
+
+static void test_camera_fixed_target(void)
+{
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "fixed target setup"))
+        return;
+    camera_t *camera = &rig.camera;
+    camera->cfg.motion = CAMERA_TEST_MOTION;
+    camera_obstacles_t obstacles = {.world = &rig.world};
+    physics_desc_t desc = {.node = camera->follow.slot, .radius_m = 0.5f, .inverse_mass = 1};
+    size_t body = 0;
+    rig.world.gravity_mps2 = vec_zero();
+    if (!test_check(physics_remove(&rig.world, rig.body) == PHYSICS_OK &&
+                    physics_add(&rig.world, &body, desc) == PHYSICS_OK &&
+                    physics_set_velocity(&rig.world, body, vec_make(8, 0, 0)) == PHYSICS_OK &&
+                    camera_step_chase(camera, &rig.scene, obstacles, 0) == CAMERA_OK,
+                    "prime a dynamic follow body"))
+        return;
+    for (size_t i = 0; i < 120; ++i) {
+        if (i % 2)
+            test_check(physics_step(&rig.world, NULL, 1.0f / 60) == PHYSICS_OK, "fixed tick");
+        scene_update(&rig.scene);
+        test_check(camera_step_chase(camera, &rig.scene, obstacles, 1.0f / 120) == CAMERA_OK,
+                   "render twice per fixed update");
+    }
+    test_check(test_near(camera->motion.lead.value.x, 3) &&
+               test_near(camera->motion.fov_rad, 0.3f), "unchanged speed on zero-step frames");
+    camera->cfg.motion.lead_s = 0;
+    camera->cfg.motion.speed_fov_rad = 0;
+    test_check(camera_step_chase(camera, &rig.scene, obstacles, 0) == CAMERA_OK &&
+               vec_near(camera->motion.lead.value, vec_zero(), 0) && camera->motion.fov_rad == 0,
+               "disabled effects clear on an untimed refresh");
+}
+
+static void test_camera_transition(void)
+{
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "transition setup"))
+        return;
+    camera_t *camera = &rig.camera;
+    camera->cfg.motion = CAMERA_TEST_MOTION;
+    camera->cfg.motion.shake_hz = 0;
+    camera_obstacles_t clear = {0};
+    test_check(camera_add_trauma(camera, 1) == CAMERA_OK &&
+               camera_step_chase(camera, &rig.scene, clear, 0.5f) == CAMERA_OK &&
+               camera->motion.trauma == 0.5 && camera->motion.shift_m == 0,
+               "decay continues while noise is muted");
+    camera->cfg.motion.shake_hz = CAMERA_TEST_MOTION.shake_hz;
+    test_check(camera_step_chase(camera, &rig.scene, clear, 0) == CAMERA_OK, "shake on");
+    scene_update(&rig.scene);
+    mat4_t before = rig.scene.nodes[rig.eye].world;
+    test_check(camera_detach(camera, &rig.scene) == CAMERA_OK, "detach while shaken");
+    scene_update(&rig.scene);
+    mat4_t after = rig.scene.nodes[rig.eye].world;
+    for (size_t i = 0; i < MAT_FLOATS; ++i)
+        test_check(test_near(before.m[i], after.m[i]), "free camera retains the full pose");
 }
 
 static void test_camera_rates(void)

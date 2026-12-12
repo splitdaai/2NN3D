@@ -132,9 +132,10 @@ camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
 /* Retracts immediately to the safe distance. Extends by elapsed_s / extension_s per frame.
  * Terrain can shorten the eye distance below min_length_m. A target at or below terrain
  * clearance has no safe segment: the eye stays on the target with the nominal look direction.
- * Supply frame time. The first frame samples the follow position, then subsequent frames
- * estimate planar velocity from world displacement. A zero duration samples obstacles
- * without advancing the motion filters. Use it to prime a freshly attached camera.
+ * Supply frame time. Lead and lens use the dynamic follow body's planar velocity when
+ * available in the supplied world. Otherwise they use world displacement after the
+ * first position sample. A zero duration samples obstacles and clears disabled effects
+ * without advancing the filters. Use it to prime a freshly attached camera.
  * Applied motion uses immediate local TRS. An unmodified pose keeps the manual matrix.
  * Invalid elapsed time returns CAMERA_ERR_ARG. */
 camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obstacles_t obstacles,
