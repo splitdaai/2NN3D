@@ -31,6 +31,16 @@ if(EMSCRIPTEN)
 endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})
+if(NN3D_PIPELINE)
+    add_executable(nn3d_pipeline_test road/headless.c)
+    target_link_libraries(nn3d_pipeline_test PRIVATE nn3d_core)
+    target_compile_options(nn3d_pipeline_test PRIVATE ${NN3D_WARNINGS})
+    if(EMSCRIPTEN)
+        target_link_options(nn3d_pipeline_test PRIVATE -sNODERAWFS=1 -sSTACK_SIZE=1048576)
+    endif()
+    add_test(NAME nn3d_pipeline_test COMMAND nn3d_pipeline_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/road")
+endif()
 
 # The example's data reader also runs without SDL or a GPU.
 if(NN3D_BUILD_EXAMPLES)

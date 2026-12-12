@@ -77,6 +77,9 @@ typedef struct {
     int32_t height_px;
     /* Optional elapsed-time measurement. Leave off if the caller owns an active timer query. */
     bool measure_gpu;
+#ifdef NN3D_PIPELINE
+    struct pipeline *pipeline;
+#endif
 } render_pass_t;
 
 typedef vec3_t render_vert_t;

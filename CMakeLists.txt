@@ -68,6 +68,12 @@ target_compile_definitions(nn3d_core PUBLIC
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
     NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m)
+option(NN3D_PIPELINE "Enable experimental renderer and GLB support" OFF)
+if(NN3D_PIPELINE)
+    target_compile_definitions(nn3d_core PUBLIC NN3D_PIPELINE=1)
+    target_sources(nn3d_stb PRIVATE third_party/cgltf.c)
+    target_sources(nn3d_core PRIVATE src/core/pipeline.c src/core/asset.c)
+endif()
 
 add_subdirectory(src/net)
 
@@ -124,6 +130,9 @@ add_library(nn3d STATIC
 )
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)
+if(NN3D_PIPELINE)
+    target_sources(nn3d PRIVATE src/gfx/pipeline_gpu.c)
+endif()
 
 # nn3d_main: the process entry point. A game links it and defines the four
 # functions in nn3d/game.h. Kept apart so tools and tests keep their own main.

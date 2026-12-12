@@ -12,6 +12,9 @@
 #include "render_post.h"
 #include "render_shadow.h"
 #include "render_units.h"
+#ifdef NN3D_PIPELINE
+#include "nn3d/pipeline.h"
+#endif
 
 enum {
     RENDER_ATTRIB_POSITION = 0,
@@ -199,7 +202,12 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     renderer->stats = (perf_render_t){0};
     RENDER_TRY(render_validate(pass));
     bool timing = pass->measure_gpu && render_timer_begin(renderer);
+#ifdef NN3D_PIPELINE
+    render_status_t status = pass->pipeline ? pipeline_draw(renderer, pass, pass->pipeline)
+                                            : render_view(renderer, pass);
+#else
     render_status_t status = render_view(renderer, pass);
+#endif
     if (timing)
         render_timer_end(&renderer->timer);
     return status;

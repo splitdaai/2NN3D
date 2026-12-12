@@ -2,6 +2,7 @@
 #define NN_RENDER_SHADOW_H
 
 #include "nn3d/render.h"
+render_status_t render_shadow_target(renderer_t *renderer);
 
 /* Renders occupied casters to a depth map. Disabled passes allocate nothing.
  * Borrows validated arguments. Restores the caller's framebuffer bindings. */

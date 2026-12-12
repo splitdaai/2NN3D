@@ -14,7 +14,6 @@ static const float RENDER_SHADOW_SLOPE_FACTOR = 3.0f;
 static const float RENDER_SHADOW_DEPTH_UNITS = 4.0f;
 
 /* Allocates a depth-only framebuffer on first use. Caller restores framebuffer bindings. */
-static render_status_t render_shadow_target(renderer_t *renderer);
 
 /* Writes nearest caster depths, including meshes outside the camera frustum. */
 static void render_shadow_casters(renderer_t *renderer, const scene_t *scene);
@@ -65,7 +64,7 @@ void render_shadow_deinit(renderer_t *renderer)
     renderer->shadow_depth = 0;
 }
 
-static render_status_t render_shadow_target(renderer_t *renderer)
+render_status_t render_shadow_target(renderer_t *renderer)
 {
     assert(renderer != NULL);
     if (renderer->shadow_framebuffer != 0)
