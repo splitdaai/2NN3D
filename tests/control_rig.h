@@ -13,8 +13,8 @@ enum {
     CONTROL_TEST_ACTIONS
 };
 
-static const float CONTROL_TEST_STEP_S = 1.0f / 60.0f;
-static const float CONTROL_TEST_RADIUS_M = 0.5f;
+extern const float CONTROL_TEST_STEP_S;
+extern const float CONTROL_TEST_RADIUS_M;
 
 /* One sphere body resting on flat ground with a controller bound to it. */
 typedef struct {

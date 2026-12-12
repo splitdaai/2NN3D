@@ -1,11 +1,11 @@
 /* rollback.c: one scripted prediction error on a quiet stretch of the course. */
 
+#include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "nn3d/control_replay.h"
-#include "nn3d/host.h"
 #include "rollback.h"
 
 enum {
@@ -22,7 +22,6 @@ static const float ROLLBACK_DRIFT_M = 0.36f / (float)ROLLBACK_DELAY;
 static const float ROLLBACK_FREQUENCY_HZ = 0.8f;
 static const float ROLLBACK_SNAP_M = 1;
 static const float ROLLBACK_CM_PER_M = 100;
-static const float ROLLBACK_NS_PER_S = 1000000000;
 static const vec3_t ROLLBACK_ABOVE_M = {.y = 1};
 static const vec3_t ROLLBACK_DOWN_M = {.y = -2};
 
@@ -48,6 +47,7 @@ struct rollback {
     size_t tick;
     size_t replayed;
     uint64_t sampled;
+    bool presented;
     bool past_hit;
     bool live_hit;
 };
@@ -72,6 +72,9 @@ static rover_status_t rollback_present(rollback_t *run, float elapsed_s);
 
 /* Draw the stage and, after correction, the error and the two query results. */
 static rover_status_t rollback_hud(const rollback_t *run);
+
+/* Describe a historical or live ray result. */
+static const char *rollback_hit_label(bool hit);
 
 /* Reject truncated lines before sending them to the renderer. */
 static rover_status_t rollback_line(rollback_panel_t *out, const char *text, int length);
@@ -117,9 +120,7 @@ rover_status_t rollback_frame(rollback_t *run, bool self_test)
     size_t steps = ROLLBACK_ACK;
     float elapsed_s = rover->timestep.cfg.step_s;
     if (!self_test) {
-        uint64_t now = host_ticks_ns();
-        elapsed_s = (float)(now - rover->prev_ns) / ROLLBACK_NS_PER_S;
-        rover->prev_ns = now;
+        elapsed_s = rover_elapsed_s(rover);
         if (timestep_advance(&rover->timestep, &steps, elapsed_s) != TIMESTEP_OK)
             return ROVER_ERR_STEP;
     }
@@ -131,12 +132,14 @@ rover_status_t rollback_frame(rollback_t *run, bool self_test)
         return ROVER_ERR_STEP;
     ROVER_TRY(rover_draw(rover, false));
     ROVER_TRY(rollback_hud(run));
-    window_swap(rover->window);
+    run->presented = true;
     return ROVER_OK;
 }
 
 static rover_status_t rollback_start(rollback_t *run)
 {
+    assert(run && run->tick <= ROLLBACK_REPEAT);
+    run->presented = false;
     run->tick = 0;
     run->replayed = 0;
     run->error = (ease_spring_vec_t){0};
@@ -148,6 +151,7 @@ static rover_status_t rollback_start(rollback_t *run)
 
 static rover_status_t rollback_step(rollback_t *run)
 {
+    assert(run && run->tick < ROLLBACK_REPEAT);
     ++run->tick;
     if (run->tick == ROLLBACK_REPEAT)
         return rollback_start(run);
@@ -178,8 +182,10 @@ static rover_status_t rollback_step(rollback_t *run)
 
 static rover_status_t rollback_drive(rollback_t *run)
 {
-    float step_s = run->rover->timestep.cfg.step_s;
-    physics_step_context_t step = {.scratch = &run->scratch, .terrain = &run->rover->demo.terrain};
+    assert(run && run->rover && run->tick > 0 && run->tick <= ROLLBACK_ACK);
+    rover_t *rover = run->rover;
+    float step_s = rover->timestep.cfg.step_s;
+    physics_step_context_t step = {.scratch = &run->scratch, .terrain = &rover->demo.terrain};
     if (scene_snapshot(&run->scene) != SCENE_OK ||
         control_drive(&run->player, step_s) != CONTROL_OK ||
         physics_step_single(&run->world, run->player.body, step, step_s) != PHYSICS_OK)
@@ -190,8 +196,17 @@ static rover_status_t rollback_drive(rollback_t *run)
 
 static rover_status_t rollback_reconcile(rollback_t *run)
 {
+    assert(run && run->rover && run->tick == ROLLBACK_ACK && !run->replayed);
     size_t node = run->player.node.slot;
-    vec3_t predicted = run->scene.nodes[node].position;
+    rover_t *rover = run->rover;
+    /* Keep the last visible pose across the restore. The one-frame test has no
+     * preceding draw, so sample the uncorrected display at its current phase. */
+    if (!run->presented) {
+        float alpha = timestep_alpha(&rover->timestep);
+        if (scene_interpolate(&run->scene, &rover->presentation, alpha) != SCENE_OK)
+            return ROVER_ERR_STEP;
+    }
+    vec3_t drawn = rover->presentation.nodes[node].position;
     if (control_restore(&run->player, &run->saved) != CONTROL_OK)
         return ROVER_ERR_STEP;
     for (size_t tick = ROLLBACK_SAVE + 1; tick <= run->tick; ++tick) {
@@ -201,7 +216,7 @@ static rover_status_t rollback_reconcile(rollback_t *run)
         ++run->replayed;
     }
     vec3_t corrected = run->scene.nodes[node].position;
-    if (control_correct(&run->error, predicted, corrected, ROLLBACK_SNAP_M) != CONTROL_OK)
+    if (control_correct(&run->error, drawn, corrected, ROLLBACK_SNAP_M) != CONTROL_OK)
         return ROVER_ERR_STEP;
     run->correction_m = vec_length(run->error.value);
     return rollback_probe(run);
@@ -209,6 +224,7 @@ static rover_status_t rollback_reconcile(rollback_t *run)
 
 static rover_status_t rollback_probe(rollback_t *run)
 {
+    assert(run && run->replayed == ROLLBACK_DELAY);
     physics_ray_t ray = {
         .start = vec_add(run->saved.position, ROLLBACK_ABOVE_M),
         .delta = ROLLBACK_DOWN_M, .ignore_node = NN_NONE, .ignore_triggers = true
@@ -227,9 +243,13 @@ static rover_status_t rollback_probe(rollback_t *run)
 
 static rover_status_t rollback_present(rollback_t *run, float elapsed_s)
 {
+    assert(run && run->rover && elapsed_s >= 0);
     rover_t *rover = run->rover;
+    /* rover->scene is our display graph. rover_draw must copy it at full
+     * weight. Once replay ends the spring starts at the last drawn position. */
+    assert(rover->render_alpha == 1);
     float alpha = 1;
-    if (run->tick <= ROLLBACK_ACK)
+    if (run->tick < ROLLBACK_ACK)
         alpha = timestep_alpha(&rover->timestep);
     if (scene_interpolate(&run->scene, &rover->scene, alpha) != SCENE_OK)
         return ROVER_ERR_STEP;
@@ -245,6 +265,7 @@ static rover_status_t rollback_present(rollback_t *run, float elapsed_s)
 
 static rover_status_t rollback_hud(const rollback_t *run)
 {
+    assert(run && run->rover && run->tick < ROLLBACK_REPEAT);
     static const vec3_t background = {.x = 0.04f, .y = 0.10f, .z = 0.14f};
     hud_rect_t panel = {.x = 16, .y = 48, .width = 288, .height = 24};
     if (run->tick >= ROLLBACK_ACK)
@@ -276,13 +297,19 @@ static rover_status_t rollback_hud(const rollback_t *run)
                       run->correction_m * ROLLBACK_CM_PER_M);
     ROVER_TRY(rollback_line(&out, text, length));
     length = snprintf(text, sizeof(text), "HISTORY %" PRIu64 " %s  LIVE %d %s", run->sampled,
-                      run->past_hit ? "HIT" : "CLEAR", ROLLBACK_ACK,
-                      run->live_hit ? "HIT" : "CLEAR");
+                      rollback_hit_label(run->past_hit), ROLLBACK_ACK,
+                      rollback_hit_label(run->live_hit));
     return rollback_line(&out, text, length);
+}
+
+static const char *rollback_hit_label(bool hit)
+{
+    return hit ? "HIT" : "CLEAR";
 }
 
 static rover_status_t rollback_line(rollback_panel_t *out, const char *text, int length)
 {
+    assert(out && out->renderer && text);
     if (length < 0 || length >= ROLLBACK_BYTES)
         return ROVER_ERR_DRAW;
     if (render_draw_hud_text(out->renderer, out->view, text, out->line) != RENDER_OK)

@@ -7,6 +7,9 @@
 #include "control_rig.h"
 #include "test.h"
 
+const float CONTROL_TEST_STEP_S = 1.0f / 60.0f;
+const float CONTROL_TEST_RADIUS_M = 0.5f;
+
 enum {
     CONTROL_TEST_LIVE_STEPS = 4,
     CONTROL_TEST_SETTLE_STEPS = 120,
@@ -160,6 +163,56 @@ void test_control_run(const char *dir)
     float ratio = CONTROL_TEST_JUMP_CUT * CONTROL_TEST_JUMP_CUT;
     test_check(full > 0 && fabsf(tap / full - ratio) < ratio * CONTROL_TEST_RELATIVE_ERROR,
                "half launch speed gives a quarter of the height within five percent");
+}
+
+bool test_control_rig_init(control_rig_t *rig)
+{
+    input_map_t no_binds = { .axes = NULL, .axis_count = 0, .edges = NULL, .edge_count = 0 };
+    vec3_t start = vec_make(0.0f, CONTROL_TEST_RADIUS_M, 0.0f);
+
+    rig->terrain = (terrain_t){ .height_m = NULL };
+    bool built = input_init(&rig->input, no_binds) == INPUT_OK
+              && scene_init(&rig->scene) == SCENE_OK
+              && physics_init(&rig->physics, &rig->scene) == PHYSICS_OK
+              && terrain_init_flat(&rig->terrain, TERRAIN_MIN_GRID, CONTROL_TEST_GROUND_CELL_M,
+                                   0.0f) == TERRAIN_OK
+              && test_add_root(&rig->scene, &rig->node, start);
+    if (!test_check(built, "control rig"))
+        return false;
+
+    control_cfg_t cfg = {
+        .scene = &rig->scene,
+        .physics = &rig->physics,
+        .input = &rig->input,
+        .actions = {
+            .forward = CONTROL_TEST_FORWARD, .strafe = CONTROL_TEST_STRAFE,
+            .rise = CONTROL_TEST_RISE, .look_x = CONTROL_TEST_LOOK_X,
+            .look_y = CONTROL_TEST_LOOK_Y, .jump = CONTROL_TEST_JUMP
+        },
+        .tuning = CONTROL_TEST_TUNING
+    };
+    input_script_enable(&rig->input, true);
+    built = control_init(&rig->control, cfg) == CONTROL_OK && test_control_add_player(rig);
+    if (!test_check(built, "control rig body"))
+        return false;
+    return test_check(test_control_step(rig, (size_t)CONTROL_TEST_SETTLE_STEPS), "rig settles");
+}
+
+void test_control_rig_deinit(control_rig_t *rig)
+{
+    terrain_deinit(&rig->terrain);
+}
+
+bool test_control_add_player(control_rig_t *rig)
+{
+    physics_desc_t desc = {
+        .node = rig->node,
+        .shape = PHYSICS_SHAPE_SPHERE,
+        .radius_m = CONTROL_TEST_RADIUS_M,
+        .inverse_mass = 1.0f
+    };
+    return physics_add(&rig->physics, &rig->body, desc) == PHYSICS_OK &&
+           control_attach(&rig->control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS) == CONTROL_OK;
 }
 
 static void test_control_speed(void)
@@ -467,56 +520,6 @@ static float test_control_arc(bool held)
     test_check(body->on_ground && down < up, "fast fall shortens descent");
     test_control_rig_deinit(rig);
     return height;
-}
-
-bool test_control_rig_init(control_rig_t *rig)
-{
-    input_map_t no_binds = { .axes = NULL, .axis_count = 0, .edges = NULL, .edge_count = 0 };
-    vec3_t start = vec_make(0.0f, CONTROL_TEST_RADIUS_M, 0.0f);
-
-    rig->terrain = (terrain_t){ .height_m = NULL };
-    bool built = input_init(&rig->input, no_binds) == INPUT_OK
-              && scene_init(&rig->scene) == SCENE_OK
-              && physics_init(&rig->physics, &rig->scene) == PHYSICS_OK
-              && terrain_init_flat(&rig->terrain, TERRAIN_MIN_GRID, CONTROL_TEST_GROUND_CELL_M,
-                                   0.0f) == TERRAIN_OK
-              && test_add_root(&rig->scene, &rig->node, start);
-    if (!test_check(built, "control rig"))
-        return false;
-
-    control_cfg_t cfg = {
-        .scene = &rig->scene,
-        .physics = &rig->physics,
-        .input = &rig->input,
-        .actions = {
-            .forward = CONTROL_TEST_FORWARD, .strafe = CONTROL_TEST_STRAFE,
-            .rise = CONTROL_TEST_RISE, .look_x = CONTROL_TEST_LOOK_X,
-            .look_y = CONTROL_TEST_LOOK_Y, .jump = CONTROL_TEST_JUMP
-        },
-        .tuning = CONTROL_TEST_TUNING
-    };
-    input_script_enable(&rig->input, true);
-    built = control_init(&rig->control, cfg) == CONTROL_OK && test_control_add_player(rig);
-    if (!test_check(built, "control rig body"))
-        return false;
-    return test_check(test_control_step(rig, (size_t)CONTROL_TEST_SETTLE_STEPS), "rig settles");
-}
-
-bool test_control_add_player(control_rig_t *rig)
-{
-    physics_desc_t desc = {
-        .node = rig->node,
-        .shape = PHYSICS_SHAPE_SPHERE,
-        .radius_m = CONTROL_TEST_RADIUS_M,
-        .inverse_mass = 1.0f
-    };
-    return physics_add(&rig->physics, &rig->body, desc) == PHYSICS_OK &&
-           control_attach(&rig->control, rig->node, rig->body, CONTROL_DRIVE_PHYSICS) == CONTROL_OK;
-}
-
-void test_control_rig_deinit(control_rig_t *rig)
-{
-    terrain_deinit(&rig->terrain);
 }
 
 static bool test_control_step(control_rig_t *rig, size_t steps)

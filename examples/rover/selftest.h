@@ -23,4 +23,9 @@ typedef enum {
  * check fails, SELFTEST_ERR_FILE when the PPM cannot be written. */
 selftest_status_t selftest_run(rover_t *rover, const char *frame_path);
 
+/* Check the HUD, sky and ground in the drawn back buffer and present it.
+ * A non-NULL frame_path saves the checked frame as a PPM before the swap.
+ * Returns the same argument, capture, picture and file errors as selftest_run. */
+selftest_status_t selftest_picture(rover_t *rover, const char *frame_path);
+
 #endif /* ROVER_SELFTEST_H */

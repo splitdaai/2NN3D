@@ -34,7 +34,8 @@ typedef struct {
 } player_t;
 
 /* Each peer owns its bindings. Keep large fixtures off the WebAssembly stack. */
-static player_t server, workspace;
+static player_t server;
+static player_t workspace;
 static physics_world_t scratch;
 static terrain_t ground;
 static prediction_t client;

@@ -107,9 +107,6 @@ static rover_status_t rover_boot_demo(rover_t *rover);
 /* Prints what failed and its status code, then returns status. */
 static rover_status_t rover_report(rover_status_t status, const char *what, int code);
 
-/* Seconds since the previous frame. Updates the clock sample. */
-static float rover_elapsed_s(rover_t *rover);
-
 /* Runs the frame's input pass, the fixed steps that are due, and the
  * camera pass. Fails with ROVER_ERR_STEP. */
 static rover_status_t rover_simulate(rover_t *rover, float frame_s);
@@ -263,6 +260,16 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
                         .scale = window_display_scale(rover->window) };
     ROVER_TRY(rover_draw_hud(rover, view));
     return rover->convoy ? convoy_draw(rover->convoy, &rover->renderer, view) : ROVER_OK;
+}
+
+float rover_elapsed_s(rover_t *rover)
+{
+    assert(rover);
+    uint64_t now_ns = host_ticks_ns();
+    float elapsed_s = (float)(now_ns - rover->prev_ns) / ROVER_NS_PER_S;
+
+    rover->prev_ns = now_ns;
+    return elapsed_s;
 }
 
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view)
@@ -518,15 +525,6 @@ static rover_status_t rover_report(rover_status_t status, const char *what, int 
 {
     fprintf(stderr, "rover: %s failed (status %d)\n", what, code);
     return status;
-}
-
-static float rover_elapsed_s(rover_t *rover)
-{
-    uint64_t now_ns = host_ticks_ns();
-    float elapsed_s = (float)(now_ns - rover->prev_ns) / ROVER_NS_PER_S;
-
-    rover->prev_ns = now_ns;
-    return elapsed_s;
 }
 
 static rover_status_t rover_simulate(rover_t *rover, float frame_s)

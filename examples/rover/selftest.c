@@ -73,10 +73,6 @@ static selftest_status_t selftest_practice_lane(rover_t *rover);
 /* Resets, drives into the crate, and checks it moved toward -Z. */
 static selftest_status_t selftest_push(rover_t *rover);
 
-/* Draws a frame, checks its sky and ground pixels, and saves it when
- * frame_path is not NULL. */
-static selftest_status_t selftest_picture(rover_t *rover, const char *frame_path);
-
 /* Checks the course's F3 binding through the environment submitted by Rover. */
 static selftest_status_t selftest_shadow_toggle(rover_t *rover);
 
@@ -105,8 +101,7 @@ static void selftest_log(const char *label, vec3_t value);
 /* True when the chase camera sits behind and above the player. */
 static bool selftest_camera_is_behind(const rover_t *rover);
 
-/* Draws with and without collider lines, then reads the back buffer.
- * The caller frees out_frame->pixels. */
+/* Read the current back buffer. The caller frees out_frame->pixels. */
 static selftest_status_t selftest_capture(rover_t *rover, selftest_frame_t *out_frame);
 
 /* Checks the picture and optionally saves it. Acquires nothing. */
@@ -145,9 +140,25 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     SELFTEST_TRY(selftest_jump_binding(rover));
     SELFTEST_TRY(selftest_practice_lane(rover));
     SELFTEST_TRY(selftest_push(rover));
+    if (rover_draw(rover, true) != ROVER_OK || rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_picture(rover, frame_path));
     SELFTEST_TRY(selftest_shadow_toggle(rover));
     return selftest_live_frames(rover);
+}
+
+selftest_status_t selftest_picture(rover_t *rover, const char *frame_path)
+{
+    if (rover == NULL)
+        return SELFTEST_ERR_ARG;
+    selftest_frame_t frame = { .pixels = NULL };
+
+    selftest_status_t status = selftest_capture(rover, &frame);
+    if (status == SELFTEST_OK)
+        status = selftest_judge(&frame, frame_path);
+    free(frame.pixels);
+    window_swap(rover->window);
+    return status;
 }
 
 static selftest_status_t selftest_forward(rover_t *rover)
@@ -240,18 +251,6 @@ static selftest_status_t selftest_push(rover_t *rover)
     if (now.z >= crate.spawn.z - SELFTEST_PUSH_M)
         return SELFTEST_ERR_MOTION;
     return SELFTEST_OK;
-}
-
-static selftest_status_t selftest_picture(rover_t *rover, const char *frame_path)
-{
-    selftest_frame_t frame = { .pixels = NULL };
-
-    selftest_status_t status = selftest_capture(rover, &frame);
-    if (status == SELFTEST_OK)
-        status = selftest_judge(&frame, frame_path);
-    free(frame.pixels);
-    window_swap(rover->window);
-    return status;
 }
 
 static selftest_status_t selftest_shadow_toggle(rover_t *rover)
@@ -376,8 +375,6 @@ static selftest_status_t selftest_capture(rover_t *rover, selftest_frame_t *out_
 
     window_drawable_size(rover->window, &width_px, &height_px);
     if (width_px <= 0 || height_px <= 0)
-        return SELFTEST_ERR_RUN;
-    if (rover_draw(rover, true) != ROVER_OK || rover_draw(rover, false) != ROVER_OK)
         return SELFTEST_ERR_RUN;
 
     out_frame->pixels = calloc((size_t)width_px * (size_t)height_px, (size_t)SELFTEST_RGBA);

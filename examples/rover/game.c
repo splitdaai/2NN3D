@@ -1,5 +1,6 @@
 /* game.c: the four hooks the engine's entry point calls to run the rover. */
 
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,7 +100,13 @@ game_status_t game_frame(game_t *game)
             return GAME_DONE;
         if (rollback_frame(game->rollback, game->args.self_test) != ROVER_OK)
             return GAME_ERR;
-        return game->args.self_test ? GAME_DONE : GAME_OK;
+        if (game->args.self_test) {
+            if (selftest_picture(&game->rover, game->args.frame_path) != SELFTEST_OK)
+                return GAME_ERR;
+            return GAME_DONE;
+        }
+        window_swap(game->rover.window);
+        return GAME_OK;
     }
     if (game->args.self_test && game->args.multiplayer)
         return game_check_link(&game->rover);
@@ -136,6 +143,7 @@ static game_args_t game_parse_args(int argc, char **argv)
 
 static void game_parse_option(game_args_t *args, const char *arg)
 {
+    assert(args && arg);
     if (strcmp(arg, GAME_SELF_TEST_FLAG) == 0)
         args->self_test = true;
     else if (strcmp(arg, GAME_MULTIPLAYER_FLAG) == 0)

@@ -97,4 +97,7 @@ rover_status_t rover_tick(rover_t *rover);
  * Fails with ROVER_ERR_ARG on NULL and ROVER_ERR_DRAW when it fails. */
 rover_status_t rover_draw(rover_t *rover, bool colliders);
 
+/* Seconds since the previous frame. Updates the clock sample. */
+float rover_elapsed_s(rover_t *rover);
+
 #endif /* ROVER_ROVER_H */

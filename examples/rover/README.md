@@ -172,4 +172,5 @@ repeating solo example. It scripts a short drive and adds a small prediction err
 
 This scripted run repeats without input. Press Escape to quit. It uses the solo course
 and does not load camera settings. Run it separately from `--multiplayer`. For a
-one-frame check at the correction, run `rover --rewind --self-test`.
+one-frame check at the correction, run `rover --rewind --self-test`. To save that same
+checked frame, append a PPM path, for example `rover --rewind --self-test replay.ppm`.
