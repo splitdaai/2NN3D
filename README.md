@@ -1,5 +1,9 @@
 # nn3d
 
+This [engine preview](bench/README.md) combines the motion, terrain and scene changes with
+an experimental collision filter. The guide covers the Windows headless build, CPU measurements
+and replay comparison. The filter and measurement clients are opt-in.
+
 nn3d is a small C11 game engine for desktop and WebGL 2. It includes a scene graph, rigid-body physics on heightfields, chase and free-fly cameras, and configurable input bindings.
 
 SDL3 handles windowing and input. The renderer uses calls shared by OpenGL 3.3 core and OpenGL ES 3.0 and selects the shader dialect at load time.

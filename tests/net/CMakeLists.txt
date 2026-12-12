@@ -11,6 +11,17 @@ if(EMSCRIPTEN)
     return()
 endif()
 
+if(WIN32)
+    set(net_src "${PROJECT_SOURCE_DIR}/src/net")
+    add_executable(nn3d_ws_test codec.c "${net_src}/ws_digest.c"
+        "${net_src}/ws_frame.c" "${net_src}/ws_http.c")
+    target_include_directories(nn3d_ws_test PRIVATE "${net_src}" "${PROJECT_SOURCE_DIR}/src/core")
+    target_link_libraries(nn3d_ws_test PRIVATE nn3d_core)
+    target_compile_options(nn3d_ws_test PRIVATE ${NN3D_WARNINGS})
+    add_test(NAME nn3d_ws_test COMMAND nn3d_ws_test)
+    return()
+endif()
+
 add_executable(nn3d_udp_queue_test udp_queue.c)
 target_link_libraries(nn3d_udp_queue_test PRIVATE nn3d_net)
 target_compile_definitions(nn3d_udp_queue_test PRIVATE _POSIX_C_SOURCE=200809L)

@@ -49,7 +49,7 @@ endif()
 # A second public core client plays the checked-in input through a small simulation.
 add_executable(nn3d_replay_test replay/driver.c)
 target_link_libraries(nn3d_replay_test PRIVATE nn3d_core)
-target_compile_options(nn3d_replay_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+target_compile_options(nn3d_replay_test PRIVATE ${NN3D_WARNINGS} ${NN3D_FLOAT_FLAGS})
 if(EMSCRIPTEN)
     target_link_options(nn3d_replay_test PRIVATE -sNODERAWFS=1)
 endif()
@@ -69,7 +69,7 @@ add_test(NAME nn3d_obj_corpus_test COMMAND nn3d_obj_corpus_test ${obj_corpus})
 add_executable(nn3d_property_test properties/main.c properties/scene.c
     properties/physics.c properties/math.c)
 target_link_libraries(nn3d_property_test PRIVATE nn3d_core)
-target_compile_options(nn3d_property_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+target_compile_options(nn3d_property_test PRIVATE ${NN3D_WARNINGS} ${NN3D_FLOAT_FLAGS})
 # Keep any seed that reveals a defect here so ordinary CTest always replays it.
 foreach(seed IN ITEMS 0x13579bdf 0x2468ace1 0xc001d00d)
     add_test(NAME "nn3d_property_${seed}" COMMAND nn3d_property_test ${seed})

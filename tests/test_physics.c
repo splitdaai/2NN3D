@@ -47,6 +47,14 @@ static void test_physics_uphill(void);
 /* One overlapping pair ends a step apart. */
 static void test_physics_separate(physics_pair_t pair);
 
+#if NN3D_PHYSICS_MAX_BODIES >= 25 && NN3D_SCENE_MAX_NODES >= 3
+/* Resolves two spheres and a box with the box in the specified final slot. */
+static bool test_physics_chain(vec3_t out[3], const float x[3], size_t last);
+
+/* Later queries see displacements made earlier in the same pass. */
+static void test_physics_blocks(void);
+#endif
+
 /* Bad pointers, bad indices, a full world, and a parented body. */
 static void test_physics_errors(void);
 
@@ -64,6 +72,9 @@ void test_physics_run(void)
     test_physics_diagonal();
     test_physics_stack();
     test_physics_uphill();
+#if NN3D_PHYSICS_MAX_BODIES >= 25 && NN3D_SCENE_MAX_NODES >= 3
+    test_physics_blocks();
+#endif
     for (size_t idx = 0; idx < (size_t)PHYSICS_TEST_PAIRS; idx++)
         test_physics_separate(PHYSICS_TEST_PAIR_CASES[idx]);
     test_physics_errors();
@@ -216,6 +227,60 @@ static void test_physics_separate(physics_pair_t pair)
     scene_position(&scene, &pos_b, node_b);
     test_check(pos_b.x - pos_a.x >= PHYSICS_TEST_SEPARATION_M, pair.name);
 }
+
+#if NN3D_PHYSICS_MAX_BODIES >= 25 && NN3D_SCENE_MAX_NODES >= 3
+static bool test_physics_chain(vec3_t out[3], const float x[3], size_t last)
+{
+    static scene_t scene;
+    static physics_world_t world;
+    if (scene_init(&scene) != SCENE_OK || physics_init(&world, &scene) != PHYSICS_OK)
+        return false;
+    world.gravity_mps2 = vec_zero();
+    size_t nodes[3];
+    for (size_t i = 0; i < 3; i++) {
+        if (!test_add_root(&scene, &nodes[i], vec_make(x[i], 0, 0)))
+            return false;
+    }
+    /* Remove the padding before stepping, leaving holes between the participants. */
+    size_t body = NN_NONE;
+    for (size_t i = 0; i < last; i++) {
+        if (!test_physics_add(&world, &body, nodes[i == 0 ? 0 : 1], PHYSICS_SHAPE_SPHERE))
+            return false;
+    }
+    if (!test_physics_add(&world, &body, nodes[2], PHYSICS_SHAPE_AABB) || body != last)
+        return false;
+    for (size_t i = 2; i < last; i++) {
+        if (physics_remove(&world, i) != PHYSICS_OK)
+            return false;
+    }
+    if (physics_step(&world, NULL, PHYSICS_TEST_STEP_S) != PHYSICS_OK)
+        return false;
+    for (size_t i = 0; i < 3; i++)
+        out[i] = scene.nodes[nodes[i]].position;
+    return true;
+}
+
+static void test_physics_blocks(void)
+{
+    /* Row one moves the first sphere towards the box. Row two moves the box towards the
+     * second sphere. Both new contacts must be processed in the same pass. */
+    const float cases[][3] = {{0.35f, 0, 1.6f}, {0, 1.6f, 0.35f}};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        vec3_t compact[3];
+        vec3_t sparse[3];
+        if (!test_check(test_physics_chain(compact, cases[i], 2), "compact contact setup"))
+            return;
+        /* Force a new overlap across the bin edge at x=1, within and across mask words. */
+        for (size_t last = 24; last <= 32 && last < PHYSICS_MAX_BODIES; last += 8) {
+            if (!test_check(test_physics_chain(sparse, cases[i], last), "sparse contact setup"))
+                return;
+            test_check(sparse[i == 0 ? 2 : 1].x > 1.6f, "new contact reaches the far body");
+            for (size_t j = 0; j < 3; j++)
+                test_check(vec_near(compact[j], sparse[j], 0), "sparse solver order");
+        }
+    }
+}
+#endif
 
 static void test_physics_errors(void)
 {

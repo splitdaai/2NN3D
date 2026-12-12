@@ -1,8 +1,16 @@
 /* physics.c: owns root-body integration, terrain contact, and pair response. */
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
+#ifndef NN3D_BLOCK_BROADPHASE
+#define NN3D_BLOCK_BROADPHASE 0
+#endif
+
+#if defined(_MSC_VER) && NN3D_BLOCK_BROADPHASE
+#include <intrin.h>
+#endif
 
 #include "generation.h"
 #include "nn3d/id.h"
@@ -102,9 +110,64 @@ static void physics_solve_pass(physics_world_t *world, vec3_t *positions,
 static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first,
                                     const terrain_t *terrain);
 
-/* Separates one overlapping pair and applies an impulse. */
-static void physics_solve_pair(physics_participant_t a, physics_participant_t b,
+/* Separates one overlapping pair and applies an impulse. True for any contact. */
+static bool physics_solve_pair(physics_participant_t a, physics_participant_t b,
                                const terrain_t *terrain);
+
+#if NN3D_BLOCK_BROADPHASE
+enum {
+    PHYSICS_LANES = 32,
+    PHYSICS_BINS = 32,
+    PHYSICS_WIDE = PHYSICS_BINS,
+    PHYSICS_BLOCK_THRESHOLD = 16,
+    PHYSICS_WORDS = (PHYSICS_MAX_BODIES + PHYSICS_LANES - 1) / PHYSICS_LANES
+};
+
+typedef enum { PHYSICS_XZ, PHYSICS_XY, PHYSICS_YZ } physics_plane_t;
+
+/* A lane is one body slot. Each projected axis has a ring of two-metre bins.
+ * Wrapping, oversized shapes and old positions can add candidates but never
+ * remove one. The regular shape tests still decide every contact. */
+typedef struct {
+    uint32_t u[PHYSICS_BINS + 1];
+    uint32_t v[PHYSICS_BINS + 1];
+} physics_bins_t;
+
+typedef struct {
+    uint32_t lo, hi;
+} physics_span_t;
+
+typedef struct {
+    physics_span_t u, v;
+} physics_bounds_t;
+
+/* Pick the two widest axes of live centres once per step, favouring XZ on ties. */
+static physics_plane_t physics_plane(const physics_world_t *world, const vec3_t *positions);
+
+/* Quantize an interval. Wide intervals use a catch-all bin. */
+static physics_span_t physics_span(float center, float radius);
+
+/* Gets conservative bin ranges for a sphere or box. */
+static physics_bounds_t physics_bounds(physics_participant_t part, physics_plane_t plane);
+
+/* Register an initial or corrected position without losing any prior candidates. */
+static void physics_include(physics_bins_t *bins, size_t slot, physics_bounds_t bounds);
+
+/* Return a superset of the slots touching the query along one axis. */
+static uint32_t physics_axis_mask(const uint32_t *bins, physics_span_t span);
+
+/* Find the lowest set bit in a nonempty word to keep solver order identical. */
+static size_t physics_lowest_slot(uint32_t mask);
+
+/* Drop whole groups of 32 slots using intersected axis masks. */
+static bool physics_block_neighbors(physics_world_t *world, vec3_t *positions, size_t first,
+                                    const terrain_t *terrain, physics_bins_t *groups,
+                                    physics_plane_t plane);
+
+/* Rebuild the masks once per tick and repair them during contact resolution. */
+static void physics_solve_blocks(physics_world_t *world, vec3_t *positions,
+                                 const terrain_t *terrain);
+#endif
 
 /* Rechecks the floor only when separation could have pushed the body into it. */
 static void physics_recheck_terrain(physics_participant_t part, vec3_t before,
@@ -344,6 +407,12 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
 static void physics_solve_all(physics_world_t *world, vec3_t *positions,
                               const terrain_t *terrain)
 {
+#if NN3D_BLOCK_BROADPHASE
+    if (world->count >= PHYSICS_BLOCK_THRESHOLD) {
+        physics_solve_blocks(world, positions, terrain);
+        return;
+    }
+#endif
     for (size_t iter = 0; iter < (size_t)PHYSICS_SOLVE_ITERS; iter++)
         physics_solve_pass(world, positions, terrain);
 }
@@ -441,6 +510,158 @@ static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, s
     }
 }
 
+#if NN3D_BLOCK_BROADPHASE
+static physics_plane_t physics_plane(const physics_world_t *world, const vec3_t *positions)
+{
+    vec3_t lo = {FLT_MAX, FLT_MAX, FLT_MAX};
+    vec3_t hi = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    for (size_t i = 0; i < world->count; i++) {
+        if (!world->bodies[i].occupied)
+            continue;
+        vec3_t p = positions[i];
+        lo.x = p.x < lo.x ? p.x : lo.x;
+        lo.y = p.y < lo.y ? p.y : lo.y;
+        lo.z = p.z < lo.z ? p.z : lo.z;
+        hi.x = p.x > hi.x ? p.x : hi.x;
+        hi.y = p.y > hi.y ? p.y : hi.y;
+        hi.z = p.z > hi.z ? p.z : hi.z;
+    }
+    vec3_t span = vec_sub(hi, lo);
+    if (span.y <= span.x && span.y <= span.z)
+        return PHYSICS_XZ;
+    return span.x < span.z ? PHYSICS_YZ : PHYSICS_XY;
+}
+
+static physics_span_t physics_span(float center, float radius)
+{
+    const float pad = 8.0f * FLT_EPSILON;
+    const float half = 0.5f;
+    const float limit = 8388608.0f;
+    const physics_span_t wide = {PHYSICS_WIDE, PHYSICS_WIDE};
+    if (!(radius >= 0))
+        return wide;
+
+    /* Account for rounding in the distance and closest-point tests. Check
+     * bounds before integer conversion, including non-finite input. */
+    float extent = radius + pad * (1 + fabsf(center) + radius);
+    float lo = floorf((center - extent) * half + half);
+    float hi = floorf((center + extent) * half + half);
+    if (!(lo >= -limit && hi <= limit && hi - lo <= 1))
+        return wide;
+    return (physics_span_t){ (uint32_t)(int32_t)lo % PHYSICS_BINS,
+                             (uint32_t)(int32_t)hi % PHYSICS_BINS };
+}
+
+static physics_bounds_t physics_bounds(physics_participant_t part, physics_plane_t plane)
+{
+    vec3_t p = *part.position;
+    const physics_body_t *body = part.body;
+    float r = body->radius_m;
+    vec3_t half = body->shape == PHYSICS_SHAPE_AABB ? body->half_m : (vec3_t){r, r, r};
+    return (physics_bounds_t){
+        .u = plane == PHYSICS_YZ ? physics_span(p.y, half.y) : physics_span(p.x, half.x),
+        .v = plane == PHYSICS_XY ? physics_span(p.y, half.y) : physics_span(p.z, half.z)
+    };
+}
+
+static void physics_include(physics_bins_t *bins, size_t slot, physics_bounds_t bounds)
+{
+    uint32_t bit = UINT32_C(1) << (slot % PHYSICS_LANES);
+    bins->u[bounds.u.lo] |= bit;
+    bins->u[bounds.u.hi] |= bit;
+    bins->v[bounds.v.lo] |= bit;
+    bins->v[bounds.v.hi] |= bit;
+}
+
+static uint32_t physics_axis_mask(const uint32_t *bins, physics_span_t span)
+{
+    if (span.lo == PHYSICS_WIDE)
+        return UINT32_MAX;
+    return bins[span.lo] | bins[span.hi] | bins[PHYSICS_WIDE];
+}
+
+static size_t physics_lowest_slot(uint32_t mask)
+{
+    assert(mask != 0);
+#if defined(__GNUC__) || defined(__clang__)
+    return (size_t)__builtin_ctz(mask);
+#elif defined(_MSC_VER)
+    unsigned long index = 0;
+    _BitScanForward(&index, mask);
+    return (size_t)index;
+#else
+    size_t index = 0;
+    while ((mask & 1) == 0) {
+        mask >>= 1;
+        index++;
+    }
+    return index;
+#endif
+}
+
+static bool physics_block_neighbors(physics_world_t *world, vec3_t *positions, size_t first,
+                                    const terrain_t *terrain, physics_bins_t *groups,
+                                    physics_plane_t plane)
+{
+    physics_participant_t a = { .body = &world->bodies[first], .position = &positions[first] };
+    physics_bounds_t query = physics_bounds(a, plane);
+    bool touched = false;
+    size_t next = first + 1;
+    while (next < world->count) {
+        size_t word = next / PHYSICS_LANES;
+        const physics_bins_t *bins = &groups[word];
+        uint32_t mask = physics_axis_mask(bins->u, query.u) & physics_axis_mask(bins->v, query.v);
+        mask &= UINT32_MAX << (next % PHYSICS_LANES);
+        if (mask == 0) {
+            next = (word + 1) * PHYSICS_LANES;
+            continue;
+        }
+        /* A wide query on both axes can include holes and unused tail bits. */
+        size_t other = word * PHYSICS_LANES + physics_lowest_slot(mask);
+        if (other >= world->count)
+            break;
+        next = other + 1;
+        if (!world->bodies[other].occupied)
+            continue;
+        physics_participant_t b = { .body = &world->bodies[other], .position = &positions[other] };
+        if (!physics_solve_pair(a, b, terrain))
+            continue;
+        touched = true;
+        /* Refresh the query before looking at the rest of this very word. */
+        query = physics_bounds(a, plane);
+        physics_include(&groups[first / PHYSICS_LANES], first, query);
+        physics_include(&groups[word], other, physics_bounds(b, plane));
+    }
+    return touched;
+}
+
+static void physics_solve_blocks(physics_world_t *world, vec3_t *positions,
+                                 const terrain_t *terrain)
+{
+    physics_bins_t groups[PHYSICS_WORDS];
+    physics_plane_t plane = physics_plane(world, positions);
+    for (size_t i = 0; i < world->count; i++) {
+        physics_bins_t *group = &groups[i / PHYSICS_LANES];
+        if (i % PHYSICS_LANES == 0)
+            *group = (physics_bins_t){0};
+        if (world->bodies[i].occupied) {
+            physics_participant_t part = { .body = &world->bodies[i], .position = &positions[i] };
+            physics_include(group, i, physics_bounds(part, plane));
+        }
+    }
+    for (size_t iter = 0; iter < PHYSICS_SOLVE_ITERS; iter++) {
+        bool touched = false;
+        for (size_t i = 0; i < world->count; i++) {
+            if (world->bodies[i].occupied)
+                touched |= physics_block_neighbors(world, positions, i, terrain, groups, plane);
+        }
+        /* With no contacts there was no change and repeating cannot add a hit. */
+        if (!touched)
+            break;
+    }
+}
+#endif
+
 static void physics_damp_ground(physics_body_t *body, float dt_s)
 {
     assert(body != NULL);
@@ -475,7 +696,7 @@ static float physics_bottom(vec3_t position, const physics_body_t *body)
     return position.y - body->radius_m;
 }
 
-static void physics_solve_pair(physics_participant_t a, physics_participant_t b,
+static bool physics_solve_pair(physics_participant_t a, physics_participant_t b,
                                const terrain_t *terrain)
 {
     assert(a.body != NULL && b.body != NULL);
@@ -485,7 +706,7 @@ static void physics_solve_pair(physics_participant_t a, physics_participant_t b,
     physics_shape_pose_t first = { .body = a.body, .position = *a.position };
     physics_shape_pose_t second = { .body = b.body, .position = *b.position };
     if (!physics_contact(&hit, first, second))
-        return;
+        return false;
     physics_separate(a, b, hit);
     float restitution = a.body->restitution < b.body->restitution
                       ? a.body->restitution : b.body->restitution;
@@ -496,6 +717,7 @@ static void physics_solve_pair(physics_participant_t a, physics_participant_t b,
         physics_recheck_terrain(a, first.position, terrain);
         physics_recheck_terrain(b, second.position, terrain);
     }
+    return true;
 }
 
 static void physics_recheck_terrain(physics_participant_t part, vec3_t before,
