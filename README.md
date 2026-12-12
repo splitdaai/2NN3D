@@ -78,6 +78,16 @@ Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, t
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+## CPU mesh tangents
+
+For a normal-mapped material, call `mesh_cpu_tangents(&mesh, tangents, capacity)` after building
+an indexed [CPU mesh](include/nn3d/mesh.h). Supply a separate array of `mesh.vertex_count`
+`mesh_tangent_t` elements. The function averages unit UV derivative directions over adjacent
+triangles and projects the tangent onto the plane perpendicular to the vertex normal.
+Split vertices at mirrored UV seams so each vertex has a single handedness.
+Reconstruct the bitangent with `tangent.w * cross(normal, tangent.xyz)` using a unit normal.
+The helper leaves the original vertex data and GPU layout unchanged.
+
 ## Recording and replaying input
 
 Use [replay.h](include/nn3d/replay.h) to record the input consumed by fixed simulation steps. Call

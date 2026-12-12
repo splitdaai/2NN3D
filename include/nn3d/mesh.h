@@ -36,6 +36,14 @@ typedef struct {
     float v;
 } mesh_vertex_t;
 
+/* Unit tangent and sign. Reconstruct the bitangent as w * cross(unit normal, xyz). */
+typedef struct {
+    float x;
+    float y;
+    float z;
+    float w;
+} mesh_tangent_t;
+
 /* CPU mesh. vertices and indices are owned. */
 typedef struct {
     mesh_vertex_t *vertices;
@@ -66,6 +74,15 @@ mesh_status_t mesh_cpu_parse_obj(mesh_cpu_t *out_cpu, const char *path);
  * Embedded NUL is a parse error. NULL bytes are valid only with size zero (no face).
  * Supply empty output storage. On parse, limit or allocation failure it remains empty. */
 mesh_status_t mesh_cpu_parse_obj_buffer(mesh_cpu_t *out_cpu, const uint8_t *bytes, size_t size);
+
+/* Writes one tangent per vertex of an indexed triangle mesh. Supply a separate
+ * output array with capacity in elements. Split vertices at mirrored UV seams.
+ * Missing or degenerate UVs get a stable perpendicular when no face contributes.
+ * MESH_ERR_ARG rejects NULL storage, empty or incomplete triangles, invalid indices,
+ * nonfinite attributes and zero normals. MESH_ERR_LIMIT reports insufficient capacity
+ * or unrepresentable array sizes. MESH_ERR_ALLOC reports scratch allocation failure.
+ * The mesh is borrowed and output stays unchanged on error. */
+mesh_status_t mesh_cpu_tangents(const mesh_cpu_t *cpu, mesh_tangent_t *out, size_t capacity);
 
 /* Releases CPU arrays. Safe on a zeroed mesh. */
 void mesh_cpu_deinit(mesh_cpu_t *cpu);

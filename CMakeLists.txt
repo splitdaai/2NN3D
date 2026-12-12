@@ -54,6 +54,7 @@ add_library(nn3d_core STATIC
     src/core/scene.c
     src/core/shadow.c
     src/core/mesh.c
+    src/core/mesh_tangent.c
     src/core/terrain.c
     src/core/physics_ray.c
     src/core/physics.c
