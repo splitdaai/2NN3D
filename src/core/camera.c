@@ -190,6 +190,7 @@ static camera_status_t camera_find_limit(const camera_t *camera, float *out, con
     vec3_t boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m);
     vec3_t target = vec_make(0, chase.look_height_m, 0);
     physics_ray_t ray = { .clearance_m = chase.clearance_m, .ignore_node = camera->follow.slot,
+                          .ignore_triggers = true,
                           .start = mat_mul_point(parent, target),
                          .delta = mat_mul_dir(parent, vec_sub(boom, target)) };
     float ground = 1;

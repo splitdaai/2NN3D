@@ -1,5 +1,7 @@
 /* test_timestep.c: the fixed-step accumulator that paces the simulation. */
 
+#include <math.h>
+
 #include "nn3d/timestep.h"
 #include "test.h"
 
@@ -20,6 +22,9 @@ static void test_timestep_accumulates(void);
 /* A long frame is clamped and its backlog dropped. */
 static void test_timestep_caps(void);
 
+/* Holds consume fixed intervals, including partial frames, without building up a debt. */
+static void test_timestep_hold(void);
+
 /* Bad configurations and pointers are rejected. */
 static void test_timestep_errors(void);
 
@@ -27,6 +32,7 @@ void test_timestep_run(void)
 {
     test_timestep_accumulates();
     test_timestep_caps();
+    test_timestep_hold();
     test_timestep_errors();
 }
 
@@ -75,6 +81,38 @@ static void test_timestep_caps(void)
     test_check(steps == 0, "no steps owed after the cap");
 }
 
+static void test_timestep_hold(void)
+{
+    timestep_t time = test_timestep_make();
+    size_t steps = 1;
+    test_check(timestep_hold(NULL, 1, 1) == TIMESTEP_ERR_ARG, "hold rejects null clock");
+    test_check(timestep_hold(&time, 7, 3) == TIMESTEP_OK, "hold accepts a caller cap");
+    test_check(timestep_advance(&time, &steps, NAN) == TIMESTEP_ERR_ARG &&
+               steps == 1 && time.held_steps == 3, "invalid frames leave the hold unchanged");
+    for (size_t i = 0; i < 3; i++)
+        test_check(timestep_advance(&time, &steps, TIMESTEP_TEST_STEP_S) == TIMESTEP_OK &&
+                   steps == 0, "hold suppresses exactly one fixed interval");
+    timestep_advance(&time, &steps, 0);
+    test_check(steps == 0 && time.held_steps == 0, "no catch-up after the last held step");
+    timestep_advance(&time, &steps, TIMESTEP_TEST_STEP_S);
+    test_check(steps == 1, "normal stepping resumes immediately");
+    timestep_hold(&time, 1, 1);
+    timestep_advance(&time, &steps, TIMESTEP_TEST_HALF_STEP_S);
+    test_check(steps == 0 && time.held_steps == 1 && test_near(timestep_alpha(&time), 0.5f),
+               "a partial step interpolates without decrementing the hold");
+    timestep_advance(&time, &steps, TIMESTEP_TEST_TWO_STEPS_S);
+    test_check(steps == 2 && time.held_steps == 0, "mixed frame consumes only one held step");
+    timestep_hold(&time, 7, 7);
+    timestep_advance(&time, &steps, TIMESTEP_TEST_HUGE_S);
+    test_check(steps == 0 && time.held_steps == 2, "normal frame cap applies during a hold");
+    timestep_hold(&time, 0, 1);
+    timestep_advance(&time, &steps, TIMESTEP_TEST_STEP_S);
+    test_check(steps == 1, "cancelled hold leaves no debt");
+    timestep_hold(&time, 1, 1);
+    timestep_init(&time, time.cfg);
+    test_check(time.held_steps == 0, "reinitializing clears the hold");
+}
+
 static void test_timestep_errors(void)
 {
     timestep_t timestep = test_timestep_make();
@@ -88,4 +126,21 @@ static void test_timestep_errors(void)
     test_check(timestep_init(NULL, bad) == TIMESTEP_ERR_ARG, "init null");
     test_check(timestep_advance(NULL, &steps, 0.0f) == TIMESTEP_ERR_ARG, "advance null");
     test_check(timestep_advance(&timestep, NULL, 0.0f) == TIMESTEP_ERR_ARG, "advance null out");
+
+    bad = timestep.cfg;
+    bad.step_s = INFINITY;
+    test_check(timestep_init(&timestep, bad) == TIMESTEP_ERR_ARG, "infinite step rejected");
+    bad = timestep.cfg;
+    bad.max_frame_s = NAN;
+    test_check(timestep_init(&timestep, bad) == TIMESTEP_ERR_ARG, "NaN frame cap rejected");
+    timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S);
+    steps = 1;
+    test_check(timestep_advance(&timestep, &steps, NAN) == TIMESTEP_ERR_ARG &&
+               timestep_advance(&timestep, &steps, INFINITY) == TIMESTEP_ERR_ARG &&
+               timestep_advance(&timestep, &steps, -INFINITY) == TIMESTEP_ERR_ARG,
+               "nonfinite frames rejected");
+    test_check(steps == 1 && timestep.accumulator_s == TIMESTEP_TEST_HALF_STEP_S,
+               "rejected frame preserves output and remainder");
+    test_check(timestep_advance(&timestep, &steps, TIMESTEP_TEST_HALF_STEP_S) == TIMESTEP_OK &&
+               steps == 1 && timestep_alpha(&timestep) == 0, "valid timing resumes");
 }

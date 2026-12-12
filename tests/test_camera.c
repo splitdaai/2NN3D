@@ -209,6 +209,15 @@ static void test_camera_obstacles(void)
     scene_update(&scene);
     test_check(test_near(mat_translation(scene.nodes[eye].world).z, CAMERA_TEST_DISTANCE_M),
                "full extension ignores target collider");
+    obstacle.trigger = true;
+    test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK &&
+               camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK,
+               "camera trigger setup");
+    scene_update(&scene);
+    test_check(test_near(mat_translation(scene.nodes[eye].world).z, CAMERA_TEST_DISTANCE_M),
+               "trigger volumes never obstruct the boom");
+    test_check(physics_remove(&world, body) == PHYSICS_OK, "remove camera trigger");
+    obstacle.trigger = false;
     obstacle.shape = PHYSICS_SHAPE_SPHERE;
     obstacle.radius_m = 0.5f;
     test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK, "add sphere obstacle");

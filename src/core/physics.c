@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "generation.h"
 #include "nn3d/id.h"
@@ -65,6 +66,20 @@ static physics_status_t physics_validate_body(const physics_world_t *world, size
 /* Rejects a step that cannot run. */
 static physics_status_t physics_validate_step(const physics_world_t *world, float dt_s);
 
+/* Sets one pair bit and reports a transition. A row's own slot represents terrain. */
+static bool physics_pair_changed(physics_body_t *body, size_t other, bool active);
+
+/* Appends one event using current generations. A full report never stops the solver. */
+static void physics_report(physics_world_t *world, size_t a, size_t b, physics_event_kind_t kind,
+                           vec3_t normal, float approach_mps);
+
+/* Samples trigger overlaps at the solved poses, once per pair including trigger pairs. */
+static void physics_triggers(physics_world_t *world, const vec3_t *positions,
+                             const terrain_t *terrain);
+
+/* Emits only transitions between consecutive overlap samples. */
+static void physics_trigger_pair(physics_world_t *world, size_t a, size_t b, bool overlap);
+
 /* Copies root positions out of the scene. Fails when a body is not a root. */
 static physics_status_t physics_pull(const physics_world_t *world, vec3_t *positions);
 
@@ -89,7 +104,7 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
                                 const terrain_t *terrain);
 
 /* Pushes one body out of the heightfield along the surface normal. */
-static void physics_resolve_terrain(physics_body_t *body, vec3_t *position,
+static void physics_resolve_terrain(physics_world_t *world, size_t index, vec3_t *position,
                                     const terrain_t *terrain);
 
 /* Lowest point of the shape. */
@@ -105,7 +120,8 @@ static void physics_solve_pass(physics_world_t *world, vec3_t *positions);
 static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first);
 
 /* Separates one overlapping pair and applies an impulse. */
-static void physics_solve_pair(physics_participant_t a, physics_participant_t b);
+static void physics_solve_pair(physics_world_t *world, physics_participant_t a,
+                               physics_participant_t b);
 
 /* True when the shapes overlap. Normal points from A toward B. */
 static bool physics_contact(physics_hit_t *out, physics_shape_pose_t a,
@@ -151,6 +167,8 @@ physics_status_t physics_init(physics_world_t *world, scene_t *scene)
         return PHYSICS_ERR_ARG;
     world->scene = scene;
     world->count = 0;
+    world->report.count = 0;
+    world->report.overflow = false;
     world->gravity_mps2 = vec_make(0.0f, PHYSICS_GRAVITY_MPS2, 0.0f);
     return PHYSICS_OK;
 }
@@ -206,6 +224,11 @@ physics_status_t physics_remove(physics_world_t *world, size_t body)
     PHYSICS_TRY(physics_validate_body(world, body));
     assert(world->bodies[body].occupied);
     world->bodies[body].occupied = false;
+    for (size_t i = 0; i < world->count; i++) {
+        physics_body_t *other = &world->bodies[i];
+        if (other->occupied && other->trigger)
+            (void)physics_pair_changed(other, body, false);
+    }
     physics_trim_slots(world);
     return PHYSICS_OK;
 }
@@ -247,10 +270,80 @@ physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, 
     PHYSICS_TRY(physics_validate_step(world, dt_s));
     vec3_t positions[PHYSICS_MAX_BODIES];
     PHYSICS_TRY(physics_pull(world, positions));
+    world->report.count = 0;
+    world->report.overflow = false;
     physics_integrate_all(world, positions, dt_s);
     physics_terrain_all(world, positions, terrain);
     physics_solve_all(world, positions);
+    physics_triggers(world, positions, terrain);
     return physics_push(world, positions);
+}
+
+static bool physics_pair_changed(physics_body_t *body, size_t other, bool active)
+{
+    assert(other < PHYSICS_MAX_BODIES);
+    uint32_t *word = &body->pairs[other / PHYSICS_WORD_BITS];
+    uint32_t bit = UINT32_C(1) << (other % PHYSICS_WORD_BITS);
+    bool before = (*word & bit) != 0;
+    if (active)
+        *word |= bit;
+    else
+        *word &= ~bit;
+    return before != active;
+}
+
+static void physics_report(physics_world_t *world, size_t a, size_t b, physics_event_kind_t kind,
+                           vec3_t normal, float approach_mps)
+{
+    physics_report_t *report = &world->report;
+    if (report->count == PHYSICS_MAX_EVENTS) {
+        report->overflow = true;
+        return;
+    }
+    physics_event_t event = {
+        .kind = kind,
+        .a = {a, world->bodies[a].generation},
+        .b = NN_REF_NONE,
+        .normal = normal,
+        .approach_mps = fmaxf(0, approach_mps)
+    };
+    if (b != NN_NONE)
+        event.b = (nn_ref_t){b, world->bodies[b].generation};
+    report->events[report->count++] = event;
+}
+
+static void physics_triggers(physics_world_t *world, const vec3_t *positions,
+                             const terrain_t *terrain)
+{
+    for (size_t i = 0; i < world->count; i++) {
+        const physics_body_t *a = &world->bodies[i];
+        if (!a->occupied || !a->trigger)
+            continue;
+        vec3_t position = positions[i];
+        float ground = 0;
+        bool inside = terrain != NULL &&
+                      terrain_height(terrain, &ground, position.x, position.z) == TERRAIN_OK &&
+                      physics_bottom(position, a) < ground;
+        physics_trigger_pair(world, i, NN_NONE, inside);
+        for (size_t j = 0; j < world->count; j++) {
+            const physics_body_t *b = &world->bodies[j];
+            if (!b->occupied || (b->trigger && j <= i))
+                continue;
+            physics_hit_t hit;
+            physics_shape_pose_t first = {a, position};
+            physics_shape_pose_t second = {b, positions[j]};
+            bool overlap = physics_contact(&hit, first, second) && hit.penetration_m > 0;
+            physics_trigger_pair(world, i, j, overlap);
+        }
+    }
+}
+
+static void physics_trigger_pair(physics_world_t *world, size_t a, size_t b, bool overlap)
+{
+    if (!physics_pair_changed(&world->bodies[a], b == NN_NONE ? a : b, overlap))
+        return;
+    physics_event_kind_t kind = overlap ? PHYSICS_TRIGGER_BEGIN : PHYSICS_TRIGGER_END;
+    physics_report(world, a, b, kind, vec_zero(), 0);
 }
 
 static size_t physics_find_free_slot(const physics_world_t *world)
@@ -268,6 +361,7 @@ static void physics_fill_body(physics_body_t *body, nn_ref_t node, uint64_t gene
     assert(body != NULL && generation != 0 && node.generation != 0);
     *body = (physics_body_t){
         .occupied = true,
+        .trigger = desc.trigger,
         .generation = generation,
         .node = node,
         .shape = desc.shape,
@@ -298,9 +392,9 @@ static void physics_trim_slots(physics_world_t *world)
 
 static physics_status_t physics_validate_step(const physics_world_t *world, float dt_s)
 {
-    if (world == NULL || world->scene == NULL)
+    if (world == NULL || world->scene == NULL || world->count > PHYSICS_MAX_BODIES)
         return PHYSICS_ERR_ARG;
-    if (dt_s <= 0.0f)
+    if (dt_s <= 0.0f || !isfinite(dt_s))
         return PHYSICS_ERR_ARG;
     return PHYSICS_OK;
 }
@@ -328,8 +422,12 @@ static physics_status_t physics_pull(const physics_world_t *world, vec3_t *posit
 static void physics_integrate_all(physics_world_t *world, vec3_t *positions, float dt_s)
 {
     for (size_t idx = 0; idx < world->count; idx++) {
-        if (world->bodies[idx].occupied)
-            physics_integrate_body(&world->bodies[idx], &positions[idx], world->gravity_mps2, dt_s);
+        physics_body_t *body = &world->bodies[idx];
+        if (!body->occupied)
+            continue;
+        if (!body->trigger)
+            memset(body->pairs, 0, sizeof(body->pairs));
+        physics_integrate_body(body, &positions[idx], world->gravity_mps2, dt_s);
     }
 }
 
@@ -339,8 +437,8 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
     if (terrain == NULL)
         return;
     for (size_t idx = 0; idx < world->count; idx++) {
-        if (world->bodies[idx].occupied)
-            physics_resolve_terrain(&world->bodies[idx], &positions[idx], terrain);
+        if (world->bodies[idx].occupied && !world->bodies[idx].trigger)
+            physics_resolve_terrain(world, idx, &positions[idx], terrain);
     }
 }
 
@@ -391,23 +489,31 @@ static void physics_integrate_body(physics_body_t *body, vec3_t *position, vec3_
     body->accel_mps2 = vec_zero();
 }
 
-static void physics_resolve_terrain(physics_body_t *body, vec3_t *position,
+static void physics_resolve_terrain(physics_world_t *world, size_t index, vec3_t *position,
                                     const terrain_t *terrain)
 {
+    physics_body_t *body = &world->bodies[index];
     float ground = 0.0f;
 
     if (terrain_height(terrain, &ground, position->x, position->z) != TERRAIN_OK)
         return;
+    float sink = ground - physics_bottom(*position, body);
+    if (sink <= 0.0f && (sink < -PHYSICS_SLOP_M || body->velocity_mps.y > 0))
+        return;
     vec3_t normal = vec_up();
     if (terrain_normal(terrain, &normal, position->x, position->z) != TERRAIN_OK)
         return;
-    float sink = ground - physics_bottom(*position, body);
+    bool vertical = normal.y < PHYSICS_NORMAL_Y_MIN;
+    if (physics_pair_changed(body, index, true)) {
+        vec3_t response = vertical ? vec_up() : normal;
+        physics_report(world, index, NN_NONE, PHYSICS_CONTACT, response,
+                       -vec_dot(body->velocity_mps, response));
+    }
     if (sink <= 0.0f) {
-        if (sink >= -PHYSICS_SLOP_M && body->velocity_mps.y <= 0.0f)
-            body->on_ground = true;
+        body->on_ground = true;
         return;
     }
-    if (normal.y < PHYSICS_NORMAL_Y_MIN) {
+    if (vertical) {
         position->y += sink;
         if (body->velocity_mps.y < 0.0f)
             body->velocity_mps.y = 0.0f;
@@ -426,7 +532,7 @@ static void physics_solve_pass(physics_world_t *world, vec3_t *positions)
 {
     assert(world != NULL && positions != NULL);
     for (size_t first = 0; first < world->count; first++) {
-        if (world->bodies[first].occupied)
+        if (world->bodies[first].occupied && !world->bodies[first].trigger)
             physics_solve_neighbors(world, positions, first);
     }
 }
@@ -436,10 +542,10 @@ static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, s
     assert(world != NULL && positions != NULL && first < world->count);
     physics_participant_t a = { .body = &world->bodies[first], .position = &positions[first] };
     for (size_t next = first + 1; next < world->count; next++) {
-        if (!world->bodies[next].occupied)
+        if (!world->bodies[next].occupied || world->bodies[next].trigger)
             continue;
         physics_participant_t b = { .body = &world->bodies[next], .position = &positions[next] };
-        physics_solve_pair(a, b);
+        physics_solve_pair(world, a, b);
     }
 }
 
@@ -477,7 +583,8 @@ static float physics_bottom(vec3_t position, const physics_body_t *body)
     return position.y - body->radius_m;
 }
 
-static void physics_solve_pair(physics_participant_t a, physics_participant_t b)
+static void physics_solve_pair(physics_world_t *world, physics_participant_t a,
+                               physics_participant_t b)
 {
     assert(a.body != NULL && b.body != NULL);
     assert(a.position != NULL && b.position != NULL);
@@ -487,6 +594,13 @@ static void physics_solve_pair(physics_participant_t a, physics_participant_t b)
     physics_shape_pose_t second = { .body = b.body, .position = *b.position };
     if (!physics_contact(&hit, first, second))
         return;
+    size_t slot_b = (size_t)(b.body - world->bodies);
+    if (physics_pair_changed(a.body, slot_b, true)) {
+        size_t slot_a = (size_t)(a.body - world->bodies);
+        vec3_t closing = vec_sub(a.body->velocity_mps, b.body->velocity_mps);
+        physics_report(world, slot_a, slot_b, PHYSICS_CONTACT, hit.normal,
+                       vec_dot(closing, hit.normal));
+    }
     physics_separate(a, b, hit);
     float restitution = a.body->restitution < b.body->restitution
                       ? a.body->restitution : b.body->restitution;
