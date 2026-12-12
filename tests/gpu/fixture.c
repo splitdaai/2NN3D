@@ -123,6 +123,7 @@ gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor)
     };
     if (!(effects & GPU_SHADOW))
         pass.env.shadow.strength = 0;
+    pass.env.shadow.filtered = (effects & GPU_FILTER) != 0;
     if (render_draw(&game->renderer, &pass) != RENDER_OK)
         return GPU_ERR_RENDER;
     return GPU_OK;

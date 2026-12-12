@@ -1,12 +1,28 @@
 /* camera.c: owns chase-boom and free-camera poses. Forward is local -Z. */
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 
 #include "nn3d/camera.h"
 #include "nn3d/id.h"
+#include "physics_ray.h"
 
+static const float CAMERA_ROUNDOFF = 8 * FLT_EPSILON;
 static const float CAMERA_PI = 3.14159265358979323846f;
+static const double CAMERA_TURN_RAD = 6.28318530717958647693;
+static const double CAMERA_CRITICAL_GAIN = 2;
+static const float CAMERA_HALF = 0.5f;
+
+/* MurmurHash3 finalization separates neighboring lattice cells. Independent salts
+ * decorrelate the rotation axes from each other and from lateral movement. */
+enum { CAMERA_MIX_HIGH = 16, CAMERA_MIX_LOW = 13, CAMERA_REFINEMENTS = 8 };
+static const uint32_t CAMERA_MIX_FIRST = UINT32_C(0x85ebca6b);
+static const uint32_t CAMERA_MIX_SECOND = UINT32_C(0xc2b2ae35);
+static const uint32_t CAMERA_PITCH_SEED = UINT32_C(0x83ca4921);
+static const uint32_t CAMERA_YAW_SEED = UINT32_C(0xe308d987);
+static const uint32_t CAMERA_ROLL_SEED = UINT32_C(0x17f6928f);
+static const double CAMERA_NOISE_PERIOD = (double)UINT32_MAX + 1;
 
 /* Propagates any non-OK status. Permitted only in functions that acquire nothing. */
 #define CAMERA_TRY(expr)                        \
@@ -16,19 +32,65 @@ static const float CAMERA_PI = 3.14159265358979323846f;
             return camera_try_s_;               \
     } while (0)
 
-/* Samples the safe fraction along the attached camera's world-space boom. */
-static camera_status_t camera_find_limit(const camera_t *camera, float *out, mat4_t parent,
-                                         camera_obstacles_t obstacles, vec3_t lift);
+/* The graph supplies both the camera parent and obstacle poses. It can be the
+ * interpolated presentation even though the shapes belong to the simulation. */
+typedef struct {
+    const scene_t *scene;
+    const physics_world_t *world;
+    const terrain_t *terrain;
+    size_t samples;
+    mat4_t parent;
+    vec3_t target;
+    vec3_t boom;
+} camera_frame_t;
+
+typedef struct {
+    physics_ray_t arm;
+    vec3_t shift;
+    float guard;
+    float room;
+} camera_sweep_t;
+
+/* Binds collision shapes to the simulation or presentation graph for one evaluation. */
+static camera_status_t camera_bind_frame(const camera_t *camera, camera_frame_t *out,
+                                         const scene_t *scene, camera_obstacles_t obstacles);
+
+/* Direction from the follow anchor to the vertically filtered eye, in parent space. */
+static vec3_t camera_arm(const camera_frame_t *frame, float lag);
+
+/* Returns the vertical eye offset relative to the given follow pose. */
+static float camera_lag(const camera_t *camera, mat4_t parent);
+
+/* Shortens the requested fraction of the world-space boom for bodies and terrain. */
+static camera_status_t camera_find_limit(const camera_t *camera, float *limit,
+                                         const camera_frame_t *frame);
+
+/* Checks a segment up to its requested fraction. A body overlap uses fallback. */
+static camera_status_t camera_probe(const camera_frame_t *frame, float *limit,
+                                    physics_ray_t ray, float fallback);
+
+/* True if all parameters required to track planar displacement are present. */
+static bool camera_has_lead(camera_motion_cfg_t cfg);
+
+/* True if the speed lens has a range, a target speed and a decay time. */
+static bool camera_has_speed_fov(camera_motion_cfg_t cfg);
 
 /* Advances only the presentation history. A failed pose update discards these changes. */
 static void camera_advance(camera_t *camera, vec3_t position, const physics_world_t *world,
                            float elapsed_s);
 
-/* Find the dynamic body bound to this allocation, if supplied by the caller. */
+/* Prime new filters and clear disabled channels, even on a frame with zero elapsed time. */
+static void camera_prepare_motion(camera_t *camera, vec3_t position);
+
+/* Finds the dynamic body bound to this allocation, if supplied by the caller. */
 static const physics_body_t *camera_follow_body(const physics_world_t *world, nn_ref_t follow);
 
+/* Filters planar velocity into lead and lens adjustments over a positive duration. */
+static void camera_track(camera_t *camera, vec3_t delta, const physics_world_t *world,
+                         float elapsed_s);
+
 /* Follows a linearly moving height over one frame with a critically damped spring. */
-static ease_spring_t camera_follow(ease_spring_t spring, float from, float to, float hz, float dt);
+static ease_spring_t camera_follow(const camera_t *camera, float to, float dt);
 
 /* Samples four seeded, smoothly interpolated channels without consuming simulation RNG. */
 static void camera_shake(camera_t *camera, float elapsed_s);
@@ -42,13 +104,28 @@ static float camera_lattice(uint32_t cell, uint32_t seed);
 /* Converts a world displacement to the rigid follow frame. */
 static vec3_t camera_local_dir(mat4_t parent, vec3_t direction);
 
-/* Writes the damped pose and bounded shake without interpolating the offsets a second time. */
-static camera_status_t camera_present(camera_t *camera, scene_t *scene, mat4_t parent,
-                                      camera_obstacles_t obstacles, float fraction);
+/* Aim through the smoothed target before rotating about the local camera axes. */
+static quat_t camera_aim(const camera_t *camera, const camera_frame_t *frame);
 
-/* Returns the safe fraction of a segment. A zero body fraction uses the caller's fallback. */
-static camera_status_t camera_probe(float *out, physics_ray_t ray, camera_obstacles_t obstacles,
-                                    size_t samples, float fallback);
+/* Writes the damped chase pose without interpolating its local offsets twice. */
+static camera_status_t camera_present(camera_t *camera, scene_t *scene,
+                                      const camera_frame_t *frame, float fraction);
+
+/* Refine the lateral fraction to 1/256 of the requested offset on a blocked sweep. */
+static camera_status_t camera_refine_shift(const camera_frame_t *frame, float *fraction,
+                                           const camera_sweep_t *sweep);
+
+/* Checks the final sightline, easing out lateral motion as a wall becomes tangent. */
+static camera_status_t camera_visible_shift(camera_t *camera, const camera_frame_t *frame,
+                                            physics_ray_t arm, vec3_t shift);
+
+/* Constrains lateral shake at the eye and along the resulting chase arm. */
+static camera_status_t camera_limit_shift(camera_t *camera, const camera_frame_t *frame,
+                                          vec3_t eye);
+
+/* Tests one shift along the arm, reserving extra room near tangent contact. */
+static camera_status_t camera_check_shift(const camera_frame_t *frame, bool *clear,
+                                          const camera_sweep_t *sweep, float fraction);
 
 /* Rejects a removed camera or follow node before accessing its slot. */
 static camera_status_t camera_validate_binding(const camera_t *camera, const scene_t *scene);
@@ -62,9 +139,12 @@ static camera_status_t camera_from_mat(mat_status_t status);
 /* Writes the chase local matrix from the boom. */
 static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene, float fraction);
 
-/* Returns the last unobstructed terrain fraction in out_fraction. */
-static camera_status_t camera_probe_ground(float *out_fraction, physics_ray_t ray,
+/* Checks the terrain up to and including the eye at the requested fraction. */
+static camera_status_t camera_probe_ground(float *limit, physics_ray_t ray,
                                           const terrain_t *terrain, size_t samples);
+
+/* Validate motion settings including the widest possible lens. */
+static bool camera_motion_is_valid(camera_motion_cfg_t motion, float fov_y_rad);
 
 /* True when the lens and the boom limits describe a usable camera. */
 static bool camera_cfg_is_valid(camera_cfg_t cfg);
@@ -196,19 +276,42 @@ camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obsta
         return CAMERA_ERR_ARG;
     if (nn_ref_is_none(camera->follow))
         return CAMERA_OK;
-    mat4_t parent;
-    CAMERA_TRY(camera_from_scene(scene_world(scene, &parent, camera->follow.slot)));
+    camera_frame_t frame = {0};
+    CAMERA_TRY(camera_bind_frame(camera, &frame, scene, obstacles));
     camera_t next = *camera;
-    vec3_t position = mat_translation(parent);
-    camera_advance(&next, position, obstacles.world, elapsed_s);
-    float lag = next.motion.height.value - position.y;
-    vec3_t lift = camera_local_dir(parent, vec_make(0, lag, 0));
-    float safe = 1;
-    CAMERA_TRY(camera_find_limit(&next, &safe, parent, obstacles, lift));
+    camera_advance(&next, mat_translation(frame.parent), obstacles.world, elapsed_s);
     float duration = camera->cfg.chase.extension_s;
     float extended = duration > 0 ? camera->extension + elapsed_s / duration : 1;
-    CAMERA_TRY(camera_present(&next, scene, parent, obstacles, fminf(safe, extended)));
+    float safe = fminf(1, extended);
+    CAMERA_TRY(camera_find_limit(&next, &safe, &frame));
+    next.motion.shift_m *= safe;
+    CAMERA_TRY(camera_present(&next, scene, &frame, safe));
     *camera = next;
+    return CAMERA_OK;
+}
+
+camera_status_t camera_clamp_chase(const camera_t *camera, scene_t *presentation,
+                                   camera_obstacles_t obstacles)
+{
+    if (camera == NULL || presentation == NULL)
+        return CAMERA_ERR_ARG;
+    CAMERA_TRY(camera_validate_binding(camera, presentation));
+    if (nn_ref_is_none(camera->follow))
+        return CAMERA_OK;
+    camera_frame_t frame = {0};
+    CAMERA_TRY(camera_bind_frame(camera, &frame, presentation, obstacles));
+    float safe = camera->extension;
+    CAMERA_TRY(camera_find_limit(camera, &safe, &frame));
+    /* A sliding side wall may clip only the shake. Vertical lag is measured against
+     * the displayed parent so interpolation does not add the bump back into the eye. */
+    if (safe < camera->extension || camera->motion.shift_m != 0 ||
+        camera->cfg.motion.follow_hz > 0) {
+        camera_t displayed = *camera;
+        if (safe < camera->extension)
+            displayed.motion.shift_m *= safe / camera->extension;
+        CAMERA_TRY(camera_present(&displayed, presentation, &frame, safe));
+        scene_update(presentation);
+    }
     return CAMERA_OK;
 }
 
@@ -238,39 +341,71 @@ camera_status_t camera_projection(const camera_t *camera, mat4_t *out_projection
     return camera_from_mat(mat_perspective(out_projection, frustum));
 }
 
-static camera_status_t camera_find_limit(const camera_t *camera, float *out, mat4_t parent,
-                                         camera_obstacles_t obstacles, vec3_t lift)
+static camera_status_t camera_bind_frame(const camera_t *camera, camera_frame_t *out,
+                                         const scene_t *scene, camera_obstacles_t obstacles)
 {
-    assert(camera != NULL && out != NULL);
+    assert(camera && out && scene);
     camera_chase_t chase = camera->cfg.chase;
-    vec3_t boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m);
-    vec3_t target = vec_make(0, chase.look_height_m, 0);
-    physics_ray_t ray = { .clearance_m = chase.clearance_m, .ignore_node = camera->follow.slot,
-                          .start = mat_mul_point(parent, target),
-                          .delta = mat_mul_dir(parent, vec_sub(vec_add(boom, lift), target)) };
+    *out = (camera_frame_t){
+        .scene = scene, .world = obstacles.world, .terrain = obstacles.terrain,
+        .samples = chase.terrain_samples, .target = vec_make(0, chase.look_height_m, 0),
+        .boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m)
+    };
+    return camera_from_scene(scene_world(scene, &out->parent, camera->follow.slot));
+}
+
+static float camera_lag(const camera_t *camera, mat4_t parent)
+{
+    assert(camera);
+    if (!camera->motion.sampled || camera->cfg.motion.follow_hz == 0)
+        return 0;
+    return camera->motion.height.value - mat_translation(parent).y;
+}
+
+static vec3_t camera_arm(const camera_frame_t *frame, float lag)
+{
+    assert(frame);
+    vec3_t boom = frame->boom;
+    if (lag != 0)
+        boom = vec_add(boom, camera_local_dir(frame->parent, vec_make(0, lag, 0)));
+    return vec_sub(boom, frame->target);
+}
+
+static camera_status_t camera_find_limit(const camera_t *camera, float *limit,
+                                         const camera_frame_t *frame)
+{
+    assert(camera && limit && frame);
+    camera_chase_t chase = camera->cfg.chase;
+    vec3_t arm = camera_arm(frame, camera_lag(camera, frame->parent));
+    physics_ray_t ray = {
+        .clearance_m = chase.clearance_m, .ignore_node = camera->follow.slot,
+        .start = mat_mul_point(frame->parent, frame->target),
+        .delta = mat_mul_dir(frame->parent, arm)
+    };
     float length = vec_length(ray.delta);
     if (!(length > 0))
         return CAMERA_ERR_DEGENERATE;
-    float minimum = fminf(1, chase.min_length_m / length);
-    return camera_probe(out, ray, obstacles, chase.terrain_samples, minimum);
+    return camera_probe(frame, limit, ray, fminf(1, chase.min_length_m / length));
 }
 
-static camera_status_t camera_probe(float *out, physics_ray_t ray, camera_obstacles_t obstacles,
-                                    size_t samples, float fallback)
+static camera_status_t camera_probe(const camera_frame_t *frame, float *limit,
+                                    physics_ray_t ray, float fallback)
 {
-    float ground = 1;
-    if (obstacles.terrain != NULL)
-        CAMERA_TRY(camera_probe_ground(&ground, ray, obstacles.terrain, samples));
+    assert(frame && limit);
     float bodies = 1;
-    if (obstacles.world != NULL) {
-        physics_status_t status = physics_cast_segment(&bodies, obstacles.world, ray);
+    if (frame->world != NULL) {
+        /* Sensors cannot block the arm, lateral shake or either displayed pose. */
+        ray.ignore_triggers = true;
+        physics_status_t status = physics_cast_segment_at(&bodies, frame->world, frame->scene, ray);
         if (status != PHYSICS_OK)
             return CAMERA_ERR_SCENE;
     }
     /* When already inside a body there is no clear segment. Otherwise even a wall
      * closer than min_length_m must stop the eye on its near side. */
     float body_limit = bodies == 0 ? fallback : bodies;
-    *out = fminf(ground, body_limit);
+    *limit = fminf(*limit, body_limit);
+    if (frame->terrain != NULL)
+        CAMERA_TRY(camera_probe_ground(limit, ray, frame->terrain, frame->samples));
     return CAMERA_OK;
 }
 
@@ -306,93 +441,110 @@ static const physics_body_t *camera_follow_body(const physics_world_t *world, nn
     return NULL;
 }
 
+static bool camera_has_lead(camera_motion_cfg_t cfg)
+{
+    return cfg.lead_s > 0 && cfg.lead_max_m > 0 && cfg.lead_hz > 0;
+}
+
+static bool camera_has_speed_fov(camera_motion_cfg_t cfg)
+{
+    return cfg.full_speed_mps > 0 && cfg.fov_half_life_s > 0 && cfg.speed_fov_rad > 0;
+}
+
 static void camera_advance(camera_t *camera, vec3_t position, const physics_world_t *world,
                            float elapsed_s)
 {
+    assert(camera && elapsed_s >= 0);
+    camera_prepare_motion(camera, position);
+    camera_shake(camera, elapsed_s);
+    if (elapsed_s == 0)
+        return;
     camera_motion_cfg_t cfg = camera->cfg.motion;
     camera_motion_t *motion = &camera->motion;
-    camera_shake(camera, elapsed_s);
-    if (!motion->sampled || cfg.follow_hz == 0)
+    if (cfg.follow_hz > 0)
+        motion->height = camera_follow(camera, position.y, elapsed_s);
+    vec3_t delta = vec_sub(position, motion->previous_m);
+    motion->previous_m = position;
+    if (camera_has_lead(cfg) || camera_has_speed_fov(cfg))
+        camera_track(camera, delta, world, elapsed_s);
+}
+
+static void camera_prepare_motion(camera_t *camera, vec3_t position)
+{
+    assert(camera);
+    camera_motion_cfg_t cfg = camera->cfg.motion;
+    camera_motion_t *motion = &camera->motion;
+    bool lead = camera_has_lead(cfg);
+    bool fov = camera_has_speed_fov(cfg);
+    if (!motion->sampled || cfg.follow_hz == 0) {
         motion->height = (ease_spring_t){ .value = position.y };
-    if (!motion->sampled) {
-        motion->previous_m = position;
-        motion->sampled = true;
+        motion->previous_m.y = position.y;
     }
-    bool lead = cfg.lead_s > 0 && cfg.lead_max_m > 0 && cfg.lead_hz > 0;
-    bool fov = cfg.full_speed_mps > 0 && cfg.fov_half_life_s > 0 && cfg.speed_fov_rad > 0;
+    /* An untimed refresh must retain the shared planar sample for any active filter. */
+    if (!motion->sampled || (!lead && !fov)) {
+        motion->previous_m.x = position.x;
+        motion->previous_m.z = position.z;
+    }
+    motion->sampled = true;
     if (!lead)
         motion->lead = (ease_spring_vec_t){0};
     if (!fov)
         motion->fov_rad = 0;
-    if (elapsed_s == 0) {
-        /* A disabled channel restarts here. Keep samples for active filters
-         * until the next timed frame, including a shared planar sample. */
-        if (cfg.follow_hz == 0)
-            motion->previous_m.y = position.y;
-        if (!lead && !fov) {
-            motion->previous_m.x = position.x;
-            motion->previous_m.z = position.z;
-        }
-        return;
-    }
+}
 
-    if (cfg.follow_hz > 0) {
-        motion->height = camera_follow(motion->height, motion->previous_m.y, position.y,
-                                      cfg.follow_hz, elapsed_s);
-    }
-    vec3_t delta = vec_sub(position, motion->previous_m);
-    motion->previous_m = position;
-    if (!lead && !fov)
-        return;
-
+static void camera_track(camera_t *camera, vec3_t delta, const physics_world_t *world,
+                         float elapsed_s)
+{
+    assert(camera && elapsed_s > 0);
+    camera_motion_cfg_t cfg = camera->cfg.motion;
+    camera_motion_t *motion = &camera->motion;
     /* Fixed-step poses can repeat for several display frames. Differencing them would
      * alternate between zero and a burst that saturates the lead and lens limits. */
     const physics_body_t *body = camera_follow_body(world, camera->follow);
     double vx = body ? body->velocity_mps.x : (double)delta.x / elapsed_s;
     double vz = body ? body->velocity_mps.z : (double)delta.z / elapsed_s;
     double speed = hypot(vx, vz);
-    if (lead) {
+    if (camera_has_lead(cfg)) {
         double length = fmin(speed * cfg.lead_s, cfg.lead_max_m);
         double scale = speed > 0 ? length / speed : 0;
         vec3_t goal = vec_make((float)(vx * scale), 0, (float)(vz * scale));
-        motion->lead = ease_spring_vec(motion->lead, goal, cfg.lead_hz, 1, elapsed_s);
+        const ease_spring_tuning_t tuning = { .frequency_hz = cfg.lead_hz, .damping_ratio = 1 };
+        motion->lead = ease_spring_vec(motion->lead, goal, tuning, elapsed_s);
     }
-    if (fov) {
+    if (camera_has_speed_fov(cfg)) {
         float goal = cfg.speed_fov_rad * (float)fmin(1, speed / cfg.full_speed_mps);
         motion->fov_rad = ease_damp(motion->fov_rad, goal, cfg.fov_half_life_s, elapsed_s);
     }
 }
 
-static ease_spring_t camera_follow(ease_spring_t spring, float from, float to, float hz, float dt)
+static ease_spring_t camera_follow(const camera_t *camera, float to, float dt)
 {
-    const double turn = 6.28318530717958647693;
-    const double twice = 2;
-    spring = ease_spring(spring, from, hz, 1, dt);
+    assert(camera && camera->cfg.motion.follow_hz > 0 && dt > 0);
+    ease_spring_t spring = camera->motion.height;
+    float from = camera->motion.previous_m.y;
+    float hz = camera->cfg.motion.follow_hz;
+    const ease_spring_tuning_t tuning = { .frequency_hz = hz, .damping_ratio = 1 };
+    spring = ease_spring(spring, from, tuning, dt);
     if (from == to)
         return spring;
     /* Add the exact response to a ramp from zero to (to - from). Using the final height
      * for the entire frame would advance a climbing target by half a frame on average. */
-    double h = turn * hz * dt;
+    double h = CAMERA_TURN_RAD * hz * dt;
     double tail = exp(-h);
     double rise = -expm1(-h);
     double delta = (double)to - from;
-    spring.value += (float)(delta * (1 + tail - twice * rise / h));
+    spring.value += (float)(delta * (1 + tail - CAMERA_CRITICAL_GAIN * rise / h));
     spring.velocity += (float)(delta * (rise - h * tail) / dt);
     return spring;
 }
 
 static float camera_lattice(uint32_t cell, uint32_t seed)
 {
-    /* The MurmurHash3 finalizer mixes adjacent lattice points before interpolation. */
-    enum { FIRST = 16, SECOND = 13 };
-    const uint32_t first = UINT32_C(0x85ebca6b);
-    const uint32_t second = UINT32_C(0xc2b2ae35);
-    const double half_range = 2147483647.5;
     uint32_t value = cell ^ seed;
-    value = (value ^ (value >> FIRST)) * first;
-    value = (value ^ (value >> SECOND)) * second;
-    value ^= value >> FIRST;
-    return (float)(value / half_range - 1);
+    value = (value ^ (value >> CAMERA_MIX_HIGH)) * CAMERA_MIX_FIRST;
+    value = (value ^ (value >> CAMERA_MIX_LOW)) * CAMERA_MIX_SECOND;
+    value ^= value >> CAMERA_MIX_HIGH;
+    return (float)(value / (CAMERA_HALF * (double)UINT32_MAX) - 1);
 }
 
 static float camera_noise(double phase, uint32_t seed)
@@ -406,10 +558,7 @@ static float camera_noise(double phase, uint32_t seed)
 
 static void camera_shake(camera_t *camera, float elapsed_s)
 {
-    const double period = 4294967296.0;
-    const uint32_t pitch = UINT32_C(0x83ca4921);
-    const uint32_t yaw = UINT32_C(0xe308d987);
-    const uint32_t roll = UINT32_C(0x17f6928f);
+    assert(camera && elapsed_s >= 0);
     camera_motion_cfg_t cfg = camera->cfg.motion;
     camera_motion_t *motion = &camera->motion;
     motion->angles_rad = vec_zero();
@@ -419,51 +568,140 @@ static void camera_shake(camera_t *camera, float elapsed_s)
     motion->trauma = fmax(0, motion->trauma - (double)elapsed_s / cfg.decay_s);
     if (cfg.shake_hz <= 0)
         return;
-    motion->phase = fmod(motion->phase + (double)elapsed_s * cfg.shake_hz, period);
+    double cycles = (double)elapsed_s * cfg.shake_hz;
+    motion->phase = fmod(motion->phase + cycles, CAMERA_NOISE_PERIOD);
     float strength = (float)(motion->trauma * motion->trauma) * cfg.motion_scale;
     if (strength == 0)
         return;
-    vec3_t noise = vec_make(camera_noise(motion->phase, cfg.seed ^ pitch),
-                            camera_noise(motion->phase, cfg.seed ^ yaw),
-                            camera_noise(motion->phase, cfg.seed ^ roll));
+    vec3_t noise = vec_make(camera_noise(motion->phase, cfg.seed ^ CAMERA_PITCH_SEED),
+                            camera_noise(motion->phase, cfg.seed ^ CAMERA_YAW_SEED),
+                            camera_noise(motion->phase, cfg.seed ^ CAMERA_ROLL_SEED));
     motion->angles_rad = vec_scale(noise, cfg.shake_rad * strength);
     motion->shift_m = camera_noise(motion->phase, cfg.seed) * (cfg.shake_m * strength);
 }
 
-static camera_status_t camera_present(camera_t *camera, scene_t *scene, mat4_t parent,
-                                      camera_obstacles_t obstacles, float fraction)
+static camera_status_t camera_limit_shift(camera_t *camera, const camera_frame_t *frame,
+                                          vec3_t eye)
 {
+    assert(camera && frame);
+    mat4_t parent = frame->parent;
+    camera_chase_t chase = camera->cfg.chase;
+    vec3_t shift = mat_mul_dir(parent, vec_make(camera->motion.shift_m, 0, 0));
+    physics_ray_t arm = { .start = mat_mul_point(parent, frame->target),
+                          .delta = mat_mul_dir(parent, vec_sub(eye, frame->target)),
+                          .clearance_m = chase.clearance_m, .ignore_node = camera->follow.slot };
+    /* A retracted eye can round to either side of a wall. Move just the lateral cast
+     * a few ulps back along the boom so outward motion starts clear of that contact. */
+    vec3_t tip = mat_mul_point(parent, eye);
+    float length = vec_length(arm.delta);
+    float distance = CAMERA_ROUNDOFF * fmaxf(1, vec_length(tip));
+    vec3_t inset = length > distance ? vec_scale(arm.delta, distance / length) : arm.delta;
+    physics_ray_t sweep = arm;
+    sweep.start = vec_sub(tip, inset);
+    sweep.delta = shift;
+    float safe = 1;
+    CAMERA_TRY(camera_probe(frame, &safe, sweep, 0));
+    camera->motion.shift_m *= safe;
+    if (camera->motion.shift_m == 0)
+        return CAMERA_OK;
+    return camera_visible_shift(camera, frame, arm, vec_scale(shift, safe));
+}
+
+static camera_status_t camera_visible_shift(camera_t *camera, const camera_frame_t *frame,
+                                            physics_ray_t arm, vec3_t shift)
+{
+    assert(camera && frame && camera->motion.shift_m != 0);
+    vec3_t span = arm.delta;
+    float width = fabsf(camera->motion.shift_m);
+    /* At a wall a tiny turn can change tangent shake from fully allowed to blocked.
+     * Reserve axial room proportional to the squared lateral deflection. For a shift
+     * d and boom length L, the plane through the shifted eye perpendicular to the
+     * new arm crosses the old axis d*d/L beyond its tip. Test at most one extra arm. */
+    float ratio = width / fmaxf(width, vec_length(span));
+    float guard = fmaxf(CAMERA_ROUNDOFF, ratio * ratio);
+    physics_ray_t ray = arm;
+    ray.delta = vec_scale(span, 1 + guard);
+    float beyond = 1;
+    CAMERA_TRY(camera_probe(frame, &beyond, ray, 0));
+    camera_sweep_t sweep = { .arm = arm, .shift = shift, .guard = guard,
+                             .room = beyond * (1 + guard) - 1 };
+
+    float clear = 0;
+    CAMERA_TRY(camera_refine_shift(frame, &clear, &sweep));
+    camera->motion.shift_m *= clear;
+    return CAMERA_OK;
+}
+
+static camera_status_t camera_refine_shift(const camera_frame_t *frame, float *fraction,
+                                           const camera_sweep_t *sweep)
+{
+    assert(frame && fraction && sweep);
+    /* A clear lateral cast can still leave a corner between the anchor and the new eye. */
+    float clear = 0;
+    float limit = 1;
+    for (size_t i = 0; i <= CAMERA_REFINEMENTS && clear < limit; i++) {
+        float probe = i == 0 ? limit : (clear + limit) * CAMERA_HALF;
+        bool clear_path = false;
+        CAMERA_TRY(camera_check_shift(frame, &clear_path, sweep, probe));
+        if (!clear_path)
+            limit = probe;
+        else
+            clear = probe;
+    }
+    *fraction = clear;
+    return CAMERA_OK;
+}
+
+static camera_status_t camera_check_shift(const camera_frame_t *frame, bool *clear,
+                                          const camera_sweep_t *sweep, float fraction)
+{
+    assert(frame && clear && sweep);
+    physics_ray_t ray = sweep->arm;
+    ray.delta = vec_add(ray.delta, vec_scale(sweep->shift, fraction));
+    float safe = 1;
+    CAMERA_TRY(camera_probe(frame, &safe, ray, 0));
+    float extra = fmaxf(CAMERA_ROUNDOFF, sweep->guard * fraction * fraction);
+    /* Recasting a surface contact can round the hit fraction one epsilon below one. */
+    if (safe >= 1 - FLT_EPSILON && extra > sweep->room + FLT_EPSILON) {
+        ray.delta = vec_add(ray.delta, vec_scale(sweep->arm.delta, extra));
+        safe = 1;
+        CAMERA_TRY(camera_probe(frame, &safe, ray, 0));
+    }
+    *clear = safe >= 1 - FLT_EPSILON;
+    return CAMERA_OK;
+}
+
+static quat_t camera_aim(const camera_t *camera, const camera_frame_t *frame)
+{
+    assert(camera && frame);
+    const camera_motion_t *motion = &camera->motion;
+    vec3_t lead = camera_local_dir(frame->parent, motion->lead.value);
+    /* The target shares the eye's filtered lift. A jump cannot tip the horizon. */
+    vec3_t forward = vec_sub(vec_add(frame->target, lead), frame->boom);
+    if (vec_length(forward) == 0)
+        forward = vec_sub(frame->target, frame->boom);
+    quat_t aim = quat_from_euler(camera_euler_from_forward(forward));
+    return quat_mul(aim, quat_from_euler(motion->angles_rad));
+}
+
+static camera_status_t camera_present(camera_t *camera, scene_t *scene,
+                                      const camera_frame_t *frame, float fraction)
+{
+    assert(camera && scene && frame);
     camera_motion_t *motion = &camera->motion;
-    float lag = motion->height.value - mat_translation(parent).y;
+    float lag = camera_lag(camera, frame->parent);
     if (lag == 0 && motion->shift_m == 0 && vec_near(motion->angles_rad, vec_zero(), 0) &&
         vec_near(motion->lead.value, vec_zero(), 0))
         return camera_write_chase(camera, scene, fraction);
 
-    camera_chase_t chase = camera->cfg.chase;
-    vec3_t boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m);
-    vec3_t target = vec_make(0, chase.look_height_m, 0);
-    vec3_t lift = camera_local_dir(parent, vec_make(0, lag, 0));
-    vec3_t arm = vec_sub(vec_add(boom, lift), target);
-    vec3_t eye = vec_add(target, vec_scale(arm, fraction));
-    motion->shift_m *= fraction;
+    vec3_t arm = camera_arm(frame, lag);
+    vec3_t eye = vec_add(frame->target, vec_scale(arm, fraction));
     if (motion->shift_m != 0) {
-        /* A wall beside the eye can miss the boom entirely. Sweep the lateral shift too. */
-        vec3_t shift = vec_make(motion->shift_m, 0, 0);
-        physics_ray_t ray = { .start = mat_mul_point(parent, eye),
-                              .delta = mat_mul_dir(parent, shift),
-                              .clearance_m = chase.clearance_m,
-                              .ignore_node = camera->follow.slot };
-        float safe = 1;
-        CAMERA_TRY(camera_probe(&safe, ray, obstacles, chase.terrain_samples, 0));
-        motion->shift_m *= safe;
+        if (frame->world != NULL || frame->terrain != NULL)
+            CAMERA_TRY(camera_limit_shift(camera, frame, eye));
         eye.x += motion->shift_m;
     }
-    vec3_t lead = camera_local_dir(parent, motion->lead.value);
-    vec3_t forward = vec_sub(vec_add(target, lead), boom);
-    if (vec_length(forward) == 0)
-        forward = vec_sub(target, boom);
-    quat_t aim = quat_from_euler(camera_euler_from_forward(forward));
-    quat_t rotation = quat_mul(aim, quat_from_euler(motion->angles_rad));
+    quat_t rotation = camera_aim(camera, frame);
     size_t node = camera->node.slot;
     CAMERA_TRY(camera_from_scene(scene_set_pose(scene, node, SCENE_POSE_TRS)));
     CAMERA_TRY(camera_from_scene(scene_set_scale(scene, node, vec_make(1, 1, 1))));
@@ -505,18 +743,23 @@ static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene, floa
     return CAMERA_OK;
 }
 
-static bool camera_cfg_is_valid(camera_cfg_t cfg)
+static bool camera_motion_is_valid(camera_motion_cfg_t motion, float fov_y_rad)
 {
-    camera_motion_cfg_t motion = cfg.motion;
-    float values[] = { motion.motion_scale, motion.decay_s, motion.shake_hz, motion.shake_rad,
+    const float values[] = { motion.motion_scale, motion.decay_s, motion.shake_hz, motion.shake_rad,
                        motion.shake_m, motion.lead_s, motion.lead_max_m, motion.lead_hz,
                        motion.follow_hz, motion.speed_fov_rad, motion.full_speed_mps,
                        motion.fov_half_life_s };
-    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
         if (!isfinite(values[i]) || values[i] < 0)
             return false;
-    if (motion.motion_scale > 1 || !isfinite(cfg.lens.fov_y_rad) ||
-        cfg.lens.fov_y_rad + motion.speed_fov_rad >= CAMERA_PI)
+    }
+    return motion.motion_scale <= 1 && isfinite(fov_y_rad) &&
+           fov_y_rad + motion.speed_fov_rad < CAMERA_PI;
+}
+
+static bool camera_cfg_is_valid(camera_cfg_t cfg)
+{
+    if (!camera_motion_is_valid(cfg.motion, cfg.lens.fov_y_rad))
         return false;
     if (cfg.lens.fov_y_rad <= 0.0f || cfg.lens.near_m <= 0.0f)
         return false;
@@ -530,30 +773,33 @@ static bool camera_cfg_is_valid(camera_cfg_t cfg)
     return cfg.chase.terrain_samples > 0 && cfg.chase.boom_min_rad <= cfg.chase.boom_max_rad;
 }
 
-static camera_status_t camera_probe_ground(float *out_fraction, physics_ray_t ray,
+static camera_status_t camera_probe_ground(float *limit, physics_ray_t ray,
                                           const terrain_t *terrain, size_t samples)
 {
-    assert(out_fraction != NULL && terrain != NULL && samples > 0);
+    assert(limit != NULL && terrain != NULL && samples > 0);
     float start_height = 0;
-    terrain_status_t start = terrain_height(terrain, &start_height, ray.start.x, ray.start.z);
+    terrain_status_t start = terrain_surface_height(terrain, &start_height, ray.start.x,
+                                                     ray.start.z);
     if (start != TERRAIN_OK)
         return CAMERA_ERR_ARG;
     if (ray.start.y <= start_height + ray.clearance_m) {
-        *out_fraction = 0;
+        *limit = 0;
         return CAMERA_OK;
     }
-    *out_fraction = 1;
     for (size_t idx = 0; idx < samples; idx++) {
-        float fraction = (float)(idx + 1) / (float)samples;
+        /* A wall or a recovering boom can put the eye between full-length probes. */
+        float fraction = fminf(*limit, (float)(idx + 1) / (float)samples);
         vec3_t point = vec_add(ray.start, vec_scale(ray.delta, fraction));
         float height = 0;
-        terrain_status_t status = terrain_height(terrain, &height, point.x, point.z);
+        terrain_status_t status = terrain_surface_height(terrain, &height, point.x, point.z);
         if (status != TERRAIN_OK)
             return CAMERA_ERR_ARG;
         if (point.y <= height + ray.clearance_m) {
-            *out_fraction = (float)idx / (float)samples;
+            *limit = (float)idx / (float)samples;
             break;
         }
+        if (fraction >= *limit)
+            break;
     }
     return CAMERA_OK;
 }

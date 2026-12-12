@@ -66,6 +66,7 @@ int main(int argc, char **argv)
     const char *dir = argc > 1 ? argv[1] : ".";
 
     test_replay_run(dir);
+    test_settings_run();
     test_perf_run();
     test_hud_run();
     test_shadow_run();

@@ -18,6 +18,7 @@ typedef struct {
     float radius_m;
     float bias;
     float strength;
+    bool filtered; /* Blend four depth comparisons. False keeps the nearest-texel edge. */
 } shadow_cfg_t;
 
 /* True for finite settings with positive extent and a usable directional light. */

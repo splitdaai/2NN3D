@@ -53,10 +53,15 @@ terrain_status_t terrain_init_image(terrain_t *terrain, const char *path, float 
 /* Releases the samples. Safe on NULL or a zeroed terrain. */
 void terrain_deinit(terrain_t *terrain);
 
-/* Bilinear height in meters. Fails with TERRAIN_ERR_ARG on a NULL pointer
- * or an empty terrain. */
+/* Bilinear height in meters. Fails with TERRAIN_ERR_ARG on a NULL pointer,
+ * an empty terrain or nonfinite coordinates. */
 terrain_status_t terrain_height(const terrain_t *terrain, float *out_height_m, float x_m,
                                 float z_m);
+
+/* Height on the triangles emitted by terrain_build_mesh. Use for placement
+ * and collision. Outside the grid and on errors, behaves like terrain_height. */
+terrain_status_t terrain_surface_height(const terrain_t *terrain, float *out_height_m,
+                                        float x_m, float z_m);
 
 /* Unit normal from central differences. Points mostly +Y on flat ground.
  * Failure modes match terrain_height. */

@@ -68,6 +68,9 @@ static void test_mesh_errors(void);
 /* Missing attributes are generated independently for each corner. */
 static void test_mesh_optional(const char *dir);
 
+/* Sharing a position must preserve seams, explicit normals and first-use order. */
+static void test_mesh_variants(const char *dir);
+
 void test_mesh_run(const char *dir)
 {
     mesh_vertex_t vertices[] = {{.px = 1}, {.py = -3, .pz = 4}};
@@ -77,6 +80,7 @@ void test_mesh_run(const char *dir)
     test_mesh_cases(dir);
     test_mesh_quad(dir);
     test_mesh_optional(dir);
+    test_mesh_variants(dir);
     test_mesh_long_line(dir);
     test_mesh_errors();
     test_mesh_buffer();
@@ -161,6 +165,30 @@ static void test_mesh_optional(const char *dir)
     mesh_cpu_deinit(&cpu);
     test_check(test_mesh_parse(&cpu, dir, "bad.obj", "f 1/ 2 3\n") == MESH_ERR_PARSE,
                "dangling slash rejected");
+    mesh_cpu_deinit(&cpu);
+}
+
+static void test_mesh_variants(const char *dir)
+{
+    static const char faces[] =
+        "vn 0 -1 0\n"
+        "f 1/1/1 2/2/1 3/3/1\n"
+        "f 1/2/1 1/1/2 1//1\n"
+        "f 1/1/1 1/2/1 1/1/2\n"
+        "f 1 2 3\n"
+        "f 1 2 3\n"
+        "f 1//1 2/2/1 3/3/1\n";
+    static const uint32_t expected[] = {
+        0, 1, 2, 3, 4, 5, 0, 3, 4, 6, 7, 8, 9, 10, 11, 5, 1, 2
+    };
+    mesh_cpu_t cpu = {0};
+    mesh_status_t status = test_mesh_parse(&cpu, dir, "variants.obj", faces);
+    if (test_check(status == MESH_OK, "parse repeated corner variants")) {
+        test_check(cpu.vertex_count == 12, "separate UV, normal and flat face variants");
+        test_check(cpu.index_count == sizeof(expected) / sizeof(expected[0]) &&
+                   memcmp(cpu.indices, expected, sizeof(expected)) == 0,
+                   "reuse previous variants in first-use order");
+    }
     mesh_cpu_deinit(&cpu);
 }
 

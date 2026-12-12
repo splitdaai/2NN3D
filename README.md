@@ -1,13 +1,33 @@
 # nn3d
 
-nn3d is a small C11 game engine for desktop and WebGL 2. It includes a scene graph, rigid-body physics on heightfields, chase and free-fly cameras, and configurable input bindings.
+nn3d is a 3D multiplayer game engine written in C11. Desktop and browser clients can share
+the same fixed-step simulation, physics, and networking code with a headless server.
 
-SDL3 handles windowing and input. The renderer uses calls shared by OpenGL 3.3 core and OpenGL ES 3.0 and selects the shader dialect at load time.
+Clients use SDL3 for windowing and input. The renderer shares shaders across desktop OpenGL and
+WebGL 2, with support for terrain, shadows, skyboxes, and post-processing.
+
+## Multiplayer
+
+nn3d supports real-time games where the server controls the shared world. When a player jumps,
+the client can show the jump immediately while the server checks the move and sends the
+result to nearby players.
+
+- **Connections.** Native clients and servers can use UDP or WebSockets. Browser clients
+  connect over WebSockets. Both transports use the same [network API](src/net/README.md).
+- **Messages.** Use the [packet layer](include/nn3d/packet.h) to track acknowledgements and
+  retry reliable messages. For frequent updates such as player positions, a newer update
+  can replace one that was lost.
+- **World state.** Choose which entities and fields each player receives with the
+  [replication API](include/nn3d/replica.h). The [snapshot codec](include/nn3d/snapshot.h)
+  can send just the changes since the last snapshot that player acknowledged.
+- **Local input.** Use [client prediction](include/nn3d/prediction.h) to simulate a command
+  as soon as the player acts. When the prediction error exceeds your threshold, the client
+  restores the server's state and replays pending commands.
 
 ## Requirements
 
 - CMake 3.16 or newer and a C11 compiler
-- SDL3 (`brew install sdl3` on macOS, `libsdl3-dev` or a source build on Linux)
+- SDL3 for native clients (`brew install sdl3` on macOS, `libsdl3-dev` or a source build on Linux)
 
 stb_image is vendored in `third_party/`.
 
@@ -19,7 +39,17 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-For a headless build, configure with `cmake -S . -B build-headless -DNN3D_HEADLESS=ON`.
+The headless build runs simulation and networking tests without SDL or OpenGL.
+
+```sh
+cmake -S . -B build-headless -DNN3D_HEADLESS=ON
+cmake --build build-headless
+ctest --test-dir build-headless --output-on-failure
+```
+
+The [loopback simulator](src/net/README.md#simulating-a-link) lets you reproduce packet loss,
+delay, jitter, duplication, and reordering in headless tests.
+
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
 The [test guide](tests/README.md) covers the renderer checks and reference images. To try the engine, see the [Rover guide](examples/rover/README.md).
 
@@ -32,23 +62,25 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | Path | Contents |
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
-| `src/core/` | Math, scene, physics, terrain, camera, controller, input state, timestep, OBJ parsing. No SDL, no OpenGL |
+| `src/core/` | Simulation, scene graph, physics, input, replay, packet handling, replication, and prediction |
+| `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
-| `tests/` | Headless core tests and the engine GPU harness |
+| `tests/` | Simulation and networking tests, GPU harness |
 | `third_party/` | stb_image |
 
-Three libraries come out of the build:
+Choose the CMake targets your game needs.
 
-- `nn3d_core`: everything in `src/core`. Links only libm and stb_image.
-- `nn3d`: the core plus the window and renderer.
-- `nn3d_main`: the process entry point. It calls four functions the game defines.
+- `nn3d_core` provides the simulation, multiplayer protocol, and loopback simulator.
+- `nn3d_net` adds network connections and links `nn3d_core`.
+- `nn3d` adds windowing, audio, and rendering to `nn3d_core`.
+- `nn3d_main` provides the client entry point and calls the game's four callbacks.
 
 Conventions: right-handed, Y up, local forward is -Z, positive yaw is counter-clockwise seen from above. Simulation runs on a fixed step chosen by the game; rendering runs once per presented frame.
 
 ## Building a game on nn3d
 
-In your game's `CMakeLists.txt`, add nn3d with `FetchContent` and link your executable to `nn3d_main` and `nn3d`.
+In your game's `CMakeLists.txt`, use `FetchContent` to add nn3d and link a multiplayer client.
 
 ```cmake
 include(FetchContent)
@@ -56,8 +88,11 @@ FetchContent_Declare(nn3d GIT_REPOSITORY https://github.com/StealthDobie/2NN3D.g
 FetchContent_MakeAvailable(nn3d)
 
 add_executable(mygame game.c)
-target_link_libraries(mygame PRIVATE nn3d_main nn3d)
+target_link_libraries(mygame PRIVATE nn3d_main nn3d nn3d_net)
 ```
+
+For a headless server, provide your own `main` and link the server executable to `nn3d_net`.
+Call `net_listen` to accept connections and `net_poll` to process events on the server thread.
 
 When you include nn3d as a dependency, `NN3D_BUILD_EXAMPLES`, `NN3D_BUILD_TESTS`, and `NN3D_WERROR` default to `OFF`. Use `NN3D_SCENE_MAX_NODES` and `NN3D_PHYSICS_MAX_BODIES` to set the scene and physics capacities.
 

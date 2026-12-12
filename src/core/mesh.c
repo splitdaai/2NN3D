@@ -34,11 +34,27 @@ typedef struct {
     int32_t normal;
 } mesh_key_t;
 
+/* Position selects a chain of UV/normal variants. Links are one-based vertex
+ * indices so a zero-initialized table has no chains. */
+typedef struct {
+    uint16_t uv;
+    uint16_t normal;
+    uint16_t next;
+} mesh_variant_t;
+
+typedef struct {
+    uint16_t first[MESH_MAX_POSITIONS];
+    mesh_variant_t variants[MESH_MAX_VERTICES];
+} mesh_lookup_t;
+
+_Static_assert(MESH_MAX_UVS <= UINT16_MAX && MESH_MAX_NORMALS <= UINT16_MAX &&
+               MESH_MAX_VERTICES <= UINT16_MAX, "OBJ lookup fields must fit");
+
 typedef struct {
     vec3_t *positions;
     vec3_t *normals;
     float *uvs;
-    mesh_key_t *keys;
+    mesh_lookup_t *lookup;
     mesh_vertex_t *vertices;
     uint32_t *indices;
     size_t position_count;
@@ -114,8 +130,14 @@ static mesh_status_t mesh_emit_triangle(mesh_parse_t *parse, const mesh_key_t *k
 static mesh_status_t mesh_emit_corner(mesh_parse_t *parse, uint32_t *out_index, mesh_key_t key,
                                       vec3_t flat);
 
-/* True when two corner keys name the same vertex. */
-static bool mesh_key_equals(mesh_key_t a, mesh_key_t b);
+/* Only corners with explicit normals can share a vertex across triangles. */
+static bool mesh_is_shareable(mesh_key_t key);
+
+/* Writes the first matching vertex index on a hit. Leaves out_index unchanged on a miss. */
+static bool mesh_find_variant(const mesh_parse_t *parse, uint32_t *out_index, mesh_key_t key);
+
+/* Prepends the new vertex at vertex_count to its position's one-based chain. */
+static void mesh_link_variant(mesh_parse_t *parse, mesh_key_t key);
 
 /* Fills one vertex from the parse tables. The key was range-checked. */
 static mesh_vertex_t mesh_make_vertex(const mesh_parse_t *parse, mesh_key_t key, vec3_t flat);
@@ -199,11 +221,11 @@ static mesh_status_t mesh_parse_init(mesh_parse_t *parse)
     parse->positions = calloc((size_t)MESH_MAX_POSITIONS, sizeof(vec3_t));
     parse->normals = calloc((size_t)MESH_MAX_NORMALS, sizeof(vec3_t));
     parse->uvs = calloc((size_t)MESH_MAX_UVS * (size_t)MESH_UV_FLOATS, sizeof(float));
-    parse->keys = calloc((size_t)MESH_MAX_VERTICES, sizeof(mesh_key_t));
+    parse->lookup = calloc(1, sizeof(*parse->lookup));
     parse->vertices = calloc((size_t)MESH_MAX_VERTICES, sizeof(mesh_vertex_t));
     parse->indices = calloc((size_t)MESH_MAX_INDICES, sizeof(uint32_t));
     if (parse->positions == NULL || parse->normals == NULL || parse->uvs == NULL
-        || parse->keys == NULL || parse->vertices == NULL || parse->indices == NULL) {
+        || parse->lookup == NULL || parse->vertices == NULL || parse->indices == NULL) {
         mesh_parse_deinit(parse);
         return MESH_ERR_ALLOC;
     }
@@ -217,7 +239,7 @@ static void mesh_parse_deinit(mesh_parse_t *parse)
     free(parse->positions);
     free(parse->normals);
     free(parse->uvs);
-    free(parse->keys);
+    free(parse->lookup);
     free(parse->vertices);
     free(parse->indices);
     memset(parse, 0, sizeof(*parse));
@@ -490,28 +512,61 @@ static mesh_status_t mesh_emit_triangle(mesh_parse_t *parse, const mesh_key_t *k
 static mesh_status_t mesh_emit_corner(mesh_parse_t *parse, uint32_t *out_index, mesh_key_t key,
                                       vec3_t flat)
 {
-    if (!mesh_is_position_valid(parse, key.position) || (size_t)key.uv > parse->uv_count ||
-        (key.normal > 0 && (size_t)key.normal > parse->normal_count))
-        return MESH_ERR_PARSE;
+    assert(parse != NULL && out_index != NULL);
     assert(parse->vertex_count <= (size_t)MESH_MAX_VERTICES);
-    for (size_t idx = 0; idx < parse->vertex_count; idx++) {
-        if (mesh_key_equals(parse->keys[idx], key)) {
-            *out_index = (uint32_t)idx;
-            return MESH_OK;
-        }
-    }
+    bool shareable = mesh_is_shareable(key);
+    if (!mesh_is_position_valid(parse, key.position) || (size_t)key.uv > parse->uv_count ||
+        (shareable && (size_t)key.normal > parse->normal_count))
+        return MESH_ERR_PARSE;
+    if (shareable && mesh_find_variant(parse, out_index, key))
+        return MESH_OK;
     if (parse->vertex_count >= (size_t)MESH_MAX_VERTICES)
         return MESH_ERR_LIMIT;
     parse->vertices[parse->vertex_count] = mesh_make_vertex(parse, key, flat);
-    parse->keys[parse->vertex_count] = key;
+    if (shareable)
+        mesh_link_variant(parse, key);
     *out_index = (uint32_t)parse->vertex_count;
     parse->vertex_count += 1;
     return MESH_OK;
 }
 
-static bool mesh_key_equals(mesh_key_t a, mesh_key_t b)
+static bool mesh_is_shareable(mesh_key_t key)
 {
-    return a.position == b.position && a.uv == b.uv && a.normal == b.normal;
+    assert(key.normal != 0);
+    return key.normal > 0;
+}
+
+static bool mesh_find_variant(const mesh_parse_t *parse, uint32_t *out_index, mesh_key_t key)
+{
+    assert(parse != NULL && parse->lookup != NULL && out_index != NULL);
+    assert(mesh_is_position_valid(parse, key.position) && mesh_is_shareable(key));
+    const mesh_lookup_t *lookup = parse->lookup;
+    uint16_t link = lookup->first[(size_t)key.position - 1];
+    for (size_t step = 0; step < parse->vertex_count && link != 0; step++) {
+        assert((size_t)link <= parse->vertex_count);
+        const mesh_variant_t *variant = &lookup->variants[link - 1];
+        if (variant->uv == key.uv && variant->normal == key.normal) {
+            *out_index = (uint32_t)link - 1;
+            return true;
+        }
+        link = variant->next;
+    }
+    assert(link == 0);
+    return false;
+}
+
+static void mesh_link_variant(mesh_parse_t *parse, mesh_key_t key)
+{
+    assert(parse != NULL && parse->lookup != NULL);
+    assert(parse->vertex_count < (size_t)MESH_MAX_VERTICES);
+    assert(mesh_is_position_valid(parse, key.position) && mesh_is_shareable(key));
+    mesh_lookup_t *lookup = parse->lookup;
+    uint16_t *first = &lookup->first[(size_t)key.position - 1];
+    assert((size_t)*first <= parse->vertex_count);
+    lookup->variants[parse->vertex_count] = (mesh_variant_t){
+        .uv = (uint16_t)key.uv, .normal = (uint16_t)key.normal, .next = *first
+    };
+    *first = (uint16_t)(parse->vertex_count + 1);
 }
 
 static mesh_vertex_t mesh_make_vertex(const mesh_parse_t *parse, mesh_key_t key, vec3_t flat)

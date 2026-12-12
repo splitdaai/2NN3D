@@ -1,6 +1,19 @@
 # Contributing to nn3d
 
 For a vulnerability, follow the [private reporting instructions](SECURITY.md).
+
+## Contribution requirements
+
+- Use the [write-legible-c skill] for all C code, including headers and tests.
+- Implement every engine feature in the [Rover demo](examples/rover/README.md) so contributors
+  can run it and see the feature in action.
+- Test engine behaviour in the engine suite. Avoid duplicating those checks in the demo.
+  Add a demo test only when it is essential to verify behaviour specific to the application.
+
+[write-legible-c skill]: https://github.com/7etsuo/write-legible-c/blob/main/plugins/write-legible-c/skills/write-legible-c/SKILL.md
+
+## Submitting a change
+
 1. Find or open a [GitHub issue](https://github.com/StealthDobie/2NN3D/issues) for the change.
 2. Start a branch from `main`. If you don't have write access, push the branch to your fork.
 3. Build and run the [tests](tests/README.md). Add a headless test for changes to core behaviour.

@@ -29,7 +29,7 @@ typedef struct {
     course_skin_t skin;
     float x_m;
     float z_m;
-    float scale;
+    vec3_t size_m; /* Full dimensions shared by the rendering and physics shapes. */
     quat_t rotation;
     bool dynamic;
 } course_prop_t;

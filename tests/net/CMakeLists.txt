@@ -3,6 +3,46 @@ target_link_libraries(nn3d_loop_test PRIVATE nn3d_core)
 target_compile_options(nn3d_loop_test PRIVATE ${NN3D_WARNINGS})
 add_test(NAME nn3d_loop_test COMMAND nn3d_loop_test)
 
+add_executable(nn3d_packet_test packet.c packet_test.c)
+target_link_libraries(nn3d_packet_test PRIVATE nn3d_core)
+target_compile_options(nn3d_packet_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_packet_test COMMAND nn3d_packet_test)
+
+add_executable(nn3d_packet_codec_test packet_codec.c packet_test.c)
+target_link_libraries(nn3d_packet_codec_test PRIVATE nn3d_core)
+target_compile_options(nn3d_packet_codec_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_packet_codec_test COMMAND nn3d_packet_codec_test)
+
+add_executable(nn3d_fragment_test fragment.c packet_test.c)
+target_link_libraries(nn3d_fragment_test PRIVATE nn3d_core)
+target_compile_options(nn3d_fragment_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_fragment_test COMMAND nn3d_fragment_test)
+
+add_executable(nn3d_handshake_test handshake.c packet_test.c)
+target_link_libraries(nn3d_handshake_test PRIVATE nn3d_core)
+target_compile_options(nn3d_handshake_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_handshake_test COMMAND nn3d_handshake_test)
+
+add_executable(nn3d_packet_link_test packet_link.c packet_test.c)
+target_link_libraries(nn3d_packet_link_test PRIVATE nn3d_core)
+target_compile_options(nn3d_packet_link_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_packet_link_test COMMAND nn3d_packet_link_test)
+
+add_executable(nn3d_prediction_test prediction.c)
+target_link_libraries(nn3d_prediction_test PRIVATE nn3d_core)
+target_compile_options(nn3d_prediction_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_prediction_test COMMAND nn3d_prediction_test)
+
+add_executable(nn3d_snapshot_test snapshot.c)
+target_link_libraries(nn3d_snapshot_test PRIVATE nn3d_core)
+target_compile_options(nn3d_snapshot_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_snapshot_test COMMAND nn3d_snapshot_test)
+
+add_executable(nn3d_replica_test replica.c)
+target_link_libraries(nn3d_replica_test PRIVATE nn3d_core)
+target_compile_options(nn3d_replica_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_replica_test COMMAND nn3d_replica_test)
+
 if(EMSCRIPTEN)
     configure_file(browser.html browser.html COPYONLY)
     add_executable(nn3d_net_browser browser.c)

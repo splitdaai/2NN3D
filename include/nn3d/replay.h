@@ -72,7 +72,8 @@ replay_status_t replay_load(replay_t *replay, const char *path);
 replay_status_t replay_load_buffer(replay_t *replay, const uint8_t *bytes, size_t size);
 
 /* FNV-1a 64 of live body poses, velocities and ground flags, then live node local transforms
- * in slot order. Skips vacant slots and interpolation history. Frame-driven nodes, such
+ * in slot order. A body pose uses the TRS position and rotation or the full manual matrix.
+ * Skips vacant slots and interpolation history. Frame-driven nodes, such
  * as a chase camera, make this hash depend on frame timing. A stale body returns
  * REPLAY_ERR_SCENE. Errors leave the output unchanged. */
 replay_status_t replay_hash(const physics_world_t *world, uint64_t *out_hash);

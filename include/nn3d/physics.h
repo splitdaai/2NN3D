@@ -1,8 +1,10 @@
 #ifndef NN_PHYSICS_H
 #define NN_PHYSICS_H
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "nn3d/scene.h"
 #include "nn3d/terrain.h"
@@ -12,7 +14,12 @@
 #define NN3D_PHYSICS_MAX_BODIES 32
 #endif
 
-enum { PHYSICS_MAX_BODIES = NN3D_PHYSICS_MAX_BODIES };
+enum {
+    PHYSICS_MAX_BODIES = NN3D_PHYSICS_MAX_BODIES,
+    PHYSICS_MAX_EVENTS = PHYSICS_MAX_BODIES,
+    PHYSICS_WORD_BITS = sizeof(uint32_t) * CHAR_BIT,
+    PHYSICS_PAIR_WORDS = 1 + (PHYSICS_MAX_BODIES - 1) / PHYSICS_WORD_BITS
+};
 
 typedef enum {
     PHYSICS_OK = 0,
@@ -29,7 +36,50 @@ typedef enum {
     PHYSICS_SHAPE_AABB = 1
 } physics_shape_t;
 
+typedef enum {
+    PHYSICS_CONTACT,
+    PHYSICS_TRIGGER_BEGIN,
+    PHYSICS_TRIGGER_END
+} physics_event_kind_t;
+
+/* For solid pairs the normal points from a to b. For terrain, a is the body,
+ * b is NN_REF_NONE and the normal points out of the ground, straight up if
+ * the solver uses a vertical response on a steep slope. approach_mps is the
+ * nonnegative closing speed along that normal before the first response.
+ * For trigger transitions a is a trigger, normal and approach_mps are zero. */
+typedef struct {
+    physics_event_kind_t kind;
+    nn_ref_t a;
+    nn_ref_t b;
+    vec3_t normal;
+    float approach_mps;
+} physics_event_t;
+
+/* Read events[0..count) after a successful step. The first PHYSICS_MAX_EVENTS
+ * win in solver order, including resting contacts. Check overflow before assuming
+ * an impact or transition was absent. Dropped events never alter solver response. */
+typedef struct {
+    physics_event_t events[PHYSICS_MAX_EVENTS];
+    size_t count;
+    bool overflow;
+} physics_report_t;
+
+/* Optional per-step movement requests, cleared by physics_step. A zero gravity
+ * scale means ordinary gravity. walkable_y is the minimum support normal Y.
+ * A positive landing_mps requests one lift on the next landing this step. */
+typedef struct {
+    float gravity_scale;
+    float walkable_y;
+    float snap_m;
+    float step_height_m;
+    float landing_mps;
+    bool own_friction;
+    bool follow_ground;
+} physics_motion_t;
+
 /* node is a scene root. inverse_mass is 0 for a static body.
+ * The centre follows the root's active translation (TRS or manual matrix).
+ * Radii and axis-aligned half extents are world distances, independent of rotation and scale.
  * max_horizontal_mps is 0 when horizontal speed is unlimited.
  * on_ground is set by the last step. */
 typedef struct {
@@ -46,6 +96,13 @@ typedef struct {
     uint64_t generation; /* Unique for the lifetime of this allocation. */
     bool occupied;
     bool on_ground;
+    vec3_t ground_normal; /* Zero away from terrain or a support. */
+    bool landing_jump; /* The last step spent a queued landing impulse. */
+    physics_motion_t motion;
+    bool trigger; /* May change between steps. */
+    /* Internal. Solid rows deduplicate this step. Trigger rows persist between steps. */
+    bool was_trigger;
+    uint32_t pairs[PHYSICS_PAIR_WORDS];
 } physics_body_t;
 
 typedef struct {
@@ -53,6 +110,7 @@ typedef struct {
     physics_body_t bodies[PHYSICS_MAX_BODIES];
     size_t count; /* Slot iteration limit. Includes vacant slots. */
     vec3_t gravity_mps2;
+    physics_report_t report;
 } physics_world_t;
 
 typedef struct {
@@ -64,21 +122,58 @@ typedef struct {
     float restitution;
     float friction;
     float max_horizontal_mps;
+    bool trigger; /* Integrates normally but never pushes, bounces or grounds a body. */
 } physics_desc_t;
 
 /* Finite world-space segment from start to start + delta. Inflates colliders by clearance_m.
- * Set ignore_node to NN_NONE to include every occupied body. */
+ * Set ignore_node to NN_NONE to include every node. The default includes trigger
+ * volumes. Set ignore_triggers for a solid-only query such as a camera obstruction. */
 typedef struct {
     vec3_t start;
     vec3_t delta;
     float clearance_m;
     size_t ignore_node;
+    bool ignore_triggers;
 } physics_ray_t;
+
+typedef struct {
+    nn_ref_t body;
+    float fraction;
+    vec3_t point;
+    vec3_t normal;
+} physics_segment_hit_t;
+
+typedef struct {
+    vec3_t center;
+    float radius_m;
+    size_t ignore_node; /* NN_NONE includes all nodes. */
+} physics_sphere_t;
+
+/* Caller-owned result buffer. count includes every match, even if the buffer fills. */
+typedef struct {
+    nn_ref_t *bodies;
+    size_t capacity;
+    size_t count;
+} physics_overlaps_t;
 
 /* Writes the earliest hit fraction in [0,1], or one when clear. Returns exactly zero when
  * the start lies inside an included inflated collider. Scene matrices must be current. */
 physics_status_t physics_cast_segment(float *out_fraction, const physics_world_t *world,
                                       physics_ray_t ray);
+
+/* Same cast with the closest body, world point on the inflated shape and unit normal.
+ * A miss returns NN_REF_NONE and fraction one. An endpoint hit has a valid reference.
+ * Ties use the lowest body slot. For starts inside, the normal opposes travel
+ * (world up for a stationary segment). Errors leave the result unchanged. */
+physics_status_t physics_cast_segment_hit(physics_segment_hit_t *out, const physics_world_t *world,
+                                          physics_ray_t ray);
+
+/* Lists bodies touching the closed sphere, including triggers, in slot order.
+ * Scene matrices must be current. Writes at most capacity references and sets count
+ * to the total number found. PHYSICS_ERR_FULL reports truncation, including a size probe
+ * with NULL and zero capacity. Other errors leave both outputs unchanged. */
+physics_status_t physics_overlap_sphere(physics_overlaps_t *out, const physics_world_t *world,
+                                        physics_sphere_t sphere);
 
 /* Borrows scene. Sets gravity to the module default. */
 physics_status_t physics_init(physics_world_t *world, scene_t *scene);
@@ -96,7 +191,8 @@ physics_status_t physics_capture_ref(const physics_world_t *world, nn_ref_t *out
  * PHYSICS_ERR_BOUNDS. Failure leaves the output unchanged. */
 physics_status_t physics_resolve_ref(const physics_world_t *world, size_t *out, nn_ref_t ref);
 
-/* Releases one body slot. The scene node survives. Returns PHYSICS_ERR_BOUNDS
+/* Releases one body slot. The scene node survives. Removal forgets trigger pairs
+ * without an end event. The last report is unchanged. Returns PHYSICS_ERR_BOUNDS
  * for a vacant or unknown slot. Use physics_capture_ref for references kept across edits. */
 physics_status_t physics_remove(physics_world_t *world, size_t body);
 
@@ -112,9 +208,14 @@ physics_status_t physics_velocity(const physics_world_t *world, vec3_t *out_velo
 /* Copies the ground flag from the last step. */
 physics_status_t physics_grounded(const physics_world_t *world, bool *out_grounded, size_t body);
 
-/* Integrates, solves terrain, then solves body pairs.
- * terrain NULL skips the heightfield. Bodies must be scene roots.
- * Writes local positions back to those roots. */
+/* Integrates and solves body pairs. Dynamic bodies use the mesh height below their
+ * centre, including after pair separation. Static bodies keep their placed positions.
+ * A NULL terrain skips the heightfield. Bodies must be scene roots.
+ * Writes local positions back to those roots. Replaces world->report with one
+ * event per solid contact and trigger transitions at the final poses. Trigger
+ * overlap requires penetration. No swept collision test is performed.
+ * When changing flags, a pair stays tracked if it still has a trigger. Disabling the
+ * last trigger forgets the overlap without an end event, as removal does. */
 physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, float dt_s);
 
 #endif /* NN_PHYSICS_H */

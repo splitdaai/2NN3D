@@ -27,6 +27,9 @@ A change is done when the build is warning-free and `ctest` passes. Release buil
 
 All work goes through GitHub. Planned work is a GitHub issue, so find or open one (`gh issue list`) before starting rather than keeping a roadmap or to-do list in a file. A change lands as a pull request that references its issue (`Closes #N`), and `.github/workflows/ci.yml` runs on it.
 
+Keep READMEs focused on supported features and how to use them. Put plans, work in progress,
+status updates, and other transient details in GitHub issues.
+
 ## Boundaries
 
 Each boundary exists so a specific later change stays cheap.

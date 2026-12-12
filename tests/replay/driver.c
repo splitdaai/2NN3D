@@ -189,7 +189,7 @@ static bool driver_is_valid(const driver_t *rig)
         vec3_t position = rig->scene.nodes[rig->nodes[i]].position;
         vec3_t velocity = body->velocity_mps;
         float ground = 0;
-        if (terrain_height(&rig->terrain, &ground, position.x, position.z) != TERRAIN_OK ||
+        if (terrain_surface_height(&rig->terrain, &ground, position.x, position.z) != TERRAIN_OK ||
             position.y - body->half_m.y < ground - DRIVER_SLOP_M || !isfinite(velocity.y))
             return false;
         float speed = vec_length(vec_make(velocity.x, 0, velocity.z));

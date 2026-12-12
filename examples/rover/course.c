@@ -49,11 +49,14 @@ struct course_record {
 
 static const course_name_t COURSE_AXES[] = {
     {"forward", DEMO_ACTION_FORWARD}, {"strafe", DEMO_ACTION_STRAFE},
+    {"jump", DEMO_ACTION_JUMP},
     {"rise", DEMO_ACTION_RISE}, {"look-x", DEMO_ACTION_LOOK_X}, {"look-y", DEMO_ACTION_LOOK_Y}
 };
 static const course_name_t COURSE_EDGES[] = {
     {"jump", DEMO_ACTION_JUMP}, {"toggle", DEMO_ACTION_TOGGLE}, {"reset", DEMO_ACTION_RESET},
-    {"debug", DEMO_ACTION_DEBUG}, {"quit", DEMO_ACTION_QUIT}
+    {"debug", DEMO_ACTION_DEBUG}, {"quit", DEMO_ACTION_QUIT}, {"gust", DEMO_ACTION_GUST},
+    {"shadows", DEMO_ACTION_SHADOWS}, {"impacts", DEMO_ACTION_IMPACTS},
+    {"motion", DEMO_ACTION_MOTION}
 };
 static const course_name_t COURSE_SOURCES[] = {
     {"keys", INPUT_SOURCE_KEYS}, {"mouse-x", INPUT_SOURCE_MOUSE_X},
@@ -110,6 +113,9 @@ static course_status_t course_add_prop(course_t *out, const course_words_t *word
 /* Records the unique player spawn. */
 static course_status_t course_set_player(course_t *out, const course_words_t *words);
 
+/* Append a stationary square step with an independent height and no rotation. */
+static course_status_t course_add_step(course_t *out, const course_words_t *words);
+
 /* Appends an axis binding for a key pair or a mouse axis. */
 static course_status_t course_add_axis(course_t *out, const course_words_t *words);
 
@@ -140,6 +146,7 @@ static const course_record_t COURSE_RECORDS[] = {
     { .name = "crate", .apply = course_add_prop, .skin = COURSE_SKIN_CRATE },
     { .name = "push-crate", .apply = course_add_prop, .skin = COURSE_SKIN_CRATE,
       .push_target = true },
+    { .name = "step", .apply = course_add_step },
     { .name = "axis", .apply = course_add_axis },
     { .name = "edge", .apply = course_add_edge }
 };
@@ -342,9 +349,10 @@ static course_status_t course_add_prop(course_t *out, const course_words_t *word
     if (!moves && strcmp(flag, "0") != 0)
         return COURSE_ERR_FIELDS;
     const course_record_t *record = words->record;
+    float scale = dims[COURSE_SCALE];
     course_prop_t prop = { .skin = record->skin,
-                         .x_m = dims[COURSE_X], .z_m = dims[COURSE_Z],
-                         .scale = dims[COURSE_SCALE], .dynamic = moves };
+                           .x_m = dims[COURSE_X], .z_m = dims[COURSE_Z],
+                           .size_m = vec_make(scale, scale, scale), .dynamic = moves };
     bool rotated = course_read_rotation(&prop.rotation, words->items + COURSE_ROTATION);
     if (!rotated || !course_preserves_box(prop.rotation))
         return COURSE_ERR_FIELDS;
@@ -354,6 +362,27 @@ static course_status_t course_add_prop(course_t *out, const course_words_t *word
         out->push_prop = out->prop_count;
     }
     out->props[out->prop_count++] = prop;
+    return COURSE_OK;
+}
+
+static course_status_t course_add_step(course_t *out, const course_words_t *words)
+{
+    enum { COURSE_STEP_X, COURSE_STEP_Z, COURSE_STEP_WIDTH, COURSE_STEP_HEIGHT, COURSE_STEP_DIMS };
+    assert(out && words && out->prop_count <= COURSE_MAX_PROPS);
+    if (out->prop_count == COURSE_MAX_PROPS)
+        return COURSE_ERR_LIMIT;
+    float dims[COURSE_STEP_DIMS] = {0};
+    if (words->count != COURSE_STEP_DIMS + 1 ||
+        !course_read_numbers(dims, words->items + 1, COURSE_STEP_DIMS))
+        return COURSE_ERR_FIELDS;
+    float width = dims[COURSE_STEP_WIDTH];
+    float height = dims[COURSE_STEP_HEIGHT];
+    if (width <= 0 || height <= 0)
+        return COURSE_ERR_FIELDS;
+    out->props[out->prop_count++] = (course_prop_t){
+        .skin = COURSE_SKIN_CRATE, .x_m = dims[COURSE_STEP_X], .z_m = dims[COURSE_STEP_Z],
+        .size_m = vec_make(width, height, width), .rotation = quat_identity()
+    };
     return COURSE_OK;
 }
 
@@ -386,6 +415,10 @@ static course_status_t course_add_axis(course_t *out, const course_words_t *word
     } else if (words->count != COURSE_MOUSE_AXIS_FIELDS) {
         return COURSE_ERR_FIELDS;
     }
+    /* Jump duration is a one-sided held signal paired with the jump edge. */
+    if (bind.action == DEMO_ACTION_JUMP &&
+        (bind.source != INPUT_SOURCE_KEYS || bind.negative != INPUT_KEY_NONE))
+        return COURSE_ERR_FIELDS;
     out->axes[out->axis_count++] = bind;
     return COURSE_OK;
 }

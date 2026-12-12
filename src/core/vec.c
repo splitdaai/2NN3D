@@ -64,13 +64,9 @@ vec3_t vec_normalize(vec3_t v)
 
 bool vec_near(vec3_t a, vec3_t b, float epsilon)
 {
-    if (fabsf(a.x - b.x) > epsilon)
-        return false;
-    if (fabsf(a.y - b.y) > epsilon)
-        return false;
-    if (fabsf(a.z - b.z) > epsilon)
-        return false;
-    return true;
+    return fabsf(a.x - b.x) <= epsilon &&
+           fabsf(a.y - b.y) <= epsilon &&
+           fabsf(a.z - b.z) <= epsilon;
 }
 
 vec3_t vec_clamp(vec3_t v, vec3_t min_v, vec3_t max_v)

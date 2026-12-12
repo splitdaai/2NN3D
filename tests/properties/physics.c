@@ -99,7 +99,7 @@ static bool property_drop_tick(property_drop_t *drop, property_contacts_t *count
         !isfinite(v.x) || !isfinite(v.y) || !isfinite(v.z))
         return false;
     float ground = 0;
-    if (terrain_height(&drop->terrain, &ground, p.x, p.z) != TERRAIN_OK)
+    if (terrain_surface_height(&drop->terrain, &ground, p.x, p.z) != TERRAIN_OK)
         return false;
     float clearance = p.y - drop->bottom_offset_m - ground;
     float speed = vec_length(vec_make(v.x, 0, v.z));

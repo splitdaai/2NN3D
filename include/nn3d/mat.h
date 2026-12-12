@@ -38,6 +38,9 @@ mat4_t mat_mul(mat4_t a, mat4_t b);
 /* Translation matrix. */
 mat4_t mat_translate(vec3_t position);
 
+/* Returns a copy with only the xyz entries of the translation column replaced. */
+mat4_t mat_replace_translation(mat4_t m, vec3_t position);
+
 /* Axis scale matrix. */
 mat4_t mat_scale(vec3_t scale);
 

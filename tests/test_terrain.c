@@ -1,5 +1,6 @@
 /* test_terrain.c: heightfield sampling, limits, the grid mesh, and image load. */
 
+#include <math.h>
 #include <stdio.h>
 
 #include "nn3d/path.h"
@@ -26,6 +27,9 @@ static void test_terrain_flat(void);
 /* A single raised sample interpolates linearly toward its neighbours. */
 static void test_terrain_bilinear(void);
 
+/* Compare both triangle interiors and the shared diagonal with the emitted mesh. */
+static void test_terrain_surface(void);
+
 /* The grid mesh has the expected size and winds upward. */
 static void test_terrain_mesh(void);
 
@@ -35,6 +39,9 @@ static void test_terrain_errors(void);
 /* A 3x3 image with a white centre pixel loads as a peak at the origin. */
 static void test_terrain_image(const char *dir);
 
+/* Both constructors reject nonfinite spacing. The path names a valid height image. */
+static void test_terrain_nonfinite_cells(const char *path);
+
 /* Writes a binary PGM of TERRAIN_TEST_GRID squared pixels. */
 static bool test_terrain_write_pgm(const char *path, const unsigned char *pixels);
 
@@ -42,6 +49,7 @@ void test_terrain_run(const char *dir)
 {
     test_terrain_flat();
     test_terrain_bilinear();
+    test_terrain_surface();
     test_terrain_mesh();
     test_terrain_errors();
     test_terrain_image(dir);
@@ -84,6 +92,42 @@ static void test_terrain_bilinear(void)
     terrain_height(&terrain, &height_m, TERRAIN_TEST_CELL_M, TERRAIN_TEST_CELL_M);
     test_check(test_near(height_m, 0.0f), "corner sample");
     terrain_deinit(&terrain);
+}
+
+static void test_terrain_surface(void)
+{
+    float heights[] = { 0, 4, 8, 2 };
+    terrain_t terrain = { .height_m = heights, .grid = 2, .cell_m = 2, .outside_m = -1 };
+    mesh_cpu_t mesh = {0};
+    float height_m = 0;
+
+    if (!test_check(terrain_build_mesh(&terrain, &mesh) == TERRAIN_OK, "saddle mesh"))
+        return;
+    for (size_t i = 0; i < mesh.index_count; i += 3) {
+        mesh_vertex_t a = mesh.vertices[mesh.indices[i]];
+        mesh_vertex_t b = mesh.vertices[mesh.indices[i + 1]];
+        mesh_vertex_t c = mesh.vertices[mesh.indices[i + 2]];
+        float x = (a.px + b.px + c.px) / 3;
+        float z = (a.pz + b.pz + c.pz) / 3;
+        test_check(terrain_surface_height(&terrain, &height_m, x, z) == TERRAIN_OK &&
+                   test_near(height_m, (a.py + b.py + c.py) / 3), "height at triangle centroid");
+    }
+    mesh_cpu_deinit(&mesh);
+    test_check(terrain_surface_height(&terrain, &height_m, 0, 0) == TERRAIN_OK && height_m == 1,
+               "shared diagonal uses two mesh vertices");
+    test_check(terrain_height(&terrain, &height_m, 0, 0) == TERRAIN_OK && height_m == 3.5f,
+               "bilinear query still blends four corners");
+    test_check(terrain_surface_height(&terrain, &height_m, 1, 0) == TERRAIN_OK && height_m == 3 &&
+               terrain_surface_height(&terrain, &height_m, 0, 1) == TERRAIN_OK && height_m == 5 &&
+               terrain_surface_height(&terrain, &height_m, 1, 1) == TERRAIN_OK && height_m == 2,
+               "positive edges and final corner");
+    test_check(terrain_surface_height(&terrain, &height_m, 2, 0) == TERRAIN_OK && height_m == -1,
+               "outside the mesh");
+    test_check(terrain_surface_height(&terrain, &height_m, NAN, 0) == TERRAIN_ERR_ARG &&
+               terrain_surface_height(&terrain, NULL, 0, 0) == TERRAIN_ERR_ARG &&
+               terrain_height(&terrain, &height_m, 0, INFINITY) == TERRAIN_ERR_ARG &&
+               height_m == -1,
+               "invalid queries preserve output");
 }
 
 static void test_terrain_mesh(void)
@@ -139,6 +183,7 @@ static void test_terrain_image(const char *dir)
         return;
     if (!test_check(test_terrain_write_pgm(path, pixels), "image fixture"))
         return;
+    test_terrain_nonfinite_cells(path);
     if (test_check(terrain_init_image(&terrain, path, TERRAIN_TEST_CELL_M, TERRAIN_TEST_PEAK_M)
                    == TERRAIN_OK, "image load")) {
         test_check(terrain.grid == (size_t)TERRAIN_TEST_GRID, "grid follows the image");
@@ -148,6 +193,23 @@ static void test_terrain_image(const char *dir)
         test_check(test_near(height_m, 0.0f), "image terrain is zero past the span");
     }
     terrain_deinit(&terrain);
+}
+
+static void test_terrain_nonfinite_cells(const char *path)
+{
+    const float cells[] = { NAN, INFINITY };
+    terrain_t terrain = {0};
+
+    for (size_t i = 0; i < sizeof(cells) / sizeof(cells[0]); i++) {
+        terrain_status_t flat = terrain_init_flat(&terrain, TERRAIN_TEST_GRID, cells[i], 0);
+        test_check(flat == TERRAIN_ERR_ARG && terrain.height_m == NULL,
+                   "flat terrain rejects nonfinite cell size");
+        terrain_deinit(&terrain);
+        terrain_status_t image = terrain_init_image(&terrain, path, cells[i], TERRAIN_TEST_PEAK_M);
+        test_check(image == TERRAIN_ERR_ARG && terrain.height_m == NULL,
+                   "image terrain rejects nonfinite cell size");
+        terrain_deinit(&terrain);
+    }
 }
 
 static bool test_terrain_write_pgm(const char *path, const unsigned char *pixels)

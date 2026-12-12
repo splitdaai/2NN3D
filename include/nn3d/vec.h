@@ -39,7 +39,7 @@ float vec_length(vec3_t v);
 /* Unit-length v. Returns zero when v is shorter than the module epsilon. */
 vec3_t vec_normalize(vec3_t v);
 
-/* True when each component differs by at most epsilon. */
+/* True when each component differs by at most epsilon. A NaN difference or epsilon fails. */
 bool vec_near(vec3_t a, vec3_t b, float epsilon);
 
 /* Clamps each component into [min_v, max_v]. */

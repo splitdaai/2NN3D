@@ -50,6 +50,7 @@ void render_shadow_bind(renderer_t *renderer, shadow_cfg_t cfg)
         glUniform1i(renderer->mesh_shadow_map, RENDER_UNIT_ALBEDO);
         return;
     }
+    glUniform1i(renderer->mesh_shadow_filtered, cfg.filtered);
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SHADOW);
     render_bind_texture(renderer, GL_TEXTURE_2D, renderer->shadow_depth);
     glUniform1i(renderer->mesh_shadow_map, RENDER_UNIT_SHADOW);

@@ -13,9 +13,6 @@ static const float QUAT_POLE_EPS = 0.000001f;
 /* Forms a quaternion about a unit axis. */
 static quat_t quat_axis_angle(vec3_t axis, float radians);
 
-/* Rotates one basis vector using a unit quaternion. */
-static vec3_t quat_rotate(quat_t rotation, vec3_t v);
-
 quat_status_t quat_normalize(quat_t *out, quat_t rotation)
 {
     if (out == NULL)
@@ -80,20 +77,30 @@ vec3_t quat_euler(quat_t rotation)
 
 mat4_t quat_matrix(quat_t rotation)
 {
-    vec3_t x = quat_rotate(rotation, vec_make(1, 0, 0));
-    vec3_t y = quat_rotate(rotation, vec_up());
-    vec3_t z = quat_rotate(rotation, vec_make(0, 0, 1));
-    return (mat4_t){ .m = { x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, 0, 0, 0, 1 } };
+    /* Expand the three rotated basis vectors once, sharing the cross products. */
+    vec3_t v = rotation.imaginary;
+    float x = QUAT_DOUBLE * v.x;
+    float y = QUAT_DOUBLE * v.y;
+    float z = QUAT_DOUBLE * v.z;
+    float xx = x * v.x;
+    float yy = y * v.y;
+    float zz = z * v.z;
+    float xy = x * v.y;
+    float xz = x * v.z;
+    float yz = y * v.z;
+    float wx = x * rotation.w;
+    float wy = y * rotation.w;
+    float wz = z * rotation.w;
+    return (mat4_t){ .m = {
+        1 - (yy + zz), xy + wz, xz - wy, 0,
+        xy - wz, 1 - (xx + zz), yz + wx, 0,
+        xz + wy, yz - wx, 1 - (xx + yy), 0,
+        0, 0, 0, 1
+    }};
 }
 
 static quat_t quat_axis_angle(vec3_t axis, float radians)
 {
     float half = radians * QUAT_HALF;
     return (quat_t){ .imaginary = vec_scale(axis, sinf(half)), .w = cosf(half) };
-}
-
-static vec3_t quat_rotate(quat_t rotation, vec3_t v)
-{
-    vec3_t twice = vec_scale(vec_cross(rotation.imaginary, v), QUAT_DOUBLE);
-    return vec_add(v, vec_add(vec_scale(twice, rotation.w), vec_cross(rotation.imaginary, twice)));
 }

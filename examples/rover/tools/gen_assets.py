@@ -81,13 +81,27 @@ def rover_mesh():
     return box_mesh((-0.40, -0.55, -0.85), (0.40, 0.25, 0.55))
 
 
+def practice_lane(x_m, z_m):
+    """Blend the lane left of the spawn into the hills over its outer two metres."""
+    across = min(1.0, max(0.0, (5.0 - abs(z_m - 16.0)) / 2.0))
+    along = min(1.0, max(0.0, (x_m + 14.0) / 2.0))
+    return across * along if x_m <= 0 else 0.0
+
+
+def practice_rise_m(x_m):
+    """A 1.5 grade above the walkable limit, starting seven metres left of spawn."""
+    return min(4.5, max(0.0, (-x_m - 7.0) * 1.5))
+
+
 def terrain_height_m(x_m, z_m):
     """World height in meters. The lane along +Z is flat so the self-test is stable."""
     if abs(x_m) < 5.0 and 4.0 < z_m < 22.0:
         return 1.0
     wave = 0.5 + 0.5 * math.sin(x_m * 0.18) * math.cos(z_m * 0.15)
     ridge = 0.15 * math.sin(x_m * 0.47 + z_m * 0.33)
-    return 0.8 + 3.2 * wave + ridge
+    hills = 0.8 + 3.2 * wave + ridge
+    blend = practice_lane(x_m, z_m)
+    return hills + blend * (1.0 + practice_rise_m(x_m) - hills)
 
 
 def height_color(x, y, width, height):
@@ -109,6 +123,10 @@ def albedo_color(x, y, width, height):
     z_m = -TERRAIN_HALF_M + iz * CELL_M
     meters = terrain_height_m(x_m, z_m)
     lane = abs(x_m) < 5.0 and 4.0 < z_m < 22.0
+    if practice_lane(x_m, z_m) == 1.0:
+        if practice_rise_m(x_m) > 0:
+            return 192, 90, 43
+        return 176, 168, 92
     if lane:
         return 176, 168, 92
     shade = int(max(0.0, min(1.0, meters / HEIGHT_SCALE_M)) * 80.0)
@@ -213,18 +231,24 @@ rock 20 18 0.9 0 0 0 0 1
 push-crate 0 10 1 1 0 0 0 1
 crate -7 6 1 0 0 0 0 1
 crate 7 6 1 0 0 0 0 1
+step -3 16 2.4 0.2
 
 axis forward keys w s
 axis forward keys up down
 axis strafe keys d a
 axis strafe keys right left
 axis rise keys space lctrl
+axis jump keys space none
 axis look-x mouse-x
 axis look-y mouse-y
 edge jump space
 edge toggle c
 edge reset r
 edge debug f1
+edge gust f2
+edge shadows f3
+edge impacts f4
+edge motion f6
 edge quit escape
 """
 

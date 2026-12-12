@@ -3,6 +3,7 @@
 
 add_executable(nn3d_core_test
     test_main.c
+    test_settings.c
     test_replay.c
     test_perf.c
     test_hud.c
@@ -44,6 +45,12 @@ if(NN3D_BUILD_EXAMPLES)
     endif()
     add_test(NAME rover_course_test COMMAND rover_course_test
         "${CMAKE_CURRENT_BINARY_DIR}/course-fixture.txt" "${rover_source}/assets/course.txt")
+
+    add_executable(rover_windsock_test
+        "${rover_source}/test_windsock.c" "${rover_source}/windsock.c")
+    target_link_libraries(rover_windsock_test PRIVATE nn3d_core)
+    target_compile_options(rover_windsock_test PRIVATE ${NN3D_WARNINGS})
+    add_test(NAME rover_windsock_test COMMAND rover_windsock_test)
 endif()
 
 # A second public core client plays the checked-in input through a small simulation.

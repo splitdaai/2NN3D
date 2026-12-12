@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nn3d/hud.h"
+#include "nn3d/prediction.h"
 
 enum { PERF_FRAME_CAPACITY = 120 };
 
@@ -92,5 +93,12 @@ perf_status_t perf_summarize(const perf_t *perf, perf_summary_t *out);
  * The renderer supplies the colour at submission. Failure leaves batch->count unchanged. */
 perf_status_t perf_build_overlay(hud_batch_t *batch, const perf_summary_t *summary,
                                  hud_text_style_t style);
+
+/* Optional fifth row from prediction_sample. NULL keeps the four-row overlay.
+ * Shows corrections/s, mean correction in game units and cumulative server repeats.
+ * An absent side reads N/A. Failure restores the original batch count. */
+perf_status_t perf_build_prediction_overlay(hud_batch_t *batch, const perf_summary_t *summary,
+                                            const prediction_stats_t *sample,
+                                            hud_text_style_t style);
 
 #endif /* NN_PERF_H */

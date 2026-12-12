@@ -7,7 +7,7 @@
 
 #include "nn3d/mat.h"
 
-enum { MAT_AXIS = 3, MAT_CLIP_W = 3, MAT_PLANE_SIDES = 2 };
+enum { MAT_AXIS = 3, MAT_CLIP_Z = 2, MAT_CLIP_W = 3, MAT_PLANE_SIDES = 2 };
 
 static const float MAT_PLANE_SIGNS[MAT_PLANE_SIDES] = {1.0f, -1.0f};
 
@@ -65,6 +65,12 @@ static bool mat_is_rigid(mat4_t m);
 /* True when the axis has length 1 within MAT_UNIT_EPS. */
 static bool mat_axis_is_unit(vec3_t axis);
 
+/* True when the whole sphere lies outside one clip plane. */
+static bool mat_is_outside_plane(mat4_t clip, size_t plane, float radius);
+
+/* Returns one coefficient of the local plane formed by the W row plus a signed axis row. */
+static float mat_plane_coefficient(mat4_t clip, size_t axis, float sign, size_t column);
+
 /* Upper 3x3 of model. */
 static mat_linear_t mat_linear(mat4_t model);
 
@@ -99,9 +105,12 @@ mat4_t mat_mul(mat4_t a, mat4_t b)
 
 mat4_t mat_translate(vec3_t position)
 {
-    mat4_t m = mat_identity();
+    return mat_replace_translation(mat_identity(), position);
+}
 
-    mat_put_axis(&m, 3, position);
+mat4_t mat_replace_translation(mat4_t m, vec3_t position)
+{
+    mat_put_axis(&m, MAT_ORDER - 1, position);
     return m;
 }
 
@@ -271,17 +280,8 @@ vec3_t mat_translation(mat4_t m)
 
 bool mat_is_sphere_visible(mat4_t clip, float radius)
 {
-    /* Transform the six clip inequalities w +/- axis >= 0 into local space.
-     * The maximum of a plane over the sphere is offset + radius * |normal|. */
     for (size_t plane = 0; plane < MAT_AXIS * MAT_PLANE_SIDES; plane++) {
-        size_t axis = plane / MAT_PLANE_SIDES;
-        float sign = MAT_PLANE_SIGNS[plane % MAT_PLANE_SIDES];
-        vec3_t normal = vec_make(mat_elem(clip, MAT_CLIP_W, 0) + sign * mat_elem(clip, axis, 0),
-                                 mat_elem(clip, MAT_CLIP_W, 1) + sign * mat_elem(clip, axis, 1),
-                                 mat_elem(clip, MAT_CLIP_W, 2) + sign * mat_elem(clip, axis, 2));
-        float offset = mat_elem(clip, MAT_CLIP_W, MAT_CLIP_W)
-                     + sign * mat_elem(clip, axis, MAT_CLIP_W);
-        if (offset < -radius * vec_length(normal))
+        if (mat_is_outside_plane(clip, plane, radius))
             return false;
     }
     return true;
@@ -296,6 +296,28 @@ mat_status_t mat_normal(float *out_normal, size_t out_len, mat4_t model)
         return MAT_ERR_DEGENERATE;
     mat_write_normal(out_normal, linear, det);
     return MAT_OK;
+}
+
+static bool mat_is_outside_plane(mat4_t clip, size_t plane, float radius)
+{
+    assert(plane < MAT_AXIS * MAT_PLANE_SIDES);
+    size_t axis = plane / MAT_PLANE_SIDES;
+    float sign = MAT_PLANE_SIGNS[plane % MAT_PLANE_SIDES];
+    float offset = mat_plane_coefficient(clip, axis, sign, MAT_CLIP_W);
+    /* A plane containing the centre cannot exclude a sphere of nonnegative radius. */
+    if (offset >= 0 && radius >= 0)
+        return false;
+    vec3_t normal = vec_make(mat_plane_coefficient(clip, axis, sign, 0),
+                             mat_plane_coefficient(clip, axis, sign, 1),
+                             mat_plane_coefficient(clip, axis, sign, MAT_CLIP_Z));
+    return offset < -radius * vec_length(normal);
+}
+
+static float mat_plane_coefficient(mat4_t clip, size_t axis, float sign, size_t column)
+{
+    assert(axis < MAT_AXIS && column < MAT_ORDER);
+    assert(sign == 1 || sign == -1);
+    return mat_elem(clip, MAT_CLIP_W, column) + sign * mat_elem(clip, axis, column);
 }
 
 static void mat_put(mat4_t *m, size_t row, size_t col, float value)
@@ -414,14 +436,15 @@ static void mat_write_normal(float *out_normal, mat_linear_t s, float det)
 {
     assert(out_normal != NULL);
     assert(fabsf(det) >= MAT_DET_MIN);
+    /* Store the cofactor matrix by column. Its transpose would give the inverse. */
     out_normal[0] = (s.a11 * s.a22 - s.a12 * s.a21) / det;
-    out_normal[1] = (s.a12 * s.a20 - s.a10 * s.a22) / det;
-    out_normal[2] = (s.a10 * s.a21 - s.a11 * s.a20) / det;
-    out_normal[3] = (s.a02 * s.a21 - s.a01 * s.a22) / det;
+    out_normal[1] = (s.a02 * s.a21 - s.a01 * s.a22) / det;
+    out_normal[2] = (s.a01 * s.a12 - s.a02 * s.a11) / det;
+    out_normal[3] = (s.a12 * s.a20 - s.a10 * s.a22) / det;
     out_normal[4] = (s.a00 * s.a22 - s.a02 * s.a20) / det;
-    out_normal[5] = (s.a01 * s.a20 - s.a00 * s.a21) / det;
-    out_normal[6] = (s.a01 * s.a12 - s.a02 * s.a11) / det;
-    out_normal[7] = (s.a02 * s.a10 - s.a00 * s.a12) / det;
+    out_normal[5] = (s.a02 * s.a10 - s.a00 * s.a12) / det;
+    out_normal[6] = (s.a10 * s.a21 - s.a11 * s.a20) / det;
+    out_normal[7] = (s.a01 * s.a20 - s.a00 * s.a21) / det;
     out_normal[8] = (s.a00 * s.a11 - s.a01 * s.a10) / det;
 }
 

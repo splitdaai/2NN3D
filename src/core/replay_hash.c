@@ -27,7 +27,10 @@ static uint64_t replay_hash_vec(uint64_t hash, vec3_t value);
 /* Mixes quaternion X, Y, Z, W in order. */
 static uint64_t replay_hash_rotation(uint64_t hash, quat_t rotation);
 
-/* Mixes the active representation of the local transform. */
+/* Mixes the active pose of a borrowed live node. Manual poses use the entire matrix. */
+static uint64_t replay_hash_pose(uint64_t hash, const scene_node_t *node);
+
+/* Mixes the full local transform of a borrowed live node, including its pose tag. */
 static uint64_t replay_hash_node(uint64_t hash, const scene_node_t *node);
 
 replay_status_t replay_hash(const physics_world_t *world, uint64_t *out_hash)
@@ -74,9 +77,7 @@ static replay_status_t replay_digest(const physics_world_t *world, uint64_t *out
         size_t slot = 0;
         if (scene_resolve_ref(scene, &slot, body->node) != SCENE_OK)
             return REPLAY_ERR_SCENE;
-        const scene_node_t *node = &scene->nodes[slot];
-        hash = replay_hash_vec(hash, node->position);
-        hash = replay_hash_rotation(hash, node->rotation);
+        hash = replay_hash_pose(hash, &scene->nodes[slot]);
         hash = replay_hash_vec(hash, body->velocity_mps);
         hash = replay_hash_byte(hash, body->on_ground ? 1 : 0);
     }
@@ -115,16 +116,22 @@ static uint64_t replay_hash_rotation(uint64_t hash, quat_t rotation)
     return replay_hash_float(replay_hash_vec(hash, rotation.imaginary), rotation.w);
 }
 
+static uint64_t replay_hash_pose(uint64_t hash, const scene_node_t *node)
+{
+    assert(node != NULL && node->occupied);
+    if (node->pose == SCENE_POSE_MANUAL) {
+        for (size_t i = 0; i < MAT_FLOATS; i++) {
+            hash = replay_hash_float(hash, node->local.m[i]);
+        }
+        return hash;
+    }
+    return replay_hash_rotation(replay_hash_vec(hash, node->position), node->rotation);
+}
+
 static uint64_t replay_hash_node(uint64_t hash, const scene_node_t *node)
 {
     assert(node != NULL && node->occupied);
     hash = replay_hash_byte(hash, (uint8_t)node->pose);
-    if (node->pose == SCENE_POSE_MANUAL) {
-        for (size_t i = 0; i < MAT_FLOATS; i++)
-            hash = replay_hash_float(hash, node->local.m[i]);
-        return hash;
-    }
-    hash = replay_hash_vec(hash, node->position);
-    hash = replay_hash_rotation(hash, node->rotation);
-    return replay_hash_vec(hash, node->scale);
+    hash = replay_hash_pose(hash, node);
+    return node->pose == SCENE_POSE_MANUAL ? hash : replay_hash_vec(hash, node->scale);
 }

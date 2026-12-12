@@ -141,6 +141,13 @@ camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
 camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obstacles_t obstacles,
                                   float elapsed_s);
 
+/* After scene_interpolate, shorten the displayed boom if the interpolated target or
+ * obstacles require it. Updates presentation matrices without advancing camera recovery
+ * or changing the simulation. When enabled, recheck the lateral offset and preserve
+ * the filtered world height relative to the displayed target. No-op in free flight. */
+camera_status_t camera_clamp_chase(const camera_t *camera, scene_t *presentation,
+                                   camera_obstacles_t obstacles);
+
 /* View matrix from the camera node's world pose. */
 camera_status_t camera_view(const camera_t *camera, const scene_t *scene, mat4_t *out_view);
 

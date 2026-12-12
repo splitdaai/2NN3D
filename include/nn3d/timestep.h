@@ -21,17 +21,26 @@ typedef struct {
 typedef struct {
     timestep_cfg_t cfg;
     float accumulator_s;
+    size_t held_steps;
 } timestep_t;
 
 /* Stores the configuration with an empty accumulator.
- * Fails with TIMESTEP_ERR_ARG on NULL, a non-positive step or frame clamp,
+ * Fails with TIMESTEP_ERR_ARG on NULL, a non-positive or nonfinite step or frame clamp,
  * or zero max_steps. */
 timestep_status_t timestep_init(timestep_t *timestep, timestep_cfg_t cfg);
+
+/* Replace the hold with min(steps, cap) fixed intervals. Zero cancels it.
+ * Held steps consume time and the usual frame budget without running simulation.
+ * A frame crossing the end of the hold returns only its remaining steps.
+ * Fractional time still drives interpolation. Snapshot the current pose again
+ * to hold it on screen. Input latching belongs to the caller. */
+timestep_status_t timestep_hold(timestep_t *timestep, size_t steps, size_t cap);
 
 /* Adds one frame's time and writes how many fixed steps to run now.
  * A negative frame counts as zero. Backlog beyond max_steps is dropped so
  * a slow frame cannot snowball. A frame may yield zero steps.
- * Fails with TIMESTEP_ERR_ARG on a NULL pointer. */
+ * A NULL pointer or nonfinite frame returns TIMESTEP_ERR_ARG without
+ * changing the accumulator or the caller's step count. */
 timestep_status_t timestep_advance(timestep_t *timestep, size_t *out_steps, float frame_s);
 
 /* Fraction of the interval from the previous to the latest fixed pose.

@@ -6,16 +6,22 @@ rock 20 18 0.9 0 0 0 0 1
 push-crate 0 10 1 1 0 0 0 1
 crate -7 6 1 0 0 0 0 1
 crate 7 6 1 0 0 0 0 1
+step -3 16 2.4 0.2
 
 axis forward keys w s
 axis forward keys up down
 axis strafe keys d a
 axis strafe keys right left
 axis rise keys space lctrl
+axis jump keys space none
 axis look-x mouse-x
 axis look-y mouse-y
 edge jump space
 edge toggle c
 edge reset r
 edge debug f1
+edge gust f2
+edge shadows f3
+edge impacts f4
+edge motion f6
 edge quit escape

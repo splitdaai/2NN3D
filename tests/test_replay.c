@@ -35,6 +35,9 @@ static void test_replay_actions(void);
 /* Verifies authoritative transform selection, holes and stale body references. */
 static void test_replay_hash(void);
 
+/* A body-only hash must track the active manual pose without a scene update. */
+static void test_replay_manual_body(void);
+
 /* Checks reference lifetime, slot ordering and mandatory body coverage in a selection. */
 static void test_replay_selection(void);
 
@@ -48,6 +51,7 @@ void test_replay_run(const char *dir)
     test_replay_files(path);
     test_replay_actions();
     test_replay_hash();
+    test_replay_manual_body();
 }
 
 static void test_replay_input(const char *path)
@@ -210,6 +214,26 @@ static void test_replay_hash(void)
     base = hash;
     test_check(scene_remove(&scene, root) == SCENE_OK && replay_hash(&world, &hash) ==
                REPLAY_ERR_SCENE && hash == base, "stale body leaves hash unchanged");
+}
+
+static void test_replay_manual_body(void)
+{
+    scene_t scene = {0};
+    physics_world_t world = {0};
+    size_t node = NN_NONE;
+    size_t body = NN_NONE;
+    bool built = physics_init(&world, &scene) == PHYSICS_OK
+              && test_add_root(&scene, &node, vec_zero())
+              && physics_add(&world, &body, (physics_desc_t){ .node = node }) == PHYSICS_OK;
+    if (!test_check(built, "manual replay body"))
+        return;
+    uint64_t before = 0;
+    uint64_t after = 0;
+    test_check(scene_set_local(&scene, node, mat_identity()) == SCENE_OK &&
+               replay_hash_nodes(&world, &before, NULL, 0) == REPLAY_OK &&
+               scene_set_local(&scene, node, mat_translate(vec_up())) == SCENE_OK &&
+               replay_hash_nodes(&world, &after, NULL, 0) == REPLAY_OK && before != after,
+               "body-only hash follows manual translation");
 }
 
 static void test_replay_selection(void)

@@ -4,6 +4,11 @@
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+Set `pass.env.shadow.filtered = true` for a bilinear blend of four shadow comparisons.
+The default uses the nearest texel. Both modes keep the same 1024 × 1024 depth map.
+At each viewport size the harness checks that only filtered edges contain partially shaded
+pixels, open slopes stay clear and zero strength bypasses shadows even with filtering selected.
+
 The profiler tests feed synthetic timestamps into the core recorder. The GPU harness also draws
 four measured frames so the driver can return timing results on later frames. It checks the
 submission counts for the two meshes, the shadow and fullscreen passes, and reads back both panel

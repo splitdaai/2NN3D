@@ -37,7 +37,40 @@ typedef struct {
     float yaw_per_px;
     float pitch_per_px;
     float pitch_limit_rad;
+
+    /* A positive max enables target speed. Start with 6 m/s, accel_mps2 = 24,
+     * friction = 6/s, stop speed = 2 m/s. Air max zero uses the ground max.
+     * Try air accel = 5 m/s^2 and zero air friction for a responsive jump.
+     * The body's horizontal cap, if any, remains an independent hard limit. */
+    float max_speed_mps;
+    float friction;
+    float stop_speed_mps;
+    float air_max_speed_mps;
+    float air_accel_mps2;
+    float air_friction;
+    float air_stop_speed_mps;
+    /* Radians from horizontal. Try 0.8, 0.12 m snap and 0.25 m step height.
+     * Zero leaves each feature off. */
+    float slope_limit_rad;
+    float snap_m;
+    float step_height_m;
+
+    /* At 60 Hz try 5 steps of grace, 6 steps of buffering and jump_cut = 0.5.
+     * Bind jump as both a press and a positive held axis for cut and apex hang.
+     * Script that axis with input_script_axis. Both signals are replayed. */
+    size_t coyote_steps;
+    size_t jump_buffer_steps;
+    float jump_cut;
+    /* Zero uses normal gravity. Try rise 1, fall 2, apex 0.5 within 1 m/s. */
+    float rise_gravity;
+    float fall_gravity;
+    float apex_gravity;
+    float apex_speed_mps;
 } control_tuning_t;
+
+typedef struct {
+    size_t remaining;
+} control_buffer_t;
 
 /* scene, physics, and input are borrowed and outlive the controller. */
 typedef struct {
@@ -57,7 +90,15 @@ typedef struct {
     nn_ref_t body;
     control_drive_t drive;
     bool jump_latched;
+    control_buffer_t jump_buffer;
+    size_t coyote_left;
+    bool rising;
 } control_t;
+
+/* Set pending for the press and up to 'steps' subsequent calls. Clear remaining
+ * when consumed. Returns CONTROL_ERR_ARG on NULL without changing the buffer or output. */
+control_status_t control_buffer_step(control_buffer_t *buffer, bool *pending, bool pressed,
+                                     size_t steps);
 
 /* Planar wish direction. +forward moves along planar_forward.
  * +strafe moves along planar_forward × up. Length is at most 1. */
