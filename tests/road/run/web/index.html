@@ -1,18 +1,18 @@
 <!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<link rel=icon href="data:,"><title>2NN3D Ã‚Â· Field tests</title><style>
+<link rel=icon href="data:,"><title>2NN3D · Field tests</title><style>
 *{box-sizing:border-box}body{background:#0b1017;color:#f1f6ff;font:16px/1.5 system-ui;margin:0}main{max-width:1180px;margin:auto;padding:5vw 4vw}header,footer,section{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #334153;padding-bottom:15px}strong{font-size:25px;letter-spacing:-1px}small,a,em{font:12px/1.5 monospace;letter-spacing:1.2px;color:#72edd5;text-decoration:none}h1{font-size:clamp(26px,4vw,47px);letter-spacing:-1.6px;line-height:1.1;margin:.7em 0 .4em}p{color:#b0bfd1;max-width:75ch;margin:0 0 24px}article{display:grid;grid-template-columns:1fr 215px;gap:24px}canvas{display:block;width:100%;height:auto;background:#142032;border:1px solid #324657;border-radius:10px}button,select{font:inherit;cursor:pointer;border:1px solid #344459;padding:11px 14px;border-radius:7px;background:#111b28;color:#cdd8e5}button:hover,button.on{background:#203c42;color:#94ffe9;border-color:#50948b}nav{display:grid;gap:9px}nav button{text-align:left;font-size:14px}em{padding-right:12px}footer{padding:18px 0;color:#95acbd}b{display:block;font:600 22px/1.5 system-ui;color:white}section{margin:20px 0}#status{color:#ffb56e;font:14px monospace}@media(max-width:850px){article{display:flex;flex-direction:column}nav{display:flex;flex-wrap:wrap}nav button{font-size:13px;padding:7px}footer{font-size:12px}b{font-size:17px}}
-</style><main><header><strong>2NN3D <span style="color:#72839a">/ Field tests</span></strong><a href="https://github.com/StealthDobie/2NN3D/issues/64">ROADMAP #64 Ã¢â€ â€”</a></header>
-<h1 id="heading">Loading WebGL 2Ã¢â‚¬Â¦</h1><p id="desc"></p>
+</style><main><header><strong>2NN3D <span style="color:#72839a">/ Field tests</span></strong><a href="https://github.com/StealthDobie/2NN3D/issues/64">ROADMAP #64 ↗</a></header>
+<h1 id="heading">Loading WebGL 2…</h1><p id="desc"></p>
 <article><canvas id=canvas width=800 height=450></canvas><nav id=menu></nav></article>
 <section><div><small>VARIANT &nbsp;</small><select aria-label="Variant" id=variant></select></div><div><button id=play>Play</button> <button id=reset>Reset time</button></div></section>
 <footer id=metrics></footer><div id=status></div>
-<p>Experimental build based on 0b1805c. Counters include shadow and presentation passes. Each scene isolates one feature. These are live renders at 800 Ãƒâ€” 450, independent of the game benchmarks.</p><a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/RiggedSimple">RiggedSimple Ã‚Â· Cesium Ã‚Â· CC BY 4.0</a></main>
+<p>Experimental build based on 0b1805c. Counters include shadow and presentation passes. Each scene isolates one feature. These are live renders at 800 × 450, independent of the game benchmarks.</p><a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/RiggedSimple">RiggedSimple · Cesium · CC BY 4.0</a></main>
 <script src="lab.js"></script><script>
 const scenes=[
 ['Visibility & LOD',68,'Reverse the order of the two tinted shells. Their overlap should stay the same. Switch to full detail to see the triangle cost of the back row.','Sorted + LOD','Reverse insertion','Full detail','Hidden translucent plate','Opaque plate only'],
 ['Instanced grass',62,'A fixed seed places 20,736 blades into 36 cells. Play to see the gusts. The counters show only cells submitted to the GPU.','Wind','Still','Wind +1 s','Repeat wind','All cells'],
-['Shadow filtering',42,'Compare a hard edge with four depth comparisons per pixel on the same sloped receiver. Both use a 1,024 Ãƒâ€” 1,024 shadow map.','Filtered','Nearest','Bypass','Receiver only','Receiver bypass'],
-['Linear light & HDR',56,'Seven emissive spheres span nine exposure stops. Check how bright highlights change with the tone curve and the 8-bit fallback.','ACES fit','No curve','AgX approximation','Force RGBA8','Dither','sRGB 128','Double exposure','Zero exposure','White at 4Ã— intensity'],
+['Shadow filtering',42,'Compare a hard edge with four depth comparisons per pixel on the same sloped receiver. Both use a 1,024 × 1,024 shadow map.','Filtered','Nearest','Bypass','Receiver only','Receiver bypass'],
+['Linear light & HDR',56,'Seven emissive spheres span nine exposure stops. Check how bright highlights change with the tone curve and the 8-bit fallback.','ACES fit','No curve','AgX approximation','Force RGBA8','Dither','sRGB 128','Double exposure','Zero exposure','White at 4× intensity'],
 ['GGX materials',59,'Roughness increases to the right. Metallic weight increases from bottom to top. Try the flat normal map to check tangent-space shading.','Geometric normals','Flat normal map'],
 ['glTF import',65,'A Blender-exported beveled cube with an embedded checker texture. The loader reads its material and attributes from the GLB. Play to rotate.','Signal.glb'],
 ['Skinning',66,'A two-joint rig with four weight channels. Play to move the joint and compare the shadow with the rest pose.','Sample clip','Rest pose']]
@@ -29,7 +29,7 @@ function choose(n){
  $('heading').textContent=name;$('desc').textContent=desc
  $('variant').innerHTML=options.map((s,i)=>'<option value="'+i+'">'+s+'</option>').join('')
  Array.from($('menu').children).forEach((b,i)=>b.className=i===n-1?'on':'')
- $('status').innerHTML='<a href="https://github.com/StealthDobie/2NN3D/issues/'+issue+'">ISSUE #'+issue+' Ã¢â€ â€”</a>'
+ $('status').innerHTML='<a href="https://github.com/StealthDobie/2NN3D/issues/'+issue+'">ISSUE #'+issue+' ↗</a>'
  draw()
 }
 function tick(t){if(!playing)return;time+=(t-last)/1000;last=t;draw();requestAnimationFrame(tick)}
