@@ -75,6 +75,7 @@ int main(int argc, char **argv)
     test_timestep_run();
     test_input_run();
     test_quat_run();
+    test_ease_run();
     test_camera_run();
     test_control_run(dir);
     test_particle_run();

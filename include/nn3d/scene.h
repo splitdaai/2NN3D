@@ -68,6 +68,8 @@ typedef struct {
     bool visible;
 } scene_node_t;
 
+/* Only slots below count participate in the graph. For a vacant slot in this range,
+ * only occupied is defined. scene_add initializes every field before a slot becomes live. */
 typedef struct {
     scene_node_t nodes[SCENE_MAX_NODES];
     size_t count; /* Slot iteration limit, including holes. */
@@ -143,8 +145,10 @@ void scene_update(scene_t *scene);
 /* Saves live local transforms immediately before a fixed step. */
 scene_status_t scene_snapshot(scene_t *scene);
 
-/* Builds a separate presentation graph. TRS nodes interpolate in parent space.
- * Manual matrices use their current local transform. Fails on aliasing or alpha outside [0,1]. */
+/* Builds a separate presentation graph in fresh or reused storage. Preserves slots and
+ * references, leaving storage beyond count untouched. TRS nodes interpolate in parent
+ * space. Manual matrices use their current local transform. Fails on aliasing or alpha
+ * outside [0,1]. */
 scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha);
 
 /* Copies the local translation. */

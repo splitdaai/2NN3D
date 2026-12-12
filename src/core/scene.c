@@ -256,13 +256,20 @@ scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha
 {
     if (scene == NULL || out == NULL || scene == out || !(alpha >= 0 && alpha <= 1))
         return SCENE_ERR_ARG;
-    *out = *scene;
+    /* A parent always precedes its children, so each world matrix is ready on first use. */
+    out->count = scene->count;
     for (size_t idx = 0; idx < out->count; idx++) {
+        const scene_node_t *source = &scene->nodes[idx];
         scene_node_t *node = &out->nodes[idx];
-        if (node->occupied && node->previous.valid)
+        if (!source->occupied) {
+            node->occupied = false;
+            continue;
+        }
+        *node = *source;
+        if (node->previous.valid)
             scene_blend_node(node, alpha);
+        scene_compose(out, idx);
     }
-    scene_update(out);
     return SCENE_OK;
 }
 
@@ -387,8 +394,16 @@ static void scene_compose(scene_t *scene, size_t idx)
     assert(idx < scene->count);
     scene_node_t *node = &scene->nodes[idx];
     if (node->pose == SCENE_POSE_TRS) {
-        mat4_t linear = mat_mul(quat_matrix(node->rotation), mat_scale(node->scale));
-        node->local = mat_mul(mat_translate(node->position), linear);
+        /* T * R * S scales the three basis columns, then sets the translation column. */
+        enum { AXES = MAT_ORDER - 1 };
+        const float scale[AXES] = { node->scale.x, node->scale.y, node->scale.z };
+        const float offset[AXES] = { node->position.x, node->position.y, node->position.z };
+        node->local = quat_matrix(node->rotation);
+        for (size_t axis = 0; axis < AXES; axis++) {
+            for (size_t row = 0; row < AXES; row++)
+                node->local.m[axis * MAT_ORDER + row] *= scale[axis];
+            node->local.m[AXES * MAT_ORDER + axis] = offset[axis];
+        }
     }
     if (nn_is_none(node->parent)) {
         node->world = node->local;
