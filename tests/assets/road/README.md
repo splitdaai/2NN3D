@@ -9,3 +9,5 @@ blender -b Signal.blend --python-expr "import bpy; bpy.ops.export_scene.gltf(fil
 ```
 
 The procedural fixtures are original test data under the repository licence. Run `node fixture.cjs` to rebuild them. The cycle, missing and overflow files are intentionally invalid. No Blender installation is needed for the tests.
+
+The original hand-written mixed.gltf and first-scene.gltf fixtures test mixed skin and rigid hierarchies, default-scene selection, animation and loop motion. The negative or repair fixtures bad-times.gltf, bad-rotation.gltf and nonunit.gltf deliberately contain nonconforming data. These five additional files are under the repository licence. The generator above only recreates the earlier procedural fixtures.

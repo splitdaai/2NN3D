@@ -46,7 +46,21 @@ function difference(a,b){
  }
  fs.writeFileSync(out+'comparison.json',JSON.stringify(res,null,2))
  console.log(res.device)
- for(let key of ['1-1','5-1'])if(res.variants[key].max> (key==='5-1'?1:0))throw Error('Unexpected difference '+key)
+ function verify(frames,backend){
+  for(const [a,b] of [['1-0','1-1'],['1-3','1-4'],['2-0','2-3'],['5-0','5-1']]){
+   if(!frames[a].equals(frames[b]))throw Error(backend+' expected identical '+a+' and '+b)
+  }
+  if(frames['2-0'].equals(frames['2-2']))throw Error('Wind time had no effect')
+  const samples=['4-5','4-6','4-7','4-8'].map(k=>frames[k][(225*800+400)*4])
+  console.log(backend,'grey, double, zero, bright white',samples)
+  let [grey,brighter,black,white]=samples
+  if(Math.abs(grey-128)>1||brighter<=grey||black!==0||white<=grey||white>=255)throw Error('HDR calibration')
+  if(frames['4-7'].some((x,i)=>i%4!==3&&x!==0))throw Error('Exposure zero was not black')
+  res[backend+'Samples']=samples
+ }
+ verify(raw,'web')
+ if(fs.existsSync(out+'desktop.json'))verify(Object.fromEntries(Object.keys(raw).map(k=>[k,fs.readFileSync(out+'gl-'+k+'.rgba')])),'desktop')
+ if(res.cases['2-4'].metrics[2]<20000||res.cases['2-4'].metrics[0]>64)throw Error('Instance budget')
  for(let key of ['1-2','2-1','3-1','3-2','4-1','4-2','4-3','4-4','7-1'])if(!res.variants[key].pixels)throw Error('No visual change '+key)
  if(difference(raw['3-3'],raw['3-4']).pixels)throw Error('Planar receiver self-shadowed')
  if(res.cases['1-0'].metrics[1]>=res.cases['1-2'].metrics[1])throw Error('LOD did not save triangles')
@@ -58,6 +72,7 @@ function difference(a,b){
  if(x.metrics.join()!=desktop[key].join())throw Error('Counter mismatch '+key)
  }}
  await page.evaluate(async()=>{let m=await window.ready;m._stop_lab()})
+ fs.writeFileSync(out+'comparison.json',JSON.stringify(res,null,2))
  console.log('PASS',cases.length,'render cases')
  }finally{if(browser)await browser.close();server.close()}
 })().catch(e=>{console.error(e);process.exitCode=1})

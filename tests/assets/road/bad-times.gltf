@@ -1,0 +1,16 @@
+{
+  "asset": {"version":"2.0","generator":"2NN3D procedural test fixture","copyright":"Original data, MIT"},
+  "extras": {"test":"Reject repeated timestamps."},
+  "accessors": [
+    {"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[0]},
+    {"bufferView":1,"componentType":5126,"count":2,"type":"VEC4"}
+  ],
+  "bufferViews": [
+    {"buffer":0,"byteOffset":0,"byteLength":8},
+    {"buffer":0,"byteOffset":8,"byteLength":32}
+  ],
+  "nodes": [{}],
+  "scenes": [{"nodes":[0]}],
+  "animations": [{"channels":[{"sampler":0,"target":{"node":0,"path":"rotation"}}],"samplers":[{"input":0,"output":1}]}],
+  "buffers": [{"byteLength":40,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPw=="}]
+}

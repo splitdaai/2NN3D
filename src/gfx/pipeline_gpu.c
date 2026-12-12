@@ -159,6 +159,7 @@ render_status_t pipeline_init(pipeline_t *p)
     p->sun = vec_make(1, 1, 1);
     p->sky = vec_make(.16f, .16f, .16f);
     p->intensity = 1;
+    p->exposure = 1;
     if (!g->white.id || glGetError() != GL_NO_ERROR) {
         pipeline_deinit(p);
         return RENDER_ERR_GL;

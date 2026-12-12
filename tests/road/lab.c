@@ -30,7 +30,7 @@ static pipeline_t pipe_state;
 static scene_t scene;
 static camera_t camera;
 static mesh_t sphere, low, plate, blade, signal, rig;
-static texture_t checker, flat;
+static texture_t checker, flat, grey;
 static asset_t *block, *actor;
 static mat4_t bones[PIPE_JOINTS];
 static pipe_instance_t grass[20736];
@@ -108,6 +108,9 @@ API int start_lab(void)
     checker = pipe_texture(im.pixels, im.w, im.h, true);
     const unsigned char rgb[] = {128, 128, 255, 255};
     flat = pipe_texture(rgb, 1, 1, false);
+    const unsigned char midgrey[] = {128, 128, 128, 255};
+    grey = pipe_texture(midgrey, 1, 1, true);
+    REQUIRE(grey.id);
     REQUIRE(checker.id && flat.id);
     printf("Device %s\n", render_device_name());
     return 0;
@@ -140,7 +143,7 @@ API int frame(int which, int variant, float time)
     p->curve = PIPE_ACES;
     p->hdr = true;
     p->force_ldr = false;
-    p->exposure = 0;
+    p->exposure = 1;
     p->filtered = true;
     p->dither = false;
     scene_init(&scene);
@@ -159,7 +162,17 @@ API int frame(int which, int variant, float time)
     size_t floor_id = add(plate, V(0, 0, 0), 15, V(.097f, .14f, .22f));
     scene.nodes[floor_id].material.fog_per_m = .008f;
     p->items[floor_id].surface.no_shadow = which != 3;
-    if (which == 1) {
+    if (which == 1 && variant >= 3) {
+        /* A smaller plate lies entirely behind the opaque foreground plate. */
+        eye = V(0, 6, .001f);
+        target = vec_zero();
+        pass.env.shadow.strength = 0;
+        scene_set_scale(&scene, floor_id, V(1.5f, 1, 1.5f));
+        if (variant == 3) {
+            size_t k = add(plate, V(0, -1, 0), 1, V(1, 0, 0));
+            p->items[k].surface = (pipe_surface_t){.blend = PIPE_BLEND, .opacity = .6f};
+        }
+    } else if (which == 1) {
         eye = V(0, 2, 8);
         for (int j = 0; j < 2; j++) {
             int i = variant == 1 ? 1 - j : j;
@@ -183,8 +196,13 @@ API int frame(int which, int variant, float time)
         p->batches = &meadow;
         p->batch_count = 1;
         p->wind_dir = V(1, 0, .28f);
-        p->wind_strength = variant ? 0 : .92f;
-        p->wind_time = time;
+        p->wind_strength = variant == 1 ? 0 : .92f;
+        p->wind_time = time + (variant == 2 ? 1 : 0);
+        meadow.distance = variant == 4 ? 60 : 22;
+        if (variant == 4) {
+            eye = V(0, 32, 13);
+            target = vec_zero();
+        }
         scene.nodes[floor_id].material.tint = V(.05f, .13f, .022f);
         cube(V(-1.2f, .88f, 1.5f), .88f, .4f, V(1, .45f, .1f));
         cube(V(1.36f, .65f, -.5f), .65f, -.32f, V(.04f, .47f, .77f));
@@ -201,6 +219,20 @@ API int frame(int which, int variant, float time)
             scene.nodes[2].visible = false;
         if (variant == 4)
             pass.env.shadow.strength = 0;
+    } else if (which == 4 && variant >= 5) {
+        /* A perpendicular white light isolates the sRGB decode/encode path. */
+        eye = V(0, 6, .1f);
+        target = vec_zero();
+        pass.env.shadow.strength = 0;
+        pass.env.light_dir = V(0, -1, 0);
+        scene.nodes[floor_id].material = (scene_material_t){.tint = {1, 1, 1}};
+        p->sun = V(1, 1, 1);
+        p->sky = vec_zero();
+        p->intensity = variant == 8 ? 4 : 1;
+        p->curve = variant == 8 ? PIPE_ACES : PIPE_NONE;
+        p->exposure = variant == 6 ? 2 : variant == 7 ? 0 : 1;
+        if (variant != 8)
+            scene.nodes[floor_id].texture = grey;
     } else if (which == 4) {
         p->curve = variant == 1 ? PIPE_NONE : variant == 2 ? PIPE_AGX : PIPE_ACES;
         p->force_ldr = variant == 3;
@@ -290,6 +322,7 @@ API void stop_lab(void)
 {
     texture_deinit(&checker);
     texture_deinit(&flat);
+    texture_deinit(&grey);
     asset_destroy(block);
     asset_destroy(actor);
     mesh_deinit(&sphere);
