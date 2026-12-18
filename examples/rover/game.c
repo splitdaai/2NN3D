@@ -175,6 +175,9 @@ static bool game_replay_draw(game_t *game, int32_t width_px, int32_t height_px);
 /* Write the borrowed game's world plus pending jump state. False on stale references. */
 static bool game_replay_hash(game_t *game, uint64_t *out_hash);
 
+/* Resolve vehicle, mirror and input choices for interactive or scripted runs. */
+static rover_options_t game_rover_options(game_args_t args);
+
 game_status_t game_create(game_t **out_game, int argc, char **argv)
 {
     if (out_game == NULL)
@@ -193,14 +196,7 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     if (game == NULL)
         return GAME_ERR;
     game->args = args;
-    bool interactive = !args.self_test && !args.run && !args.rewind && !runner_requested();
-    rover_options_t options = {
-        .interactive = interactive,
-        .truck = args.truck,
-        .planar = args.planar,
-        .planar_preset = args.planar_preset,
-        .camera_motion = args.motion && interactive && !args.multiplayer
-    };
+    rover_options_t options = game_rover_options(args);
     rover_status_t opened = rover_init(&game->rover, options);
     if (opened != ROVER_OK) {
         free(game);
@@ -267,6 +263,18 @@ void game_destroy(game_t *game)
     rollback_destroy(game->rollback);
     rover_deinit(&game->rover);
     free(game);
+}
+
+static rover_options_t game_rover_options(game_args_t args)
+{
+    bool interactive = !args.self_test && !args.run && !args.rewind && !runner_requested();
+    return (rover_options_t){
+        .interactive = interactive,
+        .truck = args.truck,
+        .planar = args.planar,
+        .planar_preset = args.planar_preset,
+        .camera_motion = args.motion && interactive && !args.multiplayer
+    };
 }
 
 static game_args_t game_parse_args(int argc, char **argv)
