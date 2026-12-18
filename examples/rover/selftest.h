@@ -13,9 +13,9 @@ typedef enum {
 } selftest_status_t;
 
 /* Drives a started rover with scripted input and checks the result:
- * forward moves along -Z with the chase camera behind, strafe moves along
- * +X, driving forward pushes the crate, a drawn frame shows sky above
- * ground, and a few real presented frames run cleanly. A low preset
+ * forward moves along -Z with the chase camera behind, the classic rover
+ * strafes along +X or the truck rolls, turns and brakes. Both push the crate. A drawn frame
+ * shows sky above ground, and a few real presented frames run cleanly. A low preset
  * compares its draw count to high. frame_path, when not NULL, receives
  * the drawn frame as a PPM.
  * Prints each measurement on stderr.

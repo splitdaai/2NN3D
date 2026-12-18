@@ -22,9 +22,6 @@
 /* Presents one slot after its parent, marking a vacant slot without copying stale fields. */
 static void scene_present_slot(scene_t *view, size_t idx, const scene_node_t *source, float alpha);
 
-/* Check a borrowed material before updating a node. */
-static bool scene_is_material_valid(const scene_material_t *material);
-
 /* Check the blend mode and its factors for both the colour and shadow passes. */
 static bool scene_is_blend_valid(const scene_material_t *material);
 
@@ -57,6 +54,9 @@ static scene_status_t scene_validate_out(const void *out);
 
 /* Check the optional limits, descending thresholds and borrowed mesh handles. */
 static scene_status_t scene_validate_detail(const scene_detail_t *detail);
+
+/* Validate a complete error ladder even when none of its finer meshes is present. */
+static scene_status_t scene_validate_cache(const scene_detail_t *detail);
 
 /* Zeroes a new node and records its parent. */
 static void scene_clear_node(scene_node_t *node, size_t parent);
@@ -259,6 +259,13 @@ scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_
 {
     SCENE_TRY(scene_validate(scene, node));
     SCENE_TRY(scene_validate_detail(detail));
+    if (detail && detail->cache) {
+        mesh_t coarse = scene->nodes[node].mesh;
+        if (!mesh_is_live(coarse) || coarse.index_count <= 0 ||
+            !isfinite(coarse.radius_m) || coarse.radius_m < 0 ||
+            coarse.radius_m > detail->radius_m)
+            return SCENE_ERR_ARG;
+    }
     assert(node < scene->count);
     assert(!detail || detail->finest <= detail->count);
     scene->nodes[node].detail = detail;
@@ -460,10 +467,10 @@ bool scene_is_unit_factor(float value)
     return value >= 0 && value <= 1;
 }
 
-static bool scene_is_material_valid(const scene_material_t *material)
+bool scene_is_material_valid(const scene_material_t *material)
 {
-    assert(material);
-    return scene_is_blend_valid(material) &&
+    return material != NULL && scene_is_blend_valid(material) &&
+           (!material->override_surface || surface_response_is_valid(material->surface)) &&
            isfinite(material->fog_per_m) && material->fog_per_m >= 0 &&
            scene_is_unit_factor(material->metallic) && scene_is_unit_factor(material->roughness) &&
            isfinite(material->normal_scale) && scene_is_color_valid(material->tint) &&
@@ -516,8 +523,12 @@ static scene_status_t scene_validate_detail(const scene_detail_t *detail)
         return SCENE_OK;
     if (!scene_has_valid_lod_range(detail) ||
         !isfinite(detail->max_distance_m) || detail->max_distance_m < 0 ||
+        !isfinite(detail->wind_root_m) ||
+        !isfinite(detail->wind_response) || detail->wind_response < 0 ||
         !isfinite(detail->min_radius_px) || detail->min_radius_px < 0)
         return SCENE_ERR_ARG;
+    if (detail->cache)
+        return scene_validate_cache(detail);
     float previous = INFINITY;
     for (size_t i = 0; i < detail->count; i++) {
         const scene_lod_t *lod = &detail->levels[i];
@@ -526,6 +537,31 @@ static scene_status_t scene_validate_detail(const scene_detail_t *detail)
             !isfinite(lod->mesh.radius_m) || lod->mesh.radius_m < 0)
             return SCENE_ERR_ARG;
         previous = lod->below_px;
+    }
+    return SCENE_OK;
+}
+
+static scene_status_t scene_validate_cache(const scene_detail_t *detail)
+{
+    assert(detail && detail->cache && detail->count < SCENE_MAX_LODS);
+    if (!detail->count || !detail->cache->slots ||
+        !isfinite(detail->radius_m) || detail->radius_m <= 0 ||
+        !isfinite(detail->max_error_px) || detail->max_error_px <= 0)
+        return SCENE_ERR_ARG;
+    float previous = 0;
+    for (size_t i = 0; i < detail->count; ++i) {
+        const scene_lod_t *lod = &detail->levels[i];
+        if (lod->slot >= detail->cache->count ||
+            !isfinite(lod->error_m) || lod->error_m <= previous)
+            return SCENE_ERR_ARG;
+        float threshold = detail->max_error_px / lod->error_m;
+        if (!isfinite(threshold) || threshold <= 0)
+            return SCENE_ERR_ARG;
+        for (size_t j = 0; j < i; ++j) {
+            if (detail->levels[j].slot == lod->slot)
+                return SCENE_ERR_ARG;
+        }
+        previous = lod->error_m;
     }
     return SCENE_OK;
 }

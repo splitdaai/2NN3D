@@ -1,0 +1,232 @@
+/* A blue mirror at -3 reflects a red card behind the eye. A nearer green card
+ * behind the mirror would cover the red one without world-space clipping. */
+
+#include <stdlib.h>
+
+#include "gpu.h"
+#include "nn3d/mesh_gpu.h"
+
+enum { PLANAR_CENTER = (GPU_HEIGHT / 2) * GPU_WIDTH + GPU_WIDTH / 2, PLANAR_OBJECTS = 3 };
+static const scene_material_t PLANAR_RED = {.tint = {1, 0, 0}};
+static const scene_material_t PLANAR_GREEN = {.tint = {0, 1, 0}};
+static const scene_material_t PLANAR_BLUE = {.tint = {0, 0, 1}};
+
+typedef struct {
+    renderer_t renderer;
+    gpu_quad_t quad;
+    planar_surface_t surface;
+    render_pass_t pass;
+    gpu_frame_t *frame;
+    size_t card;
+} planar_test_t;
+
+/* Build a mirror and two single-sided cards using one uploaded quad. */
+static bool planar_setup(planar_test_t *test, game_t *game);
+
+/* Turn a small copy of the quad toward the mirror at the given world Z. */
+static bool planar_card(planar_test_t *test, size_t *node, float z, scene_material_t material);
+
+/* A stationary reflected card follows a rebake in the same field and a gain change. */
+static bool planar_lighting(planar_test_t *test);
+
+/* Expect one saturated channel at centre. GPU_RGB requests black in every channel. */
+static bool planar_sample(planar_test_t *test, size_t channel, uint64_t captures);
+
+/* Look for a newly filtered red edge when the reused image moves under a small yaw. */
+static bool planar_turn(planar_test_t *test);
+
+/* Compare all presets and change a colour in place with a stationary eye. */
+static bool planar_images(planar_test_t *test);
+
+/* Check the three actual GL names on resize, bypass and re-enable. */
+static bool planar_resize(planar_test_t *test);
+
+/* Count colour, framebuffer and depth names saved before replacement. */
+static size_t planar_live(render_target_t target);
+
+/* Move one white cubemap from sky to probe. The reflected background must turn black. */
+static bool planar_sky(planar_test_t *test);
+
+gpu_status_t gpu_check_planar(game_t *game)
+{
+    planar_test_t *test = calloc(1, sizeof(*test));
+    if (!test)
+        return GPU_ERR_ALLOC;
+    gpu_status_t status = GPU_ERR_RENDER;
+    if (render_init(&test->renderer) == RENDER_OK && planar_setup(test, game))
+        status = planar_images(test) && planar_resize(test) && planar_lighting(test) ?
+                 GPU_OK : GPU_ERR_PICTURE;
+    render_target_t target = test->renderer.planar.target;
+    render_deinit(&test->renderer);
+    mesh_deinit(&test->quad.mesh);
+    if (planar_live(target) || test->renderer.target_objects || !render_device_is_ok())
+        status = GPU_ERR_RENDER;
+    free(test);
+    return status;
+}
+
+static bool planar_setup(planar_test_t *test, game_t *game)
+{
+    gpu_quad_t *quad = &test->quad;
+    if (gpu_quad_init(quad, game, vec_make(2, 1, -3)) != GPU_OK)
+        return false;
+    test->frame = &game->candidate;
+    test->surface = (planar_surface_t){.point = {0, 0, -3}, .normal = {0, 0, 1}, .strength = 1};
+    test->pass = (render_pass_t){
+        .scene = &quad->scene, .camera = &quad->camera,
+        .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
+        .env = {.ambient = 1, .exposure = 1, .tone = RENDER_TONE_NONE, .light_dir = {0, -1, 0}}
+    };
+    size_t clipped = NN_NONE;
+    return scene_capture_ref(&quad->scene, &test->surface.node, quad->surface) == SCENE_OK &&
+           scene_set_material(&quad->scene, quad->surface, PLANAR_BLUE) == SCENE_OK &&
+           planar_card(test, &test->card, 1, PLANAR_RED) &&
+           planar_card(test, &clipped, -4, PLANAR_GREEN);
+}
+
+static bool planar_card(planar_test_t *test, size_t *node, float z, scene_material_t material)
+{
+    scene_t *scene = &test->quad.scene;
+    texture_t white = scene->nodes[test->quad.surface].texture;
+    mat4_t pose = mat_from_trs(vec_make(0, 0, z - 0.75f), vec_make(0, MAT_PI, 0),
+                                vec_make(0.25f, 0.25f, 0.25f));
+    return scene_add(scene, node, NN_NONE) == SCENE_OK &&
+           scene_set_drawable(scene, *node, test->quad.mesh, white) == SCENE_OK &&
+           scene_set_local(scene, *node, pose) == SCENE_OK &&
+           scene_set_material(scene, *node, material) == SCENE_OK;
+}
+
+static bool planar_sample(planar_test_t *test, size_t channel, uint64_t captures)
+{
+    scene_update(&test->quad.scene);
+    if (gpu_read_pass(&test->renderer, test->frame, &test->pass) != GPU_OK ||
+        test->renderer.planar.captures != captures)
+        return false;
+    int32_t width = test->pass.width_px;
+    int32_t centre = width * (test->pass.height_px / 2) + width / 2;
+    const uint8_t *pixel = test->frame->pixels[centre];
+    for (size_t i = 0; i < GPU_RGB; i++) {
+        if (i == channel ? pixel[i] < 250 : pixel[i] > 3)
+            return false;
+    }
+    return true;
+}
+
+static bool planar_lighting(planar_test_t *test)
+{
+    indirect_field_t field = {.center.z = 1, .spacing_m = 1};
+    indirect_t light = {.field = &field, .baked = 1};
+    test->pass.indirect = &light;
+    test->pass.env.ambient = 0;
+    uint64_t first = test->renderer.planar.captures + 1;
+    bool dark = planar_sample(test, GPU_RGB, first) && planar_sample(test, GPU_RGB, first);
+    /* Only the reflected card is green. Give every probe unit green irradiance. */
+    for (size_t i = 0; i < INDIRECT_PROBES; i++)
+        field.coefficients[(i * INDIRECT_CHANNELS + 1) * INDIRECT_TERMS] = 1;
+    bool rebaked = planar_sample(test, 1, first + 1) && planar_sample(test, 1, first + 1);
+    light.baked = 0;
+    bool disabled = planar_sample(test, GPU_RGB, first + 2);
+    test->pass.indirect = NULL;
+    test->pass.env.ambient = 1;
+    return dark && rebaked && disabled;
+}
+
+static bool planar_turn(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    size_t eye = test->quad.camera.node.slot;
+    if (scene_set_local(scene, eye, mat_rotate_y(0.0008f)) != SCENE_OK ||
+        !planar_sample(test, 0, 1))
+        return false;
+    /* The original edge lies between two pixels. A stationary screen-space copy
+     * has no intermediate red here. Reprojection shifts the edge about 0.15 px. */
+    for (size_t i = PLANAR_CENTER - 20; i <= PLANAR_CENTER + 20; i++) {
+        uint8_t red = test->frame->pixels[i][0];
+        if (red > 20 && red < 245)
+            return true;
+    }
+    return false;
+}
+
+static bool planar_images(planar_test_t *test)
+{
+    if (!planar_sample(test, 2, 0) || test->renderer.planar.target.color)
+        return false;
+    test->pass.planar = &test->surface;
+    if (!planar_sample(test, 0, 1) || !planar_turn(test))
+        return false;
+    render_target_t target = test->renderer.planar.target;
+    scene_t *scene = &test->quad.scene;
+    size_t eye = test->quad.camera.node.slot;
+    test->surface.preset = PLANAR_PERFORMANCE;
+    if (scene_set_local(scene, eye, mat_rotate_y(0.0017f)) != SCENE_OK ||
+        !planar_sample(test, 0, 1))
+        return false;
+    test->surface.preset = PLANAR_QUALITY;
+    if (!planar_sample(test, 0, 2) ||
+        scene_set_material(scene, test->card, PLANAR_GREEN) != SCENE_OK ||
+        !planar_sample(test, 1, 3))
+        return false;
+    test->surface.revision++;
+    if (!planar_sample(test, 1, 4))
+        return false;
+    test->surface.preset = PLANAR_ULTRA;
+    return planar_sample(test, 1, 5) && planar_sample(test, 1, 6) &&
+           target.width_px == GPU_WIDTH && target.height_px == GPU_HEIGHT &&
+           test->renderer.planar.target.color == target.color &&
+           planar_live(target) == PLANAR_OBJECTS;
+}
+
+static bool planar_resize(planar_test_t *test)
+{
+    render_target_t old = test->renderer.planar.target;
+    test->pass.width_px /= GPU_HALF_SIZE_DIVISOR;
+    test->pass.height_px /= GPU_HALF_SIZE_DIVISOR;
+    test->pass.force_rgba8 = true;
+    if (!planar_sample(test, 1, 7) || planar_live(old))
+        return false;
+    render_target_t smaller = test->renderer.planar.target;
+    if (smaller.floating || smaller.width_px != test->pass.width_px ||
+        smaller.height_px != test->pass.height_px || planar_live(smaller) != PLANAR_OBJECTS)
+        return false;
+    test->surface.strength = 0;
+    if (!planar_sample(test, 2, 7) || planar_live(smaller))
+        return false;
+    test->surface.strength = 1;
+    test->surface.preset = PLANAR_QUALITY;
+    return planar_sample(test, 1, 8) &&
+           planar_live(test->renderer.planar.target) == PLANAR_OBJECTS && planar_sky(test);
+}
+
+static size_t planar_live(render_target_t target)
+{
+    return render_device_count_objects(target.color, target.framebuffer, target.depth);
+}
+
+static bool planar_sky(planar_test_t *test)
+{
+    char white[PATH_BYTES] = {0};
+    if (gpu_asset_path(white, sizeof(white), "assets/white.ppm") != GPU_OK)
+        return false;
+    const char *paths[TEXTURE_CUBE_FACES] = {0};
+    for (size_t i = 0; i < TEXTURE_CUBE_FACES; i++)
+        paths[i] = white;
+    skybox_t cube = skybox_empty();
+    if (skybox_load(&cube, paths) != SKYBOX_OK)
+        return false;
+    int32_t width = test->pass.width_px;
+    int32_t edge = width * (test->pass.height_px / 2) + width / 2 + 20;
+    uint64_t seen = test->renderer.planar.captures;
+    test->pass.env.sky_intensity = 1;
+    test->pass.env.reflection_strength = 1;
+    test->pass.sky = &cube;
+    bool bright = planar_sample(test, 1, seen + 1) && test->frame->pixels[edge][0] > 250;
+    test->pass.sky = NULL;
+    test->pass.reflection_probe = &cube;
+    bool dark = planar_sample(test, 1, seen + 2) && test->frame->pixels[edge][0] < 3;
+    test->pass.reflection_probe = NULL;
+    test->pass.env.sky_intensity = 0;
+    test->pass.env.reflection_strength = 0;
+    skybox_deinit(&cube);
+    return bright && dark;
+}

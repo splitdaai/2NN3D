@@ -1,0 +1,8 @@
+# Checkpoint centers in meters, in flight order along -Z.
+# gate x y z
+gate 0 60 -62
+gate 25 64 -163
+gate -12 75 -274
+gate -47 60 -388
+gate -8 47 -510
+gate 36 66 -648

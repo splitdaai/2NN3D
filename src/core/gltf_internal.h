@@ -7,6 +7,7 @@
  * The parent is NN_NONE or a lower index in the asset's node array. */
 typedef struct {
     size_t source_index; /* Document node during import. */
+    char name[GLTF_NODE_NAME_BYTES];
     scene_pose_t pose;
     mat4_t matrix;
     vec3_t position;

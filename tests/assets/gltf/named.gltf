@@ -1,0 +1,67 @@
+{
+  "asset": {
+    "version": "2.0"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        3
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "pin",
+      "translation": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "pin",
+      "translation": [
+        2,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "hinge",
+      "children": [
+        1,
+        0
+      ]
+    },
+    {
+      "name": "frame",
+      "children": [
+        2,
+        4,
+        5,
+        6,
+        7,
+        9
+      ]
+    },
+    {
+      "name": "piv\u00f4t"
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "name": "port\u0000suffix"
+    },
+    {
+      "name": "unplaced"
+    },
+    {
+      "name": "pin-\ud83d\udccd-top"
+    }
+  ]
+}

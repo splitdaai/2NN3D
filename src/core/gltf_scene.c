@@ -2,11 +2,15 @@
 
 #include <assert.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "gltf_import.h"
+#include "utf8.h"
 #include "../gltf_gpu_internal.h"
+
+enum { GLTF_ESCAPE_BYTES = 6 };
 
 typedef struct {
     const cgltf_node *source;
@@ -15,11 +19,16 @@ typedef struct {
 
 typedef struct {
     scene_t scene;
-    size_t slots[SCENE_MAX_NODES];
+    gltf_instance_t instance;
     nn_ref_t skin_nodes[SCENE_MAX_NODES];
-    const gltf_asset_t *asset;
     gltf_placement_t placement;
 } gltf_stage_t;
+
+/* Copy a complete JSON name into the zeroed node, or leave the name empty. */
+static void gltf_read_name(gltf_node_t *out, const char *name);
+
+/* Combine adjacent escaped UTF-16 surrogates before cgltf decodes individual escapes. */
+static void gltf_join_surrogates(char *text, size_t bytes);
 
 /* Seeds the queue with the selected scene's roots, or every root for a scene-less file. */
 static gltf_status_t gltf_queue_roots(gltf_visit_t *queue, size_t *out_count,
@@ -73,17 +82,47 @@ gltf_status_t gltf_scene_add(scene_t *scene, size_t *out_needed, const gltf_asse
     if (!stage)
         return GLTF_ERR_ALLOC;
     memcpy(&stage->scene, scene, sizeof(*scene));
-    stage->asset = asset;
+    stage->instance = (gltf_instance_t){ .asset = asset, .scene = scene };
     stage->placement = placement;
     gltf_status_t status = gltf_populate(stage);
     if (status == GLTF_OK) {
         memcpy(scene, &stage->scene, sizeof(*scene));
+        if (placement.instance)
+            *placement.instance = stage->instance;
         if (placement.skin_nodes)
             memcpy(placement.skin_nodes, stage->skin_nodes,
                    asset->info.meshes * sizeof(*stage->skin_nodes));
     }
     free(stage);
     return status;
+}
+
+gltf_status_t gltf_instance_find(const gltf_instance_t *instance, nn_ref_t *out, const char *name)
+{
+    if (!out)
+        return GLTF_ERR_ARG;
+    *out = NN_REF_NONE;
+    if (!instance || !instance->scene || !instance->asset || !name || !*name)
+        return GLTF_ERR_ARG;
+    size_t bytes = 0;
+    while (bytes < GLTF_NODE_NAME_BYTES && name[bytes])
+        ++bytes;
+    if (bytes == GLTF_NODE_NAME_BYTES)
+        return GLTF_ERR_LIMIT;
+    const gltf_asset_t *asset = instance->asset;
+    if (asset->info.nodes > SCENE_MAX_NODES)
+        return GLTF_ERR_ARG;
+    for (size_t i = 0; i < asset->info.nodes; ++i) {
+        if (strcmp(asset->nodes[i].name, name) != 0)
+            continue;
+        size_t slot = NN_NONE;
+        nn_ref_t ref = instance->nodes[i];
+        if (scene_resolve_ref(instance->scene, &slot, ref) != SCENE_OK)
+            return GLTF_ERR_SCENE;
+        *out = ref;
+        return GLTF_OK;
+    }
+    return GLTF_ERR_MISSING;
 }
 
 gltf_status_t gltf_read_nodes(gltf_asset_t *asset, const cgltf_data *data)
@@ -108,6 +147,63 @@ gltf_status_t gltf_read_nodes(gltf_asset_t *asset, const cgltf_data *data)
     free(first);
     free(queue);
     return status;
+}
+
+static void gltf_read_name(gltf_node_t *out, const char *name)
+{
+    assert(out);
+    if (!name)
+        return;
+    /* A JSON Unicode escape uses six input bytes for as little as one output byte. */
+    char text[GLTF_ESCAPE_BYTES * GLTF_NODE_NAME_BYTES];
+    for (size_t i = 0; i < sizeof(text); ++i) {
+        text[i] = name[i];
+        if (text[i])
+            continue;
+        gltf_join_surrogates(text, i);
+        size_t bytes = cgltf_decode_string(text);
+        if (bytes < sizeof(out->name) && !memchr(text, '\0', bytes) &&
+            utf8_is_valid((const uint8_t *)text, bytes))
+            memcpy(out->name, text, bytes + 1);
+        return;
+    }
+}
+
+static void gltf_join_surrogates(char *text, size_t bytes)
+{
+    enum {
+        PAIR_UNITS = 2, PAIR_BYTES = PAIR_UNITS * GLTF_ESCAPE_BYTES,
+        HIGH = 0xd800, LOW = 0xdc00, LAST = 0xdfff,
+        UNIT_BITS = 10, FIRST = 0x10000, LEAD = 0xf0, TAIL = 0x80, MASK = 0x3f,
+        TAILS = 3, TAIL_BITS = 6
+    };
+    assert(text && text[bytes] == '\0');
+    size_t used = 0;
+    for (size_t i = 0; i < bytes;) {
+        if (text[i] != '\\') {
+            text[used++] = text[i++];
+            continue;
+        }
+        if (bytes - i == 1) {
+            text[0] = '\0';
+            return;
+        }
+        unsigned high = 0, low = 0;
+        if (bytes - i < PAIR_BYTES ||
+            sscanf(text + i, "\\u%4x\\u%4x", &high, &low) != PAIR_UNITS ||
+            high < HIGH || high >= LOW || low < LOW || low > LAST) {
+            /* Preserve an escape as a unit, including a literal backslash. */
+            text[used++] = text[i++];
+            text[used++] = text[i++];
+            continue;
+        }
+        unsigned scalar = FIRST + ((high - HIGH) << UNIT_BITS) + (low - LOW);
+        text[used++] = (char)(LEAD | (scalar >> (TAILS * TAIL_BITS)));
+        for (unsigned n = TAILS; n > 0; --n)
+            text[used++] = (char)(TAIL | ((scalar >> ((n - 1) * TAIL_BITS)) & MASK));
+        i += PAIR_BYTES;
+    }
+    text[used] = '\0';
 }
 
 static gltf_status_t gltf_queue_roots(gltf_visit_t *queue, size_t *out_count,
@@ -163,6 +259,7 @@ static gltf_status_t gltf_read_transform(gltf_node_t *out, gltf_visit_t visit,
     if (node->has_matrix && (node->has_translation || node->has_rotation || node->has_scale))
         return GLTF_ERR_FORMAT;
     out->source_index = cgltf_node_index(data, node);
+    gltf_read_name(out, node->name);
     out->parent = visit.parent;
     if (node->mesh) {
         out->first_mesh = first[cgltf_mesh_index(data, node->mesh)];
@@ -207,14 +304,18 @@ static gltf_status_t gltf_read_matrix(gltf_node_t *out, const cgltf_node *node)
 
 static gltf_status_t gltf_populate(gltf_stage_t *stage)
 {
-    assert(stage && stage->asset);
-    for (size_t i = 0; i < stage->asset->info.nodes; i++) {
-        const gltf_node_t *node = &stage->asset->nodes[i];
+    assert(stage && stage->instance.asset);
+    const gltf_asset_t *asset = stage->instance.asset;
+    for (size_t i = 0; i < asset->info.nodes; i++) {
+        const gltf_node_t *node = &asset->nodes[i];
         size_t parent = nn_is_none(node->parent) ? stage->placement.parent :
-                        stage->slots[node->parent];
-        GLTF_TRY(gltf_add_slot(&stage->scene, &stage->slots[i], parent));
-        GLTF_TRY(gltf_set_pose(&stage->scene, stage->slots[i], node));
-        GLTF_TRY(gltf_attach_surfaces(stage, node, stage->slots[i]));
+                        stage->instance.nodes[node->parent].slot;
+        size_t slot = NN_NONE;
+        GLTF_TRY(gltf_add_slot(&stage->scene, &slot, parent));
+        if (scene_capture_ref(&stage->scene, &stage->instance.nodes[i], slot) != SCENE_OK)
+            return GLTF_ERR_SCENE;
+        GLTF_TRY(gltf_set_pose(&stage->scene, slot, node));
+        GLTF_TRY(gltf_attach_surfaces(stage, node, slot));
     }
     return GLTF_OK;
 }
@@ -260,8 +361,8 @@ static gltf_status_t gltf_attach_surfaces(gltf_stage_t *stage, const gltf_node_t
 
 static gltf_status_t gltf_attach_surface(gltf_stage_t *stage, size_t slot, size_t mesh)
 {
-    assert(stage && mesh < stage->asset->info.meshes);
-    const gltf_mesh_t *part = &stage->asset->meshes[mesh];
+    assert(stage && mesh < stage->instance.asset->info.meshes);
+    const gltf_mesh_t *part = &stage->instance.asset->meshes[mesh];
     if (stage->placement.skin_nodes &&
         scene_capture_ref(&stage->scene, &stage->skin_nodes[mesh], slot) != SCENE_OK)
         return GLTF_ERR_SCENE;

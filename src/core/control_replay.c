@@ -4,9 +4,7 @@
 #include <string.h>
 
 #include "nn3d/control_replay.h"
-
-/* Require a live, dynamic, non-trigger body bound to the active TRS root. */
-static bool control_has_dynamic_root(const control_t *control);
+#include "control_internal.h"
 
 /* Check the checkpoint against both current lifetimes. */
 static bool control_is_compatible(const control_t *control, const control_state_t *state);
@@ -26,6 +24,7 @@ control_status_t control_save(const control_t *control, control_state_t *out)
     out->rotation = root->rotation;
     out->scale = root->scale;
     out->body = world->bodies[control->body.slot];
+    out->vehicle_enabled = control->vehicle_enabled;
     memcpy(out->runtime, (const unsigned char *)control + offsetof(control_t, jump_latched),
            sizeof(out->runtime));
     return CONTROL_OK;
@@ -111,7 +110,7 @@ control_status_t control_present(const control_t *control, scene_t *display,
     return CONTROL_OK;
 }
 
-static bool control_has_dynamic_root(const control_t *control)
+bool control_has_dynamic_root(const control_t *control)
 {
     if (!control || control->drive != CONTROL_DRIVE_PHYSICS)
         return false;
@@ -133,7 +132,8 @@ static bool control_has_dynamic_root(const control_t *control)
 
 static bool control_is_compatible(const control_t *control, const control_state_t *state)
 {
-    if (!state || !control_has_dynamic_root(control))
+    if (!state || !control_has_dynamic_root(control) ||
+        state->vehicle_enabled != control->vehicle_enabled)
         return false;
     if (state->ref.slot != control->body.slot || state->ref.generation != control->body.generation)
         return false;

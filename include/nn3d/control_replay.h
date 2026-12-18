@@ -9,7 +9,7 @@
 /* Local checkpoint for a dynamic body on a TRS root. Bindings and configuration
  * remain fixed during replay. Supply fresh input each tick. The root quaternion
  * carries look angles. Keep the fixed binding through drive, followed by the
- * complete mutable tail starting at jump_latched. A runtime field before drive
+ * complete mutable tail starting at jump_latched or vehicle. A runtime field before drive
  * would not be saved. Do not send this native representation over the network. */
 typedef struct {
     physics_body_t body;
@@ -18,6 +18,7 @@ typedef struct {
     vec3_t scale;
     quat_t rotation;
     unsigned char runtime[sizeof(control_t) - offsetof(control_t, jump_latched)];
+    bool vehicle_enabled;
 } control_state_t;
 
 typedef struct {
@@ -29,7 +30,7 @@ typedef struct {
 /* Capture the body, active TRS and entire mutable controller tail. */
 control_status_t control_save(const control_t *control, control_state_t *out);
 
-/* Restore a local checkpoint only to its original live binding. Pending sensor
+/* Restore a local checkpoint only to its original live binding and movement mode. Pending sensor
  * transitions and contact reports stay with the world. Refreshes scene matrices. */
 control_status_t control_restore(control_t *control, const control_state_t *state);
 

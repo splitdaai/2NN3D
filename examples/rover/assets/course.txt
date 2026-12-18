@@ -21,6 +21,8 @@ axis strafe pad-left-x
 axis look-x pad-right-x
 axis look-y pad-right-y
 axis jump keys pad-south none
+axis brake keys lshift none
+axis brake pad-left-trigger
 edge jump space
 edge jump pad-south
 edge rumble pad-west

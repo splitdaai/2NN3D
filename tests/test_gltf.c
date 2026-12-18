@@ -16,6 +16,7 @@ enum { GLTF_TEST_BOX_CAPACITY = 2048 };
 static const char GLTF_TEST_TRIANGLE[] = NN3D_TEST_ROOT "/fuzz/corpus/gltf/triangle.gltf";
 static const char GLTF_TEST_BLOCK[] = NN3D_TEST_ROOT "/assets/gltf/block.glb";
 static const char GLTF_TEST_PAIR[] = NN3D_TEST_ROOT "/assets/gltf/pair.gltf";
+static const char GLTF_TEST_NAMED[] = NN3D_TEST_ROOT "/assets/gltf/named.gltf";
 static const char GLTF_TEST_BOX[] = NN3D_TEST_ROOT "/assets/gltf/Box.glb";
 static const char GLTF_TEST_MARKER[] = NN3D_TEST_ROOT "/assets/gltf/marker.glb";
 static const char GLTF_TEST_MISSING[] =
@@ -178,6 +179,15 @@ static void test_gltf_pair(scene_t *scene);
 /* A hole below the parent cannot satisfy a partial placement. */
 static void test_gltf_capacity(scene_t *scene, const gltf_asset_t *asset);
 
+/* Place the same named hierarchy twice and check independent references. */
+static void test_gltf_names(scene_t *scene);
+
+/* Resolve a duplicate name by placement order and verify its parent. */
+static bool test_gltf_pin(const gltf_instance_t *instance, size_t *slot);
+
+/* Match complete, decoded names within the public byte limit. */
+static void test_gltf_name_limits(const gltf_instance_t *instance);
+
 /* Checks the textured GPU fixture's 32-bit indices and embedded PNG. */
 static void test_gltf_block(void);
 
@@ -223,6 +233,7 @@ void test_gltf_run(const char *dir)
         return;
     test_gltf_triangle(scene);
     test_gltf_pair(scene);
+    test_gltf_names(scene);
     test_gltf_block();
     test_gltf_box(scene);
     test_gltf_unaligned();
@@ -343,11 +354,84 @@ static void test_gltf_capacity(scene_t *scene, const gltf_asset_t *asset)
         return;
     memcpy(before, scene, sizeof(*before));
     size_t needed = 0;
-    gltf_placement_t place = { .parent = anchor };
+    gltf_instance_t instance = {0};
+    gltf_placement_t place = { .parent = anchor, .instance = &instance };
     gltf_status_t status = gltf_scene_add(scene, &needed, asset, place);
     test_check(status == GLTF_ERR_CAPACITY && needed == 3, "report all slots needed");
     test_check(memcmp(scene, before, sizeof(*scene)) == 0, "no partial placement");
+    test_check(!instance.asset && !instance.scene, "no partial name index");
     free(before);
+}
+
+static void test_gltf_names(scene_t *scene)
+{
+    gltf_asset_t *asset = NULL;
+    if (!test_check(scene_init(scene) == SCENE_OK, "clear named scene") ||
+        !test_check(gltf_asset_create(&asset, GLTF_TEST_NAMED) == GLTF_OK, "load named nodes"))
+        return;
+    gltf_instance_t first = {0};
+    gltf_instance_t second = {0};
+    gltf_placement_t place = {.parent = NN_NONE, .instance = &first};
+    size_t needed = 0;
+    gltf_status_t a = gltf_scene_add(scene, &needed, asset, place);
+    place.instance = &second;
+    gltf_status_t b = gltf_scene_add(scene, &needed, asset, place);
+    size_t left = NN_NONE;
+    size_t right = NN_NONE;
+    if (test_check(a == GLTF_OK && b == GLTF_OK, "two named placements") &&
+        test_gltf_pin(&first, &left) && test_gltf_pin(&second, &right)) {
+        test_check(left != right, "same pin name reaches distinct placements");
+        test_gltf_name_limits(&first);
+        size_t reused = NN_NONE;
+        test_check(scene_remove(scene, left) == SCENE_OK &&
+                   scene_add(scene, &reused, NN_NONE) == SCENE_OK && reused == left,
+                   "reuse the first pin slot");
+        nn_ref_t ref = {0};
+        test_check(gltf_instance_find(&first, &ref, "pin") == GLTF_ERR_SCENE &&
+                   nn_ref_is_none(ref), "do not retarget a stale pin to another node");
+        test_check(gltf_instance_find(&second, &ref, "pin") == GLTF_OK && ref.slot == right,
+                   "second placement survives removal in the first");
+    }
+    gltf_asset_destroy(asset);
+}
+
+static bool test_gltf_pin(const gltf_instance_t *instance, size_t *slot)
+{
+    nn_ref_t pin = {0};
+    nn_ref_t hinge = {0};
+    const scene_t *scene = instance->scene;
+    if (!test_check(gltf_instance_find(instance, &pin, "pin") == GLTF_OK &&
+                    gltf_instance_find(instance, &hinge, "hinge") == GLTF_OK &&
+                    scene_resolve_ref(scene, slot, pin) == SCENE_OK, "resolve nested pin"))
+        return false;
+    return test_check(scene->nodes[*slot].parent == hinge.slot &&
+                      scene->nodes[*slot].position.x == 2,
+                      "first pin in placement order precedes its lower document index sibling");
+}
+
+static void test_gltf_name_limits(const gltf_instance_t *instance)
+{
+    nn_ref_t ref = {0};
+    test_check(gltf_instance_find(instance, &ref, "piv\xc3\xb4t") == GLTF_OK,
+               "match an escaped JSON name by decoded bytes");
+    test_check(gltf_instance_find(instance, &ref, "pin-\xf0\x9f\x93\x8d-top") == GLTF_OK,
+               "match an escaped surrogate pair as one UTF-8 scalar inside a name");
+    test_check(gltf_instance_find(instance, &ref, "Pin") == GLTF_ERR_MISSING &&
+               nn_ref_is_none(ref), "wrong case clears the previous result");
+    test_check(gltf_instance_find(instance, &ref, "unplaced") == GLTF_ERR_MISSING,
+               "nodes outside the chosen scene have no placement");
+    test_check(gltf_instance_find(instance, &ref, "port") == GLTF_ERR_MISSING,
+               "embedded NUL cannot alias a shorter name");
+    char name[GLTF_NODE_NAME_BYTES];
+    memset(name, 'a', sizeof(name));
+    name[sizeof(name) - 1] = '\0';
+    test_check(gltf_instance_find(instance, &ref, name) == GLTF_OK, "maximum node name");
+    memset(name, 'b', sizeof(name) - 1);
+    test_check(gltf_instance_find(instance, &ref, name) == GLTF_ERR_MISSING,
+               "never index a truncated node name");
+    name[sizeof(name) - 1] = 'b';
+    test_check(gltf_instance_find(instance, &ref, name) == GLTF_ERR_LIMIT &&
+               nn_ref_is_none(ref), "stop at the end of a full query buffer");
 }
 
 static void test_gltf_block(void)

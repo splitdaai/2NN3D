@@ -4,3 +4,19 @@ for image decoding and cgltf for parsing `.gltf` and `.glb` files.
 
 The core tests run without a window. Nothing here includes SDL or OpenGL. Mesh and texture
 handles are plain numbers here. `src/gfx` gives them meaning.
+
+For wheeled motion, keep the movement root upright with yaw only. Its visual body
+must be a direct child. Give both unit scale. Each wheel pivot is a direct child
+of the body. Start the body and pivots with neutral axes and each axle pointing
+along local X. Put mesh orientation corrections below these pivots because the rig
+writes their positions and rotations.
+Set hub offsets and limits in [`wheel_rig_t`](../../include/nn3d/wheel.h). For a smooth
+takeoff, each radius minus its neutral hub Y should equal the root's resting height
+above flat ground.
+
+After physics each fixed step, pass the centre steering angle, signed total distance
+and contact state to `wheel_rig_step`. It reads the current root pose directly and
+fits to the same terrain triangles as physics. Set `airborne` while unsupported so
+the visual body follows the root and wheels return to neutral travel. After restoring
+the root and its own interpolation history, use `wheel_rig_reset` with the restored
+motion to refit the body and wheels at both endpoints without changing other nodes.

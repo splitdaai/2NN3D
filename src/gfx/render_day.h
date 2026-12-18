@@ -7,6 +7,7 @@
 typedef struct {
     float rays[MAT_NORMAL_FLOATS];
     vec3_t eye;
+    float clip_plane[MAT_ORDER]; /* Zero except when rendering the mirrored view. */
 } render_day_view_t;
 
 /* Resolve shared surface lighting locations once for a linked mesh or instance program. */

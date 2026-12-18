@@ -3,7 +3,7 @@
 #include <assert.h>
 #include <math.h>
 
-#include "nn3d/control.h"
+#include "control_internal.h"
 #include "nn3d/id.h"
 
 static const float CONTROL_DIR_MIN = 0.000001f;
@@ -144,6 +144,7 @@ control_status_t control_attach(control_t *control, size_t node, size_t body,
     control->node = node_ref;
     control->body = body_ref;
     control->drive = drive;
+    control->vehicle_enabled = false;
     control->jump_latched = false;
     control->jump_buffer.remaining = 0;
     control->coyote_left = 0;
@@ -186,6 +187,8 @@ control_status_t control_latch(control_t *control)
 {
     if (control == NULL)
         return CONTROL_ERR_ARG;
+    if (control->vehicle_enabled)
+        return control_vehicle_latch(control);
     if (input_is_pressed(control->cfg.input, control->cfg.actions.jump))
         control->jump_latched = true;
     return CONTROL_OK;
@@ -196,6 +199,8 @@ control_status_t control_drive(control_t *control, float dt_s)
     CONTROL_TRY(control_validate_attached(control));
     if (!isfinite(dt_s) || dt_s < 0.0f)
         return CONTROL_ERR_ARG;
+    if (control->vehicle_enabled)
+        return control_vehicle_step(control, dt_s);
     if (control->drive == CONTROL_DRIVE_KINEMATIC)
         return control_drive_free(control, dt_s);
 

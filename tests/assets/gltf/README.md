@@ -29,6 +29,8 @@ python3 examples/rover/tools/gen_assets.py
   omits both texture references. Both exercise the importer's handling of incomplete views.
 - [block.glb](block.glb) packages the [GPU occluder](../../gpu/assets/block.obj) and the
   same four texels in one file.
+- [named.gltf](named.gltf) contains only transforms. The hinge lists two pins in
+  reverse document order. Other names exercise JSON escapes and byte limits.
 
 Rebuild them with
 `python3 tests/assets/gltf/make_fixtures.py`. Check the exports in the

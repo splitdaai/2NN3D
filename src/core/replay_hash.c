@@ -18,9 +18,6 @@ static replay_status_t replay_digest(const physics_world_t *world, uint64_t *out
 /* Mixes one octet into the running FNV-1a hash. */
 static uint64_t replay_hash_byte(uint64_t hash, uint8_t byte);
 
-/* Mixes the four little-endian octets of a float. */
-static uint64_t replay_hash_float(uint64_t hash, float value);
-
 /* Mixes X, Y, Z in order. */
 static uint64_t replay_hash_vec(uint64_t hash, vec3_t value);
 
@@ -94,7 +91,7 @@ static uint64_t replay_hash_byte(uint64_t hash, uint8_t byte)
     return (hash ^ byte) * REPLAY_FNV_PRIME;
 }
 
-static uint64_t replay_hash_float(uint64_t hash, float value)
+uint64_t replay_hash_float(uint64_t hash, float value)
 {
     uint32_t bits = replay_float_bits(value);
     for (size_t i = 0; i < sizeof(bits); i++) {

@@ -6,6 +6,49 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 ./build/examples/rover/rover
 ```
 
+Run `ctest --test-dir build -R rover_compare_test -V` with a display to compare color and grayscale.
+The [run spec](compare.json) maps the shared push-jump fixture to forward, strafe and jump
+(actions 0, 1 and 5). [Save the captures and measurements](../../docs/run-comparison.md)
+to recheck all 300 ticks without a display.
+
+## Drive the Cybertruck
+
+Run `./build/examples/rover/rover --vehicle=cybertruck` or load
+[`rover.html?vehicle=cybertruck`](http://localhost:8765/rover.html?vehicle=cybertruck)
+after following the [browser instructions](#browser). Click the canvas for mouse capture.
+Use **R** to start from the course spawn in chase view.
+
+| In chase view | Truck control |
+| --- | --- |
+| W / S, Up / Down or left stick vertical | Accelerate forward or reverse |
+| A / D, Left / Right or left stick horizontal | Steer the front wheels |
+| Left Shift or left trigger | Brake |
+| Space or South button | Parking brake |
+| Mouse or right stick | Orbit and tilt the camera independently of steering |
+
+Hold **W** to push the crate. Park and orbit to inspect the front wheels as you
+steer, then drive over a rise to see the suspension move. The camera recentres
+as you drive. **C** still switches to free flight. **M** switches the steel panels
+between their authored finish and a nonmetallic preview. The other preview keys below
+work in both vehicles.
+
+The truck uses the engine's vehicle controls, wheel rig and bounded physics body.
+The rig reads the four hub positions from the [model](assets/meshes/README.md) and
+rolls the wheels by actual travel after collision response. **F1** shows the single
+axis-aligned box used for contacts. It matches the starting heading most closely.
+The body tilts and the wheels follow terrain visually, without individual tire colliders.
+The course's positive strafe axis points right, so the drive preset enables
+`steer_positive_right` for both keys and gamepads.
+
+Run `./build/examples/rover/rover --vehicle=cybertruck --self-test truck.ppm` with a
+display to exercise a turn, wheel rotation, braking and crate contact and save a frame.
+The shorthand `--truck-test truck.ppm` runs the same check. CTest runs
+`rover_truck_test` without the picture file.
+The [asset generator](assets/README.md) rebuilds the GLB with the course.
+
+The classic rover remains the default. Select it explicitly with `--classic`,
+`--vehicle=classic` or `?vehicle=classic`. Multiplayer and rewind use the classic rover only.
+
 ## Controls
 
 | Input | Action |
@@ -69,6 +112,30 @@ follows the selected sky intensity. The daylight preview supplies its own
 ambient light. Three amber bars use an emissive map and stay lit in shadow.
 Press **M** again to restore the original finish.
 
+## Proxy lighting
+
+Start with one flag at a time or combine all three. In a browser use the matching query
+parameters, for example `?baked-bounce=1&live-bounce=1&local-reflections=1`.
+
+```sh
+./build/examples/rover/rover --baked-bounce
+./build/examples/rover/rover --live-bounce
+./build/examples/rover/rover --local-reflections
+./build/examples/rover/rover --baked-bounce --live-bounce --local-reflections
+```
+
+The bake adds amber light to the left of the starting lane. Live bounce puts a cool patch
+ahead and a warm patch around the push crate that moves with it. Use **H** to vary the
+sun on the crate. Local reflections start with the metal finish enabled. Orbit the camera
+to follow the cool highlight across the roof or use **M** to compare the matte finish.
+The lamp and crate approximations only affect lighting.
+
+For a wet course, run `./build/examples/rover/rover --wet-track`. The terrain receives
+a blue water tint and moving ripples. The rover keeps its paint response. Lane lamps
+and scattered props start enabled. Toggle **L** to check the light on the ground and
+stones, **G** to hide ground cover, and **M** to inspect the paint under the same light.
+The preset changes presentation only. Omit the flag for the usual dry course.
+
 ## Physical controller checks
 
 Run Rover as above. For Chrome, build from the repository root with Emscripten.
@@ -117,8 +184,9 @@ bank. The rover can follow gentle rises but loses traction on the steep face.
 
 Look just beyond the platform for the yellow double-chevron sign. Press **C** to fly
 around it and see the frame and striped post. The sign is a [Blender model](../../tests/assets/gltf/README.md)
-loaded from `assets/meshes/marker.glb`. Its two nodes share four materials across seven
-primitives. It is a visual marker with no collider.
+loaded from `assets/meshes/marker.glb`. The generated `assets/marker-world.json` places it
+through the engine's [JSON world loader](../../docs/world-loader.md). Its two nodes share
+four materials across seven primitives. It is a visual marker with no collider.
 
 Try tapping **Space**, then holding it through the top of a jump. Releasing early
 cuts the climb. You can steer in the air, and the descent is faster than the climb.
@@ -210,6 +278,15 @@ Press **Escape** or **East** to cancel a change, go back a page or resume play.
 
 Marker settings last until the game exits. See [Preferences](#preferences) for
 how Rover saves the camera mode and keyboard bindings.
+
+## Planar reflection
+
+Run `rover --planar` to drive over a reflective panel on the starting lane.
+Look for the rover, sky and push crate in the panel. The panel has no collision body.
+The Quality preset reprojects rotations up to 0.35 pixels. Use `--planar=performance`
+for 0.75 pixels or `--planar=ultra` for a fresh capture on every visible draw.
+Browser builds accept `?planar=quality`, `?planar=performance` and `?planar=ultra`.
+All three use a full-size target. Leave the option out for the ordinary course.
 
 ## Adaptive graphics
 
@@ -305,6 +382,9 @@ The optional `push-crate` designates one dynamic crate for the scripted push tes
 Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
 The default solo pause controls are `edge pause tab` and `edge pause pad-start`.
 Changing these leaves Tab available for switching seats in multiplayer.
+
+For the truck brake, use a one-sided key such as `axis brake keys lshift none`
+or a trigger such as `axis brake pad-left-trigger`.
 For the left stick use `pad-forward` (inverted Y), `pad-left-x` or `pad-left-y`.
 The right stick uses `pad-right-x` and `pad-right-y`. Triggers use `pad-left-trigger`
 and `pad-right-trigger`. Buttons use names such as `pad-south` or `pad-left-shoulder`
@@ -321,6 +401,13 @@ stay clear. Walk close to see the grass tips bend in the wind while the opaque s
 still. In free flight (**C**), back away to see both shrink and disappear by 24 metres.
 Press **G** again to hide them. The HUD totals submitted instances and visible cells
 across both batches. The **Y** preview takes precedence while both previews are active.
+
+Look just ahead and to the right of the starting point for a taller yellow-green reed
+on a grass sample. Its base stays planted as the tip sways. The first view uses the
+ordinary tuft. Moving closer requests a denser set of leaf cards for the next frame.
+Back away in free flight to release the extra mesh when its projected error falls below
+the 18-pixel threshold and hysteresis band. The optional cards have a 3 KiB budget.
+The reed uses only a presentation slot and is skipped on a full scene or barren course.
 
 ## Daylight
 

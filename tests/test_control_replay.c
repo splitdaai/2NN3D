@@ -50,6 +50,9 @@ static uint64_t test_control_tick(control_rig_t *rig, physics_world_t *scratch, 
 /* Compare a full step trace to isolated replay from the same checkpoint. */
 static void test_control_resimulate(control_rig_t *rig, physics_world_t *scratch);
 
+/* Rewind a bounded pose and replay the same impact after replacing the live bound. */
+static void test_control_bounds(control_rig_t *rig, physics_world_t *scratch);
+
 /* Rendering a correction also respects a separate manual display matrix. */
 static void test_control_draw(const control_rig_t *rig, scene_t *display);
 
@@ -75,6 +78,9 @@ void test_control_replay_run(void)
         test_control_resimulate(rig, &fixture->scratch);
         test_control_draw(rig, &fixture->display);
     }
+    test_control_rig_deinit(rig);
+    if (test_control_rig_init(rig))
+        test_control_bounds(rig, &fixture->scratch);
     test_control_rig_deinit(rig);
     if (test_control_rig_init(rig))
         test_control_handoff(rig, &fixture->scratch);
@@ -198,6 +204,46 @@ static void test_control_resimulate(control_rig_t *rig, physics_world_t *scratch
     }
     test_check(!memcmp(&report, &rig->physics.report, sizeof(report)),
                "re-simulation never publishes new contacts");
+}
+
+static void test_control_bounds(control_rig_t *rig, physics_world_t *scratch)
+{
+    physics_bounds_t bounds = {.min_x = -1, .max_x = 1, .min_z = -1, .max_z = 1};
+    physics_world_t *world = &rig->physics;
+    control_state_t saved = {0};
+    physics_frame_t frame = {0};
+    physics_history_t history = {0};
+    if (!test_check(physics_history_init(&history, &frame, 1) == PHYSICS_OK &&
+                    physics_set_bounds(world, rig->body, &bounds) == PHYSICS_OK &&
+                    physics_set_velocity(world, rig->body, vec_make(8, 0, 0)) == PHYSICS_OK &&
+                    control_save(&rig->control, &saved) == CONTROL_OK, "checkpoint near edge"))
+        return;
+    if (!test_check(physics_step(world, &rig->terrain, 1) == PHYSICS_OK,
+                    "reach the edge on the full step"))
+        return;
+    scene_update(&rig->scene);
+    uint64_t expected = 0;
+    if (!test_check(replay_hash(world, &expected) == REPLAY_OK &&
+                    physics_history_record(&history, world, 1) == PHYSICS_OK &&
+                    physics_set_bounds(world, rig->body, NULL) == PHYSICS_OK &&
+                    control_restore(&rig->control, &saved) == CONTROL_OK,
+                    "restore a checkpoint with bounds"))
+        return;
+    physics_ray_t ray = {
+        .start = {2, 0.5f, 0}, .delta = {-2, 0, 0}, .ignore_node = NN_NONE
+    };
+    physics_rewind_t rewind = {.tick = 1, .ignore = NN_REF_NONE};
+    physics_segment_hit_t hit = {0};
+    test_check(physics_history_cast(&history, &hit, &rewind, ray) == PHYSICS_OK &&
+               hit.body.generation == saved.ref.generation && test_near(hit.point.x, 1),
+               "history retained the bounded collider");
+    physics_step_context_t context = {.scratch = scratch, .terrain = &rig->terrain};
+    test_check(physics_step_single(world, saved.ref, context, 1) == PHYSICS_OK,
+               "replay the bounded step");
+    scene_update(&rig->scene);
+    uint64_t actual = 0;
+    test_check(replay_hash(world, &actual) == REPLAY_OK && actual == expected,
+               "replayed impact matches the full step");
 }
 
 static void test_control_draw(const control_rig_t *rig, scene_t *display)

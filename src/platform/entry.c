@@ -17,7 +17,9 @@
 
 #include "nn3d/entry.h"
 #include "nn3d/game.h"
+#include "nn3d/runner.h"
 #include "nn3d/vec.h"
+#include "runner_internal.h"
 
 /* input_key_t reuses SDL's scancode numbering, so a scancode is passed
  * through unchanged. These pin the assumption at compile time. */
@@ -75,11 +77,14 @@ static void entry_feed_key(input_t *in, const SDL_KeyboardEvent *key);
 
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 {
+    *appstate = NULL;
+    if (runner_parse(&argc, argv) != RUNNER_OK)
+        return SDL_APP_FAILURE;
     game_t *game = NULL;
     game_status_t status = game_create(&game, argc, argv);
 
     *appstate = game;
-    if (status == GAME_OK)
+    if (status == GAME_OK && !runner_requested())
         entry_pad_started = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     return entry_result(status);
 }
@@ -88,6 +93,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
  * input is not touched concurrently with game_frame. */
 SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
 {
+    if (runner_requested())
+        return event->type == SDL_EVENT_QUIT ? SDL_APP_FAILURE : SDL_APP_CONTINUE;
     entry_feed(game_input(appstate), event);
     return SDL_APP_CONTINUE;
 }
@@ -97,7 +104,7 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     game_t *game = appstate;
     if (entry_pad != NULL)
         entry_sample_axes(game_input(game));
-    game_status_t status = game_frame(game);
+    game_status_t status = runner_requested() ? runner_frame(game) : game_frame(game);
 
     input_end_frame(game_input(game));
     return entry_result(status);
@@ -114,6 +121,7 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result)
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
         entry_pad_started = false;
     }
+    runner_deinit();
     game_destroy(appstate);
 }
 

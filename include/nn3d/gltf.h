@@ -4,6 +4,8 @@
 #include "nn3d/animation.h"
 #include "nn3d/scene.h"
 
+enum { GLTF_NODE_NAME_BYTES = 64 }; /* Includes the terminating NUL. */
+
 typedef enum {
     GLTF_OK = 0,
     GLTF_ERR_ARG,
@@ -15,7 +17,8 @@ typedef enum {
     GLTF_ERR_IMAGE,
     GLTF_ERR_CAPACITY,
     GLTF_ERR_SCENE,
-    GLTF_ERR_UPLOAD
+    GLTF_ERR_UPLOAD,
+    GLTF_ERR_MISSING
 } gltf_status_t;
 
 typedef struct gltf_asset gltf_asset_t;
@@ -57,11 +60,20 @@ typedef struct {
     int32_t height_px;
 } gltf_image_t;
 
+/* Optional caller-owned index for one placement. Keep the asset and scene alive
+ * until the last lookup. Returned references only need the scene. */
+typedef struct {
+    const gltf_asset_t *asset;
+    const scene_t *scene;
+    nn_ref_t nodes[SCENE_MAX_NODES];
+} gltf_instance_t;
+
 typedef struct {
     size_t parent; /* Live slot or NN_NONE. */
     const gltf_gpu_t *gpu; /* NULL for a headless instance. */
     nn_ref_t *skin_nodes; /* Optional skinned primitive slots in mesh order. */
     size_t skin_capacity;
+    gltf_instance_t *instance; /* Optional output, written only on successful placement. */
 } gltf_placement_t;
 
 /* Loads a glTF 2.0 scene from a trusted path. Relative buffer and image
@@ -104,5 +116,13 @@ void gltf_asset_destroy(gltf_asset_t *asset);
  * Call scene_update after placement. Uploaded handles must outlive the nodes. */
 gltf_status_t gltf_scene_add(scene_t *scene, size_t *out_needed, const gltf_asset_t *asset,
                              gltf_placement_t placement);
+
+/* Match a nonempty, NUL-terminated name byte for byte. The first transform in
+ * breadth-first placement order wins for duplicate names. Skin joints and names
+ * with invalid UTF-8, embedded NULs or too many bytes are omitted, never truncated.
+ * Return GLTF_ERR_LIMIT for an oversized query, GLTF_ERR_MISSING for no match,
+ * or GLTF_ERR_SCENE if the matched node was removed. Set *out to NN_REF_NONE
+ * on failure. Resolve a retained reference with scene_resolve_ref before use. */
+gltf_status_t gltf_instance_find(const gltf_instance_t *instance, nn_ref_t *out, const char *name);
 
 #endif /* NN_GLTF_H */

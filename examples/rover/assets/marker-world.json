@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "objects": [
+    {
+      "model": "meshes/marker.glb",
+      "position": [
+        -3.9,
+        0.9882353246212006,
+        14.3
+      ]
+    }
+  ]
+}

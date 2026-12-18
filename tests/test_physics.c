@@ -69,9 +69,24 @@ typedef struct {
     const char *name;
 } physics_riser_case_t;
 
+/* One second of motion with no gravity and a half-metre sphere. */
+typedef struct {
+    vec3_t start;
+    vec3_t speed;
+    vec3_t end;
+    vec3_t remaining;
+    const char *name;
+} physics_bound_case_t;
+
 /* Adds a unit-mass body of one shape with the test radius or half extent. */
 static bool test_physics_add(physics_world_t *world, size_t *out_body, size_t node,
                              physics_shape_t shape);
+
+/* Stop at each face, slide, and bring an outside body back into the rectangle. */
+static void test_physics_bounds(void);
+
+/* Resolve pair separation within a box's available space, then remove its bound. */
+static void test_physics_bound_pair(void);
 
 /* A sphere dropped on flat ground comes to rest on it. */
 static void test_physics_drop(void);
@@ -199,6 +214,7 @@ static void test_physics_recorded_order(void);
 
 void test_physics_run(void)
 {
+    test_physics_bounds();
     test_physics_rewind();
     test_physics_recorded_order();
     test_physics_stale_node();
@@ -235,6 +251,79 @@ void test_physics_run(void)
     test_physics_stair(PHYSICS_SHAPE_AABB, PHYSICS_TEST_HIGH_STEP_M, false);
     test_physics_stair(PHYSICS_SHAPE_AABB, PHYSICS_TEST_LOW_STEP_M, true);
     test_physics_riser();
+}
+
+static void test_physics_bounds(void)
+{
+    static const physics_bound_case_t cases[] = {
+        {{0, 0, 0}, {-8, 1, 2}, {-2, 1, 2}, {0, 1, 2}, "slide at minimum X"},
+        {{0, 0, 0}, {3, -1, 0}, {3, -1, 0}, {0, -1, 0}, "stop exactly at maximum X"},
+        {{0, 0, 0}, {1, 0, -8}, {1, 0, -4}, {1, 0, 0}, "slide at minimum Z"},
+        {{0, 0, 0}, {0, 0, 8}, {0, 0, 5}, {0, 0, 0}, "stop at maximum Z"},
+        {{-9, 1, 9}, {0, 0, 0}, {-2, 1, 5}, {0, 0, 0}, "move an outside body inside"},
+        {{9, 0, -9}, {-1, 0, 2}, {2, 0, -2}, {-1, 0, 2}, "retain inward motion"},
+        {{0, 0, 0}, {8, 0, -8}, {3, 0, -4}, {0, 0, 0}, "stop at a corner"}
+    };
+    scene_t *scene = &test_physics_report_scene;
+    physics_world_t *world = &test_physics_report_world;
+    size_t node = NN_NONE;
+    size_t id = NN_NONE;
+    physics_bounds_t bounds = {.min_x = -2.5f, .max_x = 3.5f, .min_z = -4.5f, .max_z = 5.5f};
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &node, vec_zero()) &&
+                    test_physics_add(world, &id, node, PHYSICS_SHAPE_SPHERE) &&
+                    physics_set_bounds(world, id, &bounds) == PHYSICS_OK, "bound a sphere"))
+        return;
+    world->gravity_mps2 = vec_zero();
+    bounds.max_z = bounds.min_z;
+    test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_ERR_ARG, "reject a narrow Z");
+    bounds.max_z = INFINITY;
+    test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_ERR_ARG, "reject infinity");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const physics_bound_case_t *row = &cases[i];
+        test_check(scene_set_position(scene, node, row->start) == SCENE_OK &&
+                   physics_set_velocity(world, id, row->speed) == PHYSICS_OK &&
+                   physics_step(world, NULL, 1) == PHYSICS_OK && world->report.count == 0 &&
+                   test_near_vec(scene->nodes[node].position, row->end) &&
+                   test_near_vec(world->bodies[id].velocity_mps, row->remaining), row->name);
+    }
+    test_physics_bound_pair();
+}
+
+static void test_physics_bound_pair(void)
+{
+    scene_t *scene = &test_physics_report_scene;
+    physics_world_t *world = &test_physics_report_world;
+    physics_desc_t box = {
+        .shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 0.5f}, .inverse_mass = 1
+    };
+    physics_desc_t wall = {.shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 1}};
+    physics_bounds_t bounds = {.min_x = -2, .max_x = 2, .min_z = -1, .max_z = 1};
+    size_t id = NN_NONE;
+    size_t fixed = NN_NONE;
+    if (!test_check(scene_init(scene) == SCENE_OK && physics_init(world, scene) == PHYSICS_OK &&
+                    test_add_root(scene, &box.node, vec_zero()) &&
+                    physics_add(world, &id, box) == PHYSICS_OK, "free box"))
+        return;
+    world->gravity_mps2 = vec_zero();
+    vec3_t speed = vec_make(3, 0, 3);
+    test_check(physics_set_velocity(world, id, speed) == PHYSICS_OK &&
+               physics_step(world, NULL, 1) == PHYSICS_OK &&
+               test_near_vec(scene->nodes[box.node].position, speed), "no bound by default");
+    if (!test_check(physics_set_bounds(world, id, &bounds) == PHYSICS_OK &&
+                    test_add_root(scene, &wall.node, vec_make(-0.5f, 0, 0.5f)) &&
+                    physics_add(world, &fixed, wall) == PHYSICS_OK, "box at the edge"))
+        return;
+    test_check(physics_set_bounds(world, fixed, &bounds) == PHYSICS_ERR_ARG,
+               "static placements stay fixed");
+    test_check(physics_step(world, NULL, 1) == PHYSICS_OK && world->report.count == 1 &&
+               test_near_vec(scene->nodes[box.node].position, vec_make(1, 0, 0.5f)),
+               "separation respects each box half extent");
+    test_check(physics_set_bounds(world, id, NULL) == PHYSICS_OK &&
+               physics_set_velocity(world, id, speed) == PHYSICS_OK &&
+               physics_step(world, NULL, 1) == PHYSICS_OK &&
+               test_near_vec(scene->nodes[box.node].position, vec_make(4, 0, 3.5f)),
+               "clearing the bound restores free motion");
 }
 
 static void test_physics_riser(void)

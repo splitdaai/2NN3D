@@ -9,6 +9,7 @@ enum {
     RENDER_UNIT_PACKED = 3,
     RENDER_UNIT_EMISSIVE = 4,
     RENDER_UNIT_REFLECTION = 5,
+    RENDER_UNIT_PLANAR = 6,
     /* Fullscreen passes reuse both units after the last mesh has been drawn. */
     RENDER_UNIT_SCENE = RENDER_UNIT_ALBEDO,
     RENDER_UNIT_DETAIL = RENDER_UNIT_SHADOW

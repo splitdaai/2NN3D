@@ -31,3 +31,10 @@ if(EXISTS "${inventory}")
 endif()
 string(REPLACE ";" "\n" files "${assets}")
 file(WRITE "${inventory}" "${files}\n")
+
+# A replay client can request the exact staged list next to its executable.
+if(replay_inventory)
+    list(TRANSFORM assets PREPEND "assets/")
+    string(REPLACE ";" "\n" paths "${assets}")
+    file(WRITE "${destination}/../${replay_inventory}" "${paths}\n")
+endif()

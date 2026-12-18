@@ -165,6 +165,12 @@ gpu_status_t gpu_check_bloom(game_t *game);
 /* Compare Lambert and GGX, exercise generated maps and an authored texture set. */
 gpu_status_t gpu_check_material(game_t *game);
 
+/* Check appearance controls on a regular quad and on the same geometry as a prop. */
+gpu_status_t gpu_check_appearance(game_t *game);
+
+/* Check reflected pixels, reprojection, clip rejection and attachment lifetimes. */
+gpu_status_t gpu_check_planar(game_t *game);
+
 /* Check normal mapping on skinned, opaque or blended GGX surfaces sharing one albedo. */
 gpu_status_t gpu_check_mapped(game_t *game);
 
@@ -176,6 +182,9 @@ gpu_status_t gpu_check_output(game_t *game);
 
 /* Verify local lighting on a planar receiver and the empty-list path. */
 gpu_status_t gpu_check_lights(game_t *game);
+
+/* Render each indirect term, their combination and a return to the original view. */
+gpu_status_t gpu_check_indirect(game_t *game);
 
 /* Capture a level view into borrowed storage. Reject a missing fixture or unknown case. */
 gpu_status_t gpu_day_capture(game_t *game, gpu_frame_t *out, gpu_day_case_t which);

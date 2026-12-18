@@ -5,7 +5,16 @@ if (typeof window !== 'undefined') {
     if (query.get('multiplayer') === '1') args.push('--multiplayer');
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');
+    const vehicle = query.get('vehicle');
+    if (vehicle === 'classic' || vehicle === 'cybertruck') args.push('--vehicle=' + vehicle);
     if (query.get('grayscale') === '1') args.push('--grayscale');
+    if (query.get('baked-bounce') === '1') args.push('--baked-bounce');
+    if (query.get('live-bounce') === '1') args.push('--live-bounce');
+    if (query.get('local-reflections') === '1') args.push('--local-reflections');
+    const planar = query.get('planar');
+    if (planar === '1') args.push('--planar');
+    if (['quality', 'performance', 'ultra'].includes(planar)) args.push('--planar=' + planar);
+    if (query.get('wet-track') === '1') args.push('--wet-track');
     const preset = query.get('lod');
     if (preset === 'lean' || preset === 'full') args.push('--lod=' + preset);
     if (query.get('lod-run') === '1') args.push('--lod-run');

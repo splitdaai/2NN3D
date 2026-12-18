@@ -1,7 +1,9 @@
 Only this directory includes SDL. `window.c` owns the window and GL context. `host.c` provides
 the base path, clock and user files. `entry.c` implements SDL3's main callbacks, feeds events
 into the game's `input_t`, and calls the four `game_*` functions. It builds as `nn3d_main` so
-tests and tools can keep their own `main`.
+tests and tools can keep their own `main`. `audio.c` queues sounds for the SDL playback stream.
+For [native replay comparisons](../../docs/run-comparison.md), `runner.c` validates the command
+line, runs the game's fixed-step callbacks and writes the JSON record.
 
 ## Shipped asset packs
 

@@ -1,8 +1,8 @@
 add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c bloom.c
-    queue.c day.c field.c instances.c material.c mapped.c bar.c lights.c timer.c)
+    queue.c day.c field.c instances.c material.c mapped.c bar.c lights.c indirect.c timer.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
-target_sources(nn3d_gpu_test PRIVATE texture_memory.c)
+target_sources(nn3d_gpu_test PRIVATE texture_memory.c appearance.c planar.c)
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")

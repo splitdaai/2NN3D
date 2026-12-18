@@ -103,6 +103,26 @@ def triangles():
     (HERE / "four texels.png").write_bytes(texels())
 
 
+def named_nodes():
+    """Two identical names in reverse document order and exact name-size boundaries."""
+    doc = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [3]}],
+        "nodes": [
+            {"name": "pin", "translation": [1, 0, 0]},
+            {"name": "pin", "translation": [2, 0, 0]},
+            {"name": "hinge", "children": [1, 0]},
+            {"name": "frame", "children": [2, 4, 5, 6, 7, 9]},
+            {"name": "piv\u00f4t"},
+            {"name": "a" * 63},
+            {"name": "b" * 64},
+            {"name": "port\u0000suffix"},
+            {"name": "unplaced"},
+            {"name": "pin-\U0001f4cd-top"},
+        ],
+    }
+    (HERE / "named.gltf").write_text(json.dumps(doc, indent=2) + "\n")
+
+
 def chunk(tag, data, padding):
     data += padding * (-len(data) % 4)
     return struct.pack("<I4s", len(data), tag) + data
@@ -127,4 +147,5 @@ def block():
 
 if __name__ == "__main__":
     triangles()
+    named_nodes()
     block()

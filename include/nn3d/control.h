@@ -78,6 +78,52 @@ typedef struct {
     size_t remaining;
 } control_buffer_t;
 
+/* Map throttle and steer to signed axes, brake to [0, 1] and the parking brake
+ * to a positive held axis and/or a press. Positive steer defaults to left going forward. */
+typedef struct {
+    size_t throttle;
+    size_t brake;
+    size_t parking_brake;
+    size_t steer;
+} control_vehicle_actions_t;
+
+/* All rates and limits must be finite and positive, except coasting drag may be zero.
+ * The steering limit must be less than a right angle. */
+typedef struct {
+    control_vehicle_actions_t actions;
+    float wheelbase_m;
+    float accel_mps2;
+    float brake_mps2;
+    float parking_brake_mps2;
+    float drag_mps2;
+    float max_speed_mps;
+    float reverse_mps;
+    float steer_limit_rad;
+    float steer_rate_rad_s;
+    bool steer_positive_right; /* Reverse signed input at simulation time. */
+} control_vehicle_cfg_t;
+
+typedef struct {
+    float throttle;
+    float brake;
+    float steer;
+    bool parking_brake;
+} control_vehicle_command_t;
+
+/* Each nonzero channel keeps its latest value. The hold flags distinguish taps
+ * from continuous input without storing a second command in every checkpoint.
+ * Signed travel starts at zero when bound. */
+typedef struct {
+    control_vehicle_command_t command;
+    float steer_rad;
+    float distance_m; /* Commanded travel before collisions and speed limits. */
+    bool hold_throttle;
+    bool hold_brake;
+    bool hold_steer;
+    bool hold_parking;
+    bool pending;
+} control_vehicle_state_t;
+
 /* scene, physics, and input are borrowed and outlive the controller. */
 typedef struct {
     scene_t *scene;
@@ -95,11 +141,19 @@ typedef struct {
     control_cfg_t cfg;
     nn_ref_t node;
     nn_ref_t body;
+    control_vehicle_cfg_t vehicle_cfg;
+    bool vehicle_enabled;
     control_drive_t drive;
-    bool jump_latched;
-    control_buffer_t jump_buffer;
-    size_t coyote_left;
-    bool rising;
+    /* Only one movement mode is active. Both fit the same prediction checkpoint. */
+    union {
+        struct {
+            bool jump_latched;
+            control_buffer_t jump_buffer;
+            size_t coyote_left;
+            bool rising;
+        };
+        control_vehicle_state_t vehicle;
+    };
 } control_t;
 
 /* Set pending for the press and up to 'steps' subsequent calls. Clear remaining
@@ -119,10 +173,19 @@ vec3_t control_fly_dir(vec3_t forward, float forward_axis, float strafe, float r
 control_status_t control_init(control_t *control, control_cfg_t cfg);
 
 /* Binds the controller to a node. Physics mode also binds a body.
- * Drops any latched jump. Fails with CONTROL_ERR_ARG on NULL, a missing
+ * Resets vehicle mode and drops any latched jump. Fails with CONTROL_ERR_ARG on NULL, a missing
  * node, or physics mode without a body. */
 control_status_t control_attach(control_t *control, size_t node, size_t body,
                                 control_drive_t drive);
+
+/* After control_attach, opt a dynamic TRS root into fixed-step bicycle steering.
+ * Resets steering and travel. Invalid bindings or configuration return CONTROL_ERR_ARG
+ * without modifying the controller. Keep the configuration fixed over replay. */
+control_status_t control_vehicle_bind(control_t *control, control_vehicle_cfg_t cfg);
+
+/* Project the actual displacement after physics onto the final heading. Accumulate
+ * per tick for wheel motion. Exclude teleports and restore this sum with the rig. */
+float control_vehicle_moved(vec3_t before, vec3_t after, float yaw_rad);
 
 /* Applies mouse look to the bound node. Call once per frame, before
  * scene_update. Fails with CONTROL_ERR_ARG when unattached and
@@ -140,13 +203,15 @@ control_status_t control_look_capture(control_t *control, vec3_t *inout_euler_ra
  * mouse pixels. Negative and non-finite durations fail with CONTROL_ERR_ARG. */
 control_status_t control_look_frame(control_t *control, float frame_s, vec3_t *inout_euler_rad);
 
-/* Latches this frame's jump press for the next simulation step, so a
- * frame that runs no step cannot lose it. Call once per frame.
- * Fails with CONTROL_ERR_ARG on NULL. */
+/* Latches this frame's jump press or vehicle command for the next step.
+ * Each nonzero vehicle axis survives a release on a zero-step frame.
+ * Call once per frame. Invalid vehicle samples or NULL return CONTROL_ERR_ARG. */
 control_status_t control_latch(control_t *control);
 
 /* Applies movement for one simulation step of dt_s seconds. Call after
  * scene_update so the forward matches the look. Consumes a latched jump.
+ * In vehicle mode a positive step turns the root and sets horizontal velocity
+ * before physics_step. Brakes take priority over throttle. Zero time does nothing.
  * Fails with CONTROL_ERR_ARG when unattached or dt_s is negative,
  * CONTROL_ERR_SCENE or CONTROL_ERR_PHYSICS when the target is gone. */
 control_status_t control_drive(control_t *control, float dt_s);

@@ -6,6 +6,11 @@ the same fixed-step simulation, physics, and networking code with a headless ser
 Clients use SDL3 for windowing and input. The renderer shares shaders across desktop OpenGL and
 WebGL 2, with support for terrain, shadows, skyboxes, and post-processing.
 
+Start with [Spaceship](examples/spaceship/README.md), the primary desktop and browser
+example. Fly through six gates and try the chase camera and crosswind controls.
+[Rover](examples/rover/README.md) demonstrates terrain, ground vehicles, skinned animation,
+materials and shadows. Contributors should demonstrate each new feature in at least one example.
+
 ## Multiplayer
 
 nn3d supports real-time games where the server controls the shared world. When a player jumps,
@@ -31,6 +36,7 @@ result to nearby players.
 ## Requirements
 
 - CMake 3.16 or newer and a C11 compiler
+- Python 3.7 or newer for native tests, including the headless run comparison checks
 - SDL3 for native clients (`brew install sdl3` on macOS, `libsdl3-dev` or a source build on Linux)
 
 The source tree includes [stb_image and cgltf](third_party/README.md).
@@ -55,7 +61,8 @@ The [loopback simulator](src/net/README.md#simulating-a-link) lets you reproduce
 delay, jitter, duplication, and reordering in headless tests.
 
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
-The [test guide](tests/README.md) covers the renderer checks and reference images. To try the engine, see the [Rover guide](examples/rover/README.md).
+The [test guide](tests/README.md) covers application checks, renderer checks and reference images.
+Run `./build/examples/spaceship/spaceship` to fly or `./build/examples/rover/rover` to drive.
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
@@ -66,10 +73,12 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | Path | Contents |
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
-| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), packet handling, replication and prediction. |
+| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), [JSON worlds](docs/world-loader.md), packet handling, replication and prediction. |
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
+| `examples/spaceship/` | Flight course and application checks |
+| `examples/rover/` | Terrain course and application checks |
 | `tests/` | Simulation and networking tests, GPU harness |
 | `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |
@@ -116,6 +125,18 @@ void game_destroy(game_t *game);            /* release everything */
 
 Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
 
+For a wheeled body, call [`control_vehicle_bind`](include/nn3d/control.h) after attaching
+a dynamic root with `CONTROL_DRIVE_PHYSICS`. Pass action IDs and vehicle limits in
+`control_vehicle_cfg_t`. Positive throttle drives forward, negative throttle reverses and
+positive steer turns left going forward. Call `control_latch` each frame and `control_drive`
+before each `physics_step`. Steering controls yaw, so use a separate node for mouse look.
+Set `steer_positive_right` for a right-positive input map. `control.vehicle` contains the
+steering angle and commanded distance. For wheel roll accumulate `control_vehicle_moved`
+using the positions before and after physics and the final yaw, excluding resets.
+For replay, record the command about to run (`control.vehicle.command`) as scripted axes,
+including the parking brake as 0 or 1. Pass each playback tick through the same latch.
+The local controller checkpoint includes steering, travel and pending input.
+
 Games can configure adaptive rendering budgets with [`quality_cfg_t`](include/nn3d/quality.h).
 Each game chooses the effects to limit at each tier.
 
@@ -124,6 +145,12 @@ target, smooth its vertical motion or widen the field of view at speed. Call
 `camera_add_trauma` for a short, seeded shake. Set `motion_scale` to zero to disable
 shake and lens changes while keeping the springs. A zeroed motion configuration
 keeps the original rigid boom.
+
+For a horizontal orbit, set `camera_cfg_t.chase.yaw_per_px` and pass horizontal
+look pixels to `camera_add_yaw` before `camera_step_chase`. Positive input turns
+the view right without turning the target. Set `recentre_rad_s` for a gradual
+return behind a moving target at or above `recentre_min_mps`. A zero rate holds
+the chosen angle.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
@@ -161,6 +188,11 @@ Both paths work headlessly. Inspect primitives with `gltf_asset_mesh` and RGBA p
 4. Once the instances are gone, call `gltf_gpu_destroy` with the context current, then
    `gltf_asset_destroy`.
 
+To control a named part, supply a separate `gltf_instance_t` through `placement.instance`
+for each placement. After `gltf_scene_add`, call `gltf_instance_find(&instance, &ref, "hinge")`.
+Keep the asset and scene alive for lookups. The first matching transform in breadth-first
+order wins. Check for `GLTF_OK` and use `scene_resolve_ref` before editing the node.
+
 `GLTF_ERR_CAPACITY` leaves the graph untouched and reports the number of slots required.
 Only free slots above the parent are eligible. The loader keeps supplied tangents and
 generates missing ones from UVs, accounting for the top-first image origin. Read
@@ -170,6 +202,9 @@ Base colour and emission use sRGB. Normal maps and packed roughness (green) and 
 (blue) use linear data. Each image uploads once per encoding, even when several materials
 share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse
 accessors, compressed geometry and KTX2 are unsupported.
+
+For static level geometry, [load a JSON world](docs/world-loader.md) to place glTF models
+through your game's asset resolver.
 
 ### Animating a skin
 
@@ -258,6 +293,40 @@ Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and 
 in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the
 [Rover example](examples/rover/turf.c) and its [preview](examples/rover/README.md#grass-preview).
 
+### Streamed detail and authored foliage
+
+For an upright scene mesh, set `scene_detail_t.wind_root_m` to the local Y of the base
+and `wind_response` to a positive gain. The same wind inputs shear the drawable in
+world XZ in proportion to height above the base. Author the mesh above that plane.
+The queue transforms bounds, normals and casters with the same pose. Views sampled at the
+same time agree on motion. The scene, children, collision and replay state stay unchanged.
+
+To make higher detail optional, keep the **coarsest** rigid mesh on the node and attach
+a [detail table](include/nn3d/scene.h) with a [mesh cache](include/nn3d/mesh_cache.h).
+Without a cache the original projected-radius thresholds and finest base mesh still apply.
+Here is a three-level example with `cache` already initialized.
+
+```c
+scene_detail_t detail = {
+    .cache = &cache, .count = 2, .max_error_px = 2, .radius_m = 1.5f,
+    .levels = {{.slot = 0, .error_m = 0.02f}, {.slot = 1, .error_m = 0.08f}}
+};
+```
+
+Slot 0 holds the finest mesh. Slot 1 holds a mesh within 2 cm of it. The permanent
+drawable is within 8 cm. Supply the maximum local radius across all levels, including
+missing ones. Each view estimates pixel error at the nearest depth of that sphere,
+including scale and off-axis projection. It uses the existing five-percent hysteresis
+band and falls back to the next coarser resident when a request cannot be met.
+
+After all views finish, inspect `queue.history[entry.node].requested` and `.level` for
+each submitted entry. The first is the desired level, the second is what drew. For a
+missing level, load its mesh and pass its slot and payload size to `mesh_cache_admit`.
+The caller owns scheduling, byte estimates, eviction order and device cleanup. The
+budget covers admitted payloads only. On `MESH_ERR_LIMIT`, free the new upload or evict
+another with `mesh_cache_evict` and release its handle before retrying. Keep permanent
+meshes, upload scratch space and driver overhead in the game's own memory budget.
+
 ## Recording and replaying input
 
 Use [replay.h](include/nn3d/replay.h) to record the input consumed by fixed simulation steps. Call
@@ -282,6 +351,8 @@ IDs. The recording and playback games must agree on the action order and initial
   use `replay_hash_nodes` with references to the nodes whose local transforms affect gameplay.
   Include their gameplay ancestors. All live bodies still contribute pose, velocity, and ground
   flags. Passing `NULL, 0` hashes just those body fields.
+
+For measured native runs, [compare two replays](docs/run-comparison.md) using a JSON spec.
 
 The [headless replay test](tests/README.md#fixed-step-replay) shows a complete playback loop.
 
@@ -309,14 +380,49 @@ selects the lights closest to the mesh origin whose ranges overlap the draw queu
 bounding sphere. That sphere covers all levels of detail and includes the posed skin bounds.
 Equal distances keep list order. If more lights overlap a mesh, its selection can change
 abruptly as it moves. Large terrain meshes use their origin for the whole surface.
-Instanced batches receive sun, sky and fog only.
+By default, instanced batches receive sun, sky and fog only.
 Consecutive meshes in one view with the same ordered selection share a single
-uniform upload. A zero count selects a program without a local loop and skips light
-selection.
+uniform upload. A zero count skips light selection and uses a program without a
+local loop for ordinary meshes.
 
 GGX materials apply the same normal, roughness, metallic and reflectance model to sunlight,
 points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
 contribute once per surface.
+
+## Surface and image controls
+
+Start with [appearance_default()](include/nn3d/appearance.h). The view borrows the
+settings until `render_draw` returns. Omitting `pass.appearance` gives the same defaults.
+
+```c
+appearance_t rain = appearance_default();
+rain.surface.roughness = 0.65f;
+rain.lighting.sun = 0.6f;
+rain.lighting.light_props = true;
+rain.water.tint = (vec3_t){0.5f, 0.75f, 1};
+rain.water.ripple = 0.2f;
+rain.image.saturation = 0.85f;
+pass.appearance = &rain;
+pass.time_s = elapsed_s;
+```
+
+Set `material.water = true` on each wet surface. The tint multiplies albedo and
+ripples perturb the shading normal in world XZ. Neither changes geometry or collision.
+To keep a particular object's response independent of the view, set
+`material.override_surface = true` and supply `material.surface`, for example
+`appearance_default().surface`. Apply the material with `scene_set_material`.
+
+With `light_props` enabled, non-grass batches use the mesh shader for maps, GGX,
+shadows, water and lighting. A view with local lights selects up to `LIGHTS_PER_DRAW`
+emitters per visible cell and draws each cell separately. Smaller cells can improve
+selection where many ranges overlap. Grass retains its wrapped diffuse shading.
+Image contrast and saturation follow tone mapping and precede sRGB, game effects and HUD.
+Try [Rover's wet course](examples/rover/README.md) with `--wet-track`.
+
+For [baked diffuse light, live bounce and local reflections](src/gfx/README.md#proxy-lighting),
+set `pass.indirect` to a borrowed [indirect_t](include/nn3d/indirect.h). Each effect has an
+independent strength. [Rover](examples/rover/README.md#proxy-lighting) demonstrates them in
+the starting lane.
 
 ## Time of day
 
@@ -380,6 +486,9 @@ ctest --test-dir build-web --output-on-failure
 ```
 
 The build uses Emscripten's SDL3 port and targets WebGL 2. CTest runs the core tests under Node.
+
+Games with separate asset packages can [select a Lite browser build](src/platform/web_build.md)
+before downloading the runtime and textures.
 
 ## Contributing
 

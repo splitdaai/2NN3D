@@ -8,6 +8,7 @@
 #include "convoy.h"
 #include "lod.h"
 #include "nn3d/game.h"
+#include "nn3d/runner.h"
 #include "rollback.h"
 #include "rover.h"
 #include "selftest.h"
@@ -29,10 +30,30 @@ enum {
     GAME_RECOVERY_PERCENT = 75
 };
 
+enum {
+    GAME_GRAYSCALE,
+    GAME_FILTERED,
+    GAME_LEAN,
+    GAME_QUEUE,
+    GAME_SETTINGS
+};
+
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
+static const char GAME_TRUCK_FLAG[] = "--vehicle=cybertruck";
+static const char GAME_CLASSIC_FLAG[] = "--vehicle=classic";
+static const char GAME_CLASSIC_SHORT[] = "--classic";
+static const char GAME_TRUCK_TEST_FLAG[] = "--truck-test";
+static const char GAME_PLANAR_FLAG[] = "--planar";
+static const char GAME_PLANAR_QUALITY[] = "--planar=quality";
+static const char GAME_PLANAR_PERFORMANCE[] = "--planar=performance";
+static const char GAME_PLANAR_ULTRA[] = "--planar=ultra";
+static const char GAME_WET_FLAG[] = "--wet-track";
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
+static const char GAME_BAKED_FLAG[] = "--baked-bounce";
+static const char GAME_LIVE_FLAG[] = "--live-bounce";
+static const char GAME_REFLECTION_FLAG[] = "--local-reflections";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
 static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
@@ -79,7 +100,11 @@ typedef struct {
     bool has_quality;
     bool quality_check;
     bool self_test;
+    bool planar;
+    planar_preset_t planar_preset;
+    bool wet_track;
     bool grayscale;
+    rover_indirect_t indirect;
     bool multiplayer;
     bool preview;
     bool lean;
@@ -87,6 +112,7 @@ typedef struct {
     size_t hold;
     bool rewind;
     bool motion;
+    bool truck;
     const char *frame_path;
 } game_args_t;
 
@@ -95,6 +121,7 @@ struct game {
     rollback_t *rollback;
     game_args_t args;
     lod_t *tour;
+    runner_setting_t settings[GAME_SETTINGS];
 };
 
 /* Select play, the fixed LOD tour or the self-test. Unknown arguments are ignored. */
@@ -102,6 +129,11 @@ static game_args_t game_parse_args(int argc, char **argv);
 
 /* Process one non-null argument. Invalid sample indices fail before opening a window. */
 static void game_parse_flag(game_args_t *args, const char *arg);
+
+/* Select a vehicle or its scripted drive. Return false for unrelated arguments. */
+static bool game_parse_vehicle(game_args_t *args, const char *arg);
+/* Parse preview, run mode and optional self-test output. */
+static void game_parse_run(game_args_t *args, const char *arg);
 
 /* Read a non-null quality value, returning INVALID outside the supported modes. */
 static game_quality_t game_parse_quality(const char *value);
@@ -128,12 +160,31 @@ static game_status_t game_self_test(game_t *game, const char *frame_path);
 /* Exercise both live views in place of the solo golden check. */
 static game_status_t game_check_link(rover_t *rover);
 
+/* Accept only the recorded presentation flags after the runner strips its own options. */
+static bool game_replay_flags(int argc, char **argv);
+
+/* Register the live scene of a borrowed, initialized solo game. */
+static game_status_t game_configure_replay(game_t *game);
+
+/* Advance the borrowed game once, failing on a stale player or failed tick. */
+static bool game_replay_step(game_t *game, float elapsed_s, replay_look_t look);
+
+/* Draw the borrowed game's back buffer. False on render failure. */
+static bool game_replay_draw(game_t *game, int32_t width_px, int32_t height_px);
+
+/* Write the borrowed game's world plus pending jump state. False on stale references. */
+static bool game_replay_hash(game_t *game, uint64_t *out_hash);
+
 game_status_t game_create(game_t **out_game, int argc, char **argv)
 {
     if (out_game == NULL)
         return GAME_ERR;
     *out_game = NULL;
 
+    if (runner_requested() && !game_replay_flags(argc, argv)) {
+        fprintf(stderr, "rover: replay supports only --grayscale and --lod=full or --lod=lean\n");
+        return GAME_ERR;
+    }
     game_args_t args = game_parse_args(argc, argv);
     game_status_t valid = game_validate_args(args);
     if (valid != GAME_OK)
@@ -142,9 +193,12 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     if (game == NULL)
         return GAME_ERR;
     game->args = args;
-    bool interactive = !args.self_test && !args.run && !args.rewind;
+    bool interactive = !args.self_test && !args.run && !args.rewind && !runner_requested();
     rover_options_t options = {
         .interactive = interactive,
+        .truck = args.truck,
+        .planar = args.planar,
+        .planar_preset = args.planar_preset,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
     rover_status_t opened = rover_init(&game->rover, options);
@@ -155,6 +209,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     game_status_t status = game_setup_quality(&game->rover, args.quality);
     if (status == GAME_OK)
         status = game_start(game);
+    if (status == GAME_OK && runner_requested())
+        status = game_configure_replay(game);
     if (status != GAME_OK) {
         game_destroy(game);
         return status;
@@ -232,7 +288,8 @@ static game_args_t game_parse_args(int argc, char **argv)
 static void game_parse_flag(game_args_t *args, const char *arg)
 {
     assert(args && arg);
-    size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
+    if (game_parse_vehicle(args, arg))
+        return;
     const size_t quality_prefix = sizeof(GAME_QUALITY_FLAG) - 1;
     if (strncmp(arg, GAME_QUALITY_FLAG, quality_prefix) == 0) {
         args->quality = args->has_quality ? GAME_QUALITY_INVALID :
@@ -252,6 +309,28 @@ static void game_parse_flag(game_args_t *args, const char *arg)
         args->motion = true;
     } else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0) {
         args->grayscale = true;
+    } else if (strcmp(arg, GAME_WET_FLAG) == 0) {
+        args->wet_track = true;
+    } else if (strcmp(arg, GAME_BAKED_FLAG) == 0) {
+        args->indirect.baked = true;
+    } else if (strcmp(arg, GAME_LIVE_FLAG) == 0) {
+        args->indirect.live = true;
+    } else if (strcmp(arg, GAME_REFLECTION_FLAG) == 0) {
+        args->indirect.reflection = true;
+    } else {
+        game_parse_run(args, arg);
+    }
+}
+
+static void game_parse_run(game_args_t *args, const char *arg)
+{
+    assert(args && arg);
+    size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
+    if (!strcmp(arg, GAME_PLANAR_FLAG) || !strcmp(arg, GAME_PLANAR_QUALITY) ||
+               !strcmp(arg, GAME_PLANAR_PERFORMANCE) || !strcmp(arg, GAME_PLANAR_ULTRA)) {
+        args->planar = true;
+        args->planar_preset = !strcmp(arg, GAME_PLANAR_ULTRA) ? PLANAR_ULTRA :
+            !strcmp(arg, GAME_PLANAR_PERFORMANCE) ? PLANAR_PERFORMANCE : PLANAR_QUALITY;
     } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0) {
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
@@ -263,6 +342,22 @@ static void game_parse_flag(game_args_t *args, const char *arg)
     } else if (args->self_test && !args->frame_path && arg[0] != '-') {
         args->frame_path = arg;
     }
+}
+
+static bool game_parse_vehicle(game_args_t *args, const char *arg)
+{
+    assert(args && arg);
+    if (strcmp(arg, GAME_TRUCK_TEST_FLAG) == 0) {
+        args->truck = true;
+        args->self_test = true;
+    } else if (strcmp(arg, GAME_TRUCK_FLAG) == 0) {
+        args->truck = true;
+    } else if (strcmp(arg, GAME_CLASSIC_FLAG) == 0 || strcmp(arg, GAME_CLASSIC_SHORT) == 0) {
+        args->truck = false;
+    } else {
+        return false;
+    }
+    return true;
 }
 
 static game_quality_t game_parse_quality(const char *value)
@@ -293,6 +388,10 @@ static size_t game_parse_hold(const char *value)
 
 static game_status_t game_validate_args(game_args_t args)
 {
+    if (args.truck && (args.multiplayer || args.rewind)) {
+        fprintf(stderr, "rover: multiplayer and rewind require --vehicle=classic\n");
+        return GAME_ERR;
+    }
     if (args.quality == GAME_QUALITY_INVALID) {
         fprintf(stderr, "rover: choose one quality preset: auto120, auto60, low or high\n");
         return GAME_ERR;
@@ -346,8 +445,16 @@ static game_status_t game_start(game_t *game)
         status = rollback_create(&game->rollback, &game->rover);
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
+    rover_indirect_t indirect = game->args.indirect;
+    if (status == ROVER_OK && (indirect.baked || indirect.live || indirect.reflection))
+        status = rover_enable_indirect(&game->rover, indirect);
     if (status != ROVER_OK)
         return GAME_ERR;
+    if (game->args.wet_track) {
+        game->rover.demo.wet_track = true;
+        game->rover.demo.lights = true;
+        game->rover.demo.show_grass = true;
+    }
     game->rover.lean_lod = game->args.lean;
     game->rover.demo.show_queue = game->args.preview;
     if (game->args.run) {
@@ -405,4 +512,91 @@ static game_status_t game_check_link(rover_t *rover)
         return GAME_ERR;
     rover_status_t status = rover_draw(rover, false);
     return status == ROVER_OK ? GAME_DONE : GAME_ERR;
+}
+
+static bool game_replay_flags(int argc, char **argv)
+{
+    assert(argv);
+    for (int idx = GAME_FIRST_ARG; idx < argc; ++idx) {
+        const char *arg = argv[idx];
+        if (!arg || (strcmp(arg, GAME_GRAYSCALE_FLAG) != 0 &&
+                     strcmp(arg, GAME_LEAN_FLAG) != 0 && strcmp(arg, GAME_FULL_FLAG) != 0))
+            return false;
+    }
+    return true;
+}
+
+static game_status_t game_configure_replay(game_t *game)
+{
+    assert(game && game->rover.window);
+    assert(!game->tour && !game->rollback);
+    static const runner_callbacks_t callbacks = {
+        .step = game_replay_step, .draw = game_replay_draw, .hash = game_replay_hash
+    };
+    const rover_t *rover = &game->rover;
+    game->settings[GAME_GRAYSCALE] = (runner_setting_t){
+        .name = "grayscale", .value = render_post_is_live(&rover->grayscale), .boolean = true
+    };
+    game->settings[GAME_FILTERED] = (runner_setting_t){
+        .name = "filtered_shadows", .value = rover->demo.filtered_shadows, .boolean = true
+    };
+    game->settings[GAME_LEAN] = (runner_setting_t){
+        .name = "lean_lod", .value = rover->lean_lod, .boolean = true
+    };
+    game->settings[GAME_QUEUE] = (runner_setting_t){
+        .name = "show_queue", .value = rover->demo.show_queue, .boolean = true
+    };
+    runner_status_t status = runner_configure((runner_config_t){
+        .window = rover->window, .stats = &rover->renderer.stats, .callbacks = &callbacks,
+        .scene = "assets/course.txt", .inventory = "rover-replay-assets.txt",
+        .settings = game->settings, .setting_count = GAME_SETTINGS, .simulation_hz = ROVER_SIM_HZ
+    });
+    if (status != RUNNER_OK) {
+        fputs("rover: RUNNER_ERR_CONFIG: invalid replay configuration\n", stderr);
+        return GAME_ERR;
+    }
+    return GAME_OK;
+}
+
+static bool game_replay_step(game_t *game, float elapsed_s, replay_look_t look)
+{
+    assert(game);
+    rover_t *rover = &game->rover;
+    assert(rover->control.cfg.scene == &rover->scene);
+    if (elapsed_s != rover->timestep.cfg.step_s)
+        return false;
+    size_t node = 0;
+    scene_status_t status = scene_resolve_ref(&rover->scene, &node, rover->control.node);
+    if (status != SCENE_OK)
+        return false;
+    vec3_t angles = vec_make(look.pitch_rad, look.yaw_rad, 0);
+    status = scene_set_euler_immediate(&rover->scene, node, angles);
+    if (status != SCENE_OK)
+        return false;
+    return rover_tick(rover) == ROVER_OK;
+}
+
+static bool game_replay_draw(game_t *game, int32_t width_px, int32_t height_px)
+{
+    assert(game);
+    assert(width_px > 0 && height_px > 0);
+    /* rover_draw queries the drawable dimensions itself. */
+    (void)width_px;
+    (void)height_px;
+    return rover_draw(&game->rover, demo_shows_colliders(&game->rover.demo)) == ROVER_OK;
+}
+
+static bool game_replay_hash(game_t *game, uint64_t *out_hash)
+{
+    assert(game);
+    assert(out_hash);
+    const control_t *control = &game->rover.control;
+    replay_status_t status = replay_hash(&game->rover.physics, out_hash);
+    if (status != REPLAY_OK)
+        return false;
+    *out_hash = replay_hash_float(*out_hash, (float)control->jump_buffer.remaining);
+    *out_hash = replay_hash_float(*out_hash, (float)control->coyote_left);
+    *out_hash = replay_hash_float(*out_hash, control->jump_latched);
+    *out_hash = replay_hash_float(*out_hash, control->rising);
+    return true;
 }

@@ -9,9 +9,11 @@
 #include "nn3d/daylight.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
+#include "nn3d/indirect.h"
 #include "nn3d/light.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
+#include "nn3d/planar.h"
 #include "nn3d/render_samples.h"
 #include "nn3d/scatter.h"
 #include "nn3d/shader.h"
@@ -175,7 +177,8 @@ typedef struct {
      * neutral sky and hemisphere lighting. */
     const daylight_t *daylight;
     /* Borrowed for render_draw. Zero count bypasses all local lighting.
-     * Instanced batches receive sun, sky and fog only. */
+     * With appearance.lighting.light_props, non-grass batches select lights per cell.
+     * Otherwise instanced batches receive sun, sky and fog only. */
     light_list_t local_lights;
     const render_batch_t *batches;
     size_t batch_count;
@@ -183,7 +186,23 @@ typedef struct {
      * to draw the mesh in bind pose. */
     const render_skin_t *skins;
     size_t skin_count;
+    /* Borrowed diffuse and GGX controls for ordinary meshes. NULL disables all three. */
+    const indirect_t *indirect;
+    /* Optional borrowed settings for this view. NULL uses appearance_default().
+     * Grass always keeps its own wrapped lighting and ignores surface controls. */
+    const appearance_t *appearance;
+    /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
+    const planar_surface_t *planar;
 } render_pass_t;
+
+/* A single renderer-owned capture. Its draw history is independent of the main view. */
+typedef struct {
+    draw_queue_t queue;
+    render_target_t target;
+    planar_view_t captured;
+    mat4_t clip;
+    uint64_t captures;
+} render_planar_t;
 
 /* Private uniform locations for one program that samples the shadow atlas. */
 typedef struct {
@@ -216,6 +235,7 @@ typedef struct {
     int32_t sun;
     int32_t ambient;
     int32_t fog_color;
+    int32_t clip_plane;
 } render_lighting_t;
 
 /* The two mesh variants have separate uniform locations. */
@@ -235,9 +255,20 @@ typedef struct {
     int32_t reflection_probe;
     int32_t reflection_strength;
     int32_t reflection_intensity;
+    int32_t planar_map;
+    int32_t planar_clip;
+    int32_t planar_strength;
+    int32_t indirect;
+    int32_t indirect_grid;
+    int32_t indirect_field;
+    int32_t indirect_spheres;
     int32_t occlusion_strength;
     int32_t cutoff;
     int32_t opacity;
+    int32_t response;
+    int32_t weights;
+    int32_t water;
+    int32_t phase;
     int32_t ggx;
     int32_t metallic;
     int32_t roughness;
@@ -270,6 +301,10 @@ typedef struct {
     int32_t fog_density;
     render_receiver_t shadow;
     render_lighting_t lighting;
+    render_mesh_program_t props; /* Built on first request for full prop lighting. */
+    int32_t prop_view_proj;
+    int32_t prop_distance;
+    int32_t prop_coverage;
 } render_instances_t;
 
 typedef vec3_t render_vert_t;
@@ -305,12 +340,14 @@ typedef struct {
     render_msaa_t msaa;
     render_post_t fxaa;
     draw_queue_t queue;
+    render_planar_t planar;
     render_instances_t instances;
     render_target_t scene_target;
     render_target_t post_target;
     render_post_t output;
     int32_t output_exposure;
     int32_t output_tone;
+    int32_t output_image;
     bool float_supported;
     bool fallback_logged;
     render_mesh_program_t mesh;
@@ -377,13 +414,14 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside [0, 1],
+ * invalid appearance, lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
- * with a missing array or invalid entries.
+ * with a missing array or invalid entries, or invalid indirect lighting.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
  * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
+ * RENDER_ERR_SHADER means the optional prop program failed to link on first use.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

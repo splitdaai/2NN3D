@@ -32,6 +32,18 @@ typedef struct {
     uint32_t actions;
 } replay_config_t;
 
+/* Borrowed outputs for one playback step. */
+typedef struct {
+    input_t *input;
+    replay_look_t *look;
+} replay_output_t;
+
+/* Borrowed action IDs in recorded slot order. */
+typedef struct {
+    const uint32_t *actions;
+    size_t count;
+} replay_map_t;
+
 /* Borrows storage for capacity steps. Only steps below count are committed. */
 typedef struct {
     replay_step_t *steps;
@@ -57,6 +69,11 @@ replay_status_t replay_record(replay_t *replay, const input_t *input, replay_loo
  * look before driving the simulation. An out-of-range index leaves both outputs unchanged. */
 replay_status_t replay_apply(const replay_t *replay, input_t *input, replay_look_t *out_look,
                              size_t index);
+
+/* Maps each file slot to a distinct action below INPUT_MAX_ACTIONS. map.count must equal
+ * config.actions. Unmapped actions are cleared. Invalid maps leave both outputs unchanged. */
+replay_status_t replay_apply_mapped(const replay_t *replay, replay_output_t out,
+                                    size_t index, replay_map_t map);
 
 /* Writes a complete versioned little-endian file from an initialized recording. */
 replay_status_t replay_save(const replay_t *replay, const char *path);
@@ -85,5 +102,9 @@ replay_status_t replay_hash(const physics_world_t *world, uint64_t *out_hash);
  * Errors leave the output unchanged. */
 replay_status_t replay_hash_nodes(const physics_world_t *world, uint64_t *out_hash,
                                   const nn_ref_t *nodes, size_t count);
+
+/* Extend a gameplay hash with one game-owned binary32 field, little-endian.
+ * Use a stable field order instead of hashing a struct with padding. */
+uint64_t replay_hash_float(uint64_t hash, float value);
 
 #endif /* NN_REPLAY_H */

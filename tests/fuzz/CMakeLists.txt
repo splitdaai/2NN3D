@@ -24,6 +24,7 @@ nn3d_add_fuzzer(packet)
 # Reuse the GPU test's binary scene without duplicating it in the source tree.
 configure_file(../assets/gltf/block.glb corpus/gltf/block.glb COPYONLY)
 nn3d_add_fuzzer(gltf)
+nn3d_add_fuzzer(world)
 
 nn3d_add_fuzzer(asset_pack)
 

@@ -23,7 +23,9 @@ typedef struct {
 
 /* The chase arm. distance_m is the horizontal arm length at boom 0.
  * height_m lifts the arm's root and look_height_m the point it aims at.
- * boom_per_px turns look pixels into boom radians inside the two limits. */
+ * boom_per_px turns look pixels into boom radians inside the two limits.
+ * Yaw settings are optional, finite and nonnegative. A moving target at or above
+ * recentre_min_mps returns the orbit towards zero at recentre_rad_s. */
 typedef struct {
     float distance_m;
     float height_m;
@@ -35,6 +37,9 @@ typedef struct {
     float min_length_m; /* Fallback eye distance when a body already overlaps the target. */
     size_t terrain_samples;
     float extension_s; /* Seconds to extend a full boom. Zero restores it instantly. */
+    float yaw_per_px; /* Radians per horizontal look pixel. Zero disables yaw input. */
+    float recentre_rad_s; /* Zero holds the selected yaw even while travelling. */
+    float recentre_min_mps; /* Planar speed threshold in metres per second. */
 } camera_chase_t;
 
 /* All settings are optional and nonnegative. Zero disables the corresponding effect.
@@ -78,7 +83,8 @@ typedef struct {
 } camera_motion_t;
 
 /* follow.slot is NN_NONE when the camera node is driven on its own.
- * boom_rad lifts the chase arm and stays inside the chase limits. */
+ * boom_rad lifts the chase arm and stays inside the chase limits.
+ * yaw_rad orbits the arm about the follow node's local Y axis in [-pi, pi]. */
 typedef struct {
     camera_cfg_t cfg;
     nn_ref_t node;
@@ -86,6 +92,7 @@ typedef struct {
     float boom_rad;
     float extension; /* Last successful eye distance as a fraction of the full boom. */
     camera_motion_t motion;
+    float yaw_rad;
 } camera_t;
 
 /* Optional collision sources. World matrices must be current. */
@@ -104,7 +111,7 @@ vec3_t camera_euler_from_forward(vec3_t forward);
 /* Stores the configuration with the boom at its minimum. Both reference
  * slots start at NN_NONE. Fails with CAMERA_ERR_ARG on NULL, a lens whose planes or
  * field of view are not positive and ordered, reversed boom limits, negative clearance,
- * nonpositive minimum length, zero terrain samples or invalid motion settings. */
+ * nonpositive minimum length, zero terrain samples or invalid yaw or motion settings. */
 camera_status_t camera_init(camera_t *camera, camera_cfg_t cfg);
 
 /* Parents camera_node to follow and switches it to a manual local matrix.
@@ -118,6 +125,10 @@ camera_status_t camera_detach(camera_t *camera, scene_t *scene);
 
 /* Adds mouse pixels into the chase boom. Positive pixels raise the boom. */
 camera_status_t camera_add_boom(camera_t *camera, float delta_px);
+
+/* Positive pixels turn the view right by decreasing the chase yaw. The next chase
+ * update applies the offset. NULL or nonfinite input returns CAMERA_ERR_ARG. */
+camera_status_t camera_add_yaw(camera_t *camera, float delta_px);
 
 /* Adds a finite nonnegative amount, saturating at one. Attach and detach reset motion. */
 camera_status_t camera_add_trauma(camera_t *camera, float amount);
@@ -133,7 +144,7 @@ camera_status_t camera_update_obstructed(camera_t *camera, scene_t *scene,
 /* Retracts immediately to the safe distance. Extends by elapsed_s / extension_s per frame.
  * Terrain can shorten the eye distance below min_length_m. A target at or below terrain
  * clearance has no safe segment: the eye stays on the target with the nominal look direction.
- * Supply frame time. Lead and lens use the dynamic follow body's planar velocity when
+ * Supply frame time. Lead, lens and yaw recentring use the dynamic body's planar velocity when
  * available in the supplied world. Otherwise they use world displacement after the
  * first position sample. Pass the physics world for fixed-step followers. Between
  * steps a displacement estimate can see a stationary target at high display rates.

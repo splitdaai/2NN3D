@@ -20,6 +20,12 @@ Two adjacent receivers each need one different emitter, which checks for stale u
 when the count stays constant. The headless suite checks the distance window, cone
 interpolation and per-mesh selection separately.
 
+The indirect lighting check reads back a red baked field, green live sunlight bounced
+onto a backlit plane and a blue reflection in front of another proxy. It checks the
+combined result, a miss that retains the sky colour and byte-identical bypass. It repeats
+on the local-light shader with a forced RGBA8 target. Headless checks cover the emitter's
+solid angle, an opaque blocker, invalid inputs and cache keys after in-place edits.
+
 A second plane check compares overlapping GGX point and spot emitters with an independent
 half-angle prediction in floating point and forced RGBA8. The two channels isolate their
 responses. The blue channel checks that sky and emission contribute once per fragment.
@@ -68,6 +74,12 @@ from the original glTF buffers. Its silhouette and shadow must both move.
 
 The headless queue tests use a fixed projection to check ordering, state grouping,
 distance and screen culls, level caps, hysteresis, node reuse and render target height.
+They exercise independent error histories, byte limits, missing and evicted levels,
+and an anchored reed under a reflected camera. The GPU queue check reads pixels at
+the base and tip of a moving quad, then evicts it and compares the fallback frame
+byte for byte. A second card behind the camera appears only in a planar reflection.
+Its reflected tip changes sides while its base stays fixed, and two identical
+frames reuse one capture.
 An animated mesh crosses a screen threshold when posed. A coarse mesh with an
 incompatible joint count must fail before either pass starts.
 The GPU checks expect two albedo binds for 20 alternating draws. Blends at different
@@ -221,7 +233,18 @@ and run `cmake --build build-fuzz --target smoke_nn3d_fuzz_gltf`. CMake copies t
 block from `tests/assets/gltf/` into the build directory alongside the generated inputs.
 The self-contained JSON triangle lives in `tests/fuzz/corpus/gltf/`.
 
+## JSON world validation
+
+The core tests check the manifest version, paths, transforms and size limits, then
+verify that failed placements preserve a populated scene. To fuzz the parser with
+the checked-in world corpus, run
+`cmake --build build-fuzz --target smoke_nn3d_fuzz_world` from the Clang build above.
+
 ## Fixed-step replay
+
+`nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
+records without a display. The native `rover_duplicate_actions_test` rejects duplicate IDs
+before opening a window. The GPU test `rover_compare_test` records the actual pair.
 
 `ctest --test-dir build -R nn3d_replay_test -V` plays [300 recorded steps](replay/push-jump.nnrp)
 on a flat heightfield. A controller moves, pushes a dynamic box and jumps. The test verifies raw
@@ -280,6 +303,31 @@ state payloads must match exactly. At 1 m/s² from rest the expected distances a
 1/3600 m and 3/3600 m, with 0.0000001 m tolerance. The clients consume snapshots directly.
 For prediction, reconciliation error and seeded packet loss, run
 [Rover's two-driver practice](../examples/rover/README.md#two-driver-practice).
+
+## Spaceship application checks
+
+Both games register checks when `NN3D_BUILD_EXAMPLES` and `NN3D_BUILD_TESTS` are enabled.
+Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight example.
+
+- The pilot, course and windsock checks run headless, including under Node in a WebAssembly
+  build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
+  and wind response.
+- The native audio check plays the camera cue through SDL's dummy driver.
+- Five native window checks cover the visible hull and HUD, scripted flight and reset,
+  grayscale rendering, two pilots switching seats on a loopback link, and delayed
+  reconciliation with historical queries. Exclude them with `-LE gpu` without a display.
+
+For a browser check, build the
+[WebAssembly client](../examples/spaceship/README.md#run-from-this-checkout) with window
+support. The following command uses Python Playwright and Chromium from the repository root.
+
+```sh
+python3 examples/spaceship/tests/browser.py build-web/examples/spaceship
+```
+
+Pass `--chromium /path/to/chromium` to select a browser executable. The check serves only
+the four local build files through Playwright. It holds W until the title reports the first
+checkpoint, then presses R and checks that speed and checkpoint count return to zero.
 
 ## Run without the examples
 

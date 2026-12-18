@@ -41,6 +41,7 @@ typedef struct {
     mat4_t parent;
     vec3_t target;
     vec3_t boom;
+    vec3_t right;
 } camera_frame_t;
 
 typedef struct {
@@ -53,6 +54,9 @@ typedef struct {
 /* Binds collision shapes to the simulation or presentation graph for one evaluation. */
 static camera_status_t camera_bind_frame(const camera_t *camera, camera_frame_t *out,
                                          const scene_t *scene, camera_obstacles_t obstacles);
+
+/* Build the arm and lateral axis in follow space after any timed yaw adjustment. */
+static void camera_orbit(const camera_t *camera, camera_frame_t *frame);
 
 /* Direction from the follow anchor to the vertically filtered eye, in parent space. */
 static vec3_t camera_arm(const camera_frame_t *frame, float lag);
@@ -84,7 +88,7 @@ static void camera_prepare_motion(camera_t *camera, vec3_t position);
 /* Finds the dynamic body bound to this allocation, if supplied by the caller. */
 static const physics_body_t *camera_follow_body(const physics_world_t *world, nn_ref_t follow);
 
-/* Filters planar velocity into lead and lens adjustments over a positive duration. */
+/* Uses planar velocity for lead, lens and yaw adjustments over a positive duration. */
 static void camera_track(camera_t *camera, vec3_t delta, const physics_world_t *world,
                          float elapsed_s);
 
@@ -136,7 +140,8 @@ static camera_status_t camera_from_scene(scene_status_t status);
 static camera_status_t camera_from_mat(mat_status_t status);
 
 /* Writes the chase local matrix from the boom. */
-static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene, float fraction);
+static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene,
+                                          const camera_frame_t *frame, float fraction);
 
 /* Checks the terrain up to and including the eye at the requested fraction. */
 static camera_status_t camera_probe_ground(float *limit, physics_ray_t ray,
@@ -200,7 +205,9 @@ camera_status_t camera_attach(camera_t *camera, scene_t *scene, size_t camera_no
     camera->node = node_ref;
     camera->follow = follow_ref;
     camera->motion = (camera_motion_t){0};
-    return camera_write_chase(camera, scene, 1);
+    camera_frame_t frame = {0};
+    camera_orbit(camera, &frame);
+    return camera_write_chase(camera, scene, &frame, 1);
 }
 
 camera_status_t camera_detach(camera_t *camera, scene_t *scene)
@@ -237,6 +244,16 @@ camera_status_t camera_add_boom(camera_t *camera, float delta_px)
     camera_chase_t chase = camera->cfg.chase;
     camera->boom_rad = vec_clampf(camera->boom_rad + delta_px * chase.boom_per_px,
                                   chase.boom_min_rad, chase.boom_max_rad);
+    return CAMERA_OK;
+}
+
+camera_status_t camera_add_yaw(camera_t *camera, float delta_px)
+{
+    if (!camera || !isfinite(delta_px))
+        return CAMERA_ERR_ARG;
+    double turn = (double)delta_px * camera->cfg.chase.yaw_per_px;
+    if (turn != 0)
+        camera->yaw_rad = (float)remainder(camera->yaw_rad - turn, CAMERA_TURN_RAD);
     return CAMERA_OK;
 }
 
@@ -284,6 +301,7 @@ camera_status_t camera_step_chase(camera_t *camera, scene_t *scene, camera_obsta
     CAMERA_TRY(camera_bind_frame(camera, &frame, scene, obstacles));
     camera_t next = *camera;
     camera_advance(&next, mat_translation(frame.parent), obstacles.world, elapsed_s);
+    camera_orbit(&next, &frame);
     float duration = camera->cfg.chase.extension_s;
     float extended = duration > 0 ? camera->extension + elapsed_s / duration : 1;
     float safe = fminf(1, extended);
@@ -304,6 +322,7 @@ camera_status_t camera_clamp_chase(const camera_t *camera, scene_t *presentation
         return CAMERA_OK;
     camera_frame_t frame = {0};
     CAMERA_TRY(camera_bind_frame(camera, &frame, presentation, obstacles));
+    camera_orbit(camera, &frame);
     float safe = camera->extension;
     CAMERA_TRY(camera_find_limit(camera, &safe, &frame));
     /* A sliding side wall may clip only the shake. Vertical lag is measured against
@@ -357,13 +376,25 @@ static camera_status_t camera_bind_frame(const camera_t *camera, camera_frame_t 
                                          const scene_t *scene, camera_obstacles_t obstacles)
 {
     assert(camera && out && scene);
-    camera_chase_t chase = camera->cfg.chase;
     *out = (camera_frame_t){
         .scene = scene, .world = obstacles.world, .terrain = obstacles.terrain,
-        .samples = chase.terrain_samples, .target = vec_make(0, chase.look_height_m, 0),
-        .boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m)
+        .samples = camera->cfg.chase.terrain_samples
     };
     return camera_from_scene(scene_world(scene, &out->parent, camera->follow.slot));
+}
+
+static void camera_orbit(const camera_t *camera, camera_frame_t *frame)
+{
+    assert(camera && frame);
+    camera_chase_t chase = camera->cfg.chase;
+    frame->target = vec_make(0, chase.look_height_m, 0);
+    frame->boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m);
+    frame->right = vec_make(1, 0, 0);
+    if (camera->yaw_rad != 0) {
+        mat4_t yaw = mat_rotate_y(camera->yaw_rad);
+        frame->boom = mat_mul_dir(yaw, frame->boom);
+        frame->right = mat_right(yaw);
+    }
 }
 
 static float camera_lag(const camera_t *camera, mat4_t parent)
@@ -477,7 +508,7 @@ static void camera_advance(camera_t *camera, vec3_t position, const physics_worl
         motion->height = camera_follow(camera, position.y, elapsed_s);
     vec3_t delta = vec_sub(position, motion->previous_m);
     motion->previous_m = position;
-    if (camera_has_lead(cfg) || camera_has_speed_fov(cfg))
+    if (camera_has_lead(cfg) || camera_has_speed_fov(cfg) || camera->cfg.chase.recentre_rad_s > 0)
         camera_track(camera, delta, world, elapsed_s);
 }
 
@@ -493,7 +524,7 @@ static void camera_prepare_motion(camera_t *camera, vec3_t position)
         motion->previous_m.y = position.y;
     }
     /* An untimed refresh must retain the shared planar sample for any active filter. */
-    if (!motion->sampled || (!lead && !fov)) {
+    if (!motion->sampled || (!lead && !fov && camera->cfg.chase.recentre_rad_s == 0)) {
         motion->previous_m.x = position.x;
         motion->previous_m.z = position.z;
     }
@@ -516,6 +547,15 @@ static void camera_track(camera_t *camera, vec3_t delta, const physics_world_t *
     double vx = body ? body->velocity_mps.x : (double)delta.x / elapsed_s;
     double vz = body ? body->velocity_mps.z : (double)delta.z / elapsed_s;
     double speed = hypot(vx, vz);
+    camera_chase_t chase = camera->cfg.chase;
+    if (chase.recentre_rad_s > 0 && speed > 0 && speed >= chase.recentre_min_mps) {
+        /* Input already wraps the offset to the shorter arc behind the follow node. */
+        double step = (double)chase.recentre_rad_s * elapsed_s;
+        if (step >= fabsf(camera->yaw_rad))
+            camera->yaw_rad = 0;
+        else
+            camera->yaw_rad -= copysignf((float)step, camera->yaw_rad);
+    }
     if (camera_has_lead(cfg)) {
         double length = fmin(speed * cfg.lead_s, cfg.lead_max_m);
         double scale = speed > 0 ? length / speed : 0;
@@ -598,7 +638,7 @@ static camera_status_t camera_limit_shift(camera_t *camera, const camera_frame_t
     assert(camera && frame);
     mat4_t parent = frame->parent;
     camera_chase_t chase = camera->cfg.chase;
-    vec3_t shift = mat_mul_dir(parent, vec_make(camera->motion.shift_m, 0, 0));
+    vec3_t shift = mat_mul_dir(parent, vec_scale(frame->right, camera->motion.shift_m));
     physics_ray_t arm = { .start = mat_mul_point(parent, frame->target),
                           .delta = mat_mul_dir(parent, vec_sub(eye, frame->target)),
                           .clearance_m = chase.clearance_m, .ignore_node = camera->follow.slot };
@@ -704,14 +744,14 @@ static camera_status_t camera_present(camera_t *camera, scene_t *scene,
     float lag = camera_lag(camera, frame->parent);
     if (lag == 0 && motion->shift_m == 0 && vec_near(motion->angles_rad, vec_zero(), 0) &&
         vec_near(motion->lead.value, vec_zero(), 0))
-        return camera_write_chase(camera, scene, fraction);
+        return camera_write_chase(camera, scene, frame, fraction);
 
     vec3_t arm = camera_arm(frame, lag);
     vec3_t eye = vec_add(frame->target, vec_scale(arm, fraction));
     if (motion->shift_m != 0) {
         if (frame->world != NULL || frame->terrain != NULL)
             CAMERA_TRY(camera_limit_shift(camera, frame, eye));
-        eye.x += motion->shift_m;
+        eye = vec_add(eye, vec_scale(frame->right, motion->shift_m));
     }
     quat_t rotation = camera_aim(camera, frame);
     size_t node = camera->node.slot;
@@ -739,11 +779,12 @@ static camera_status_t camera_from_mat(mat_status_t status)
     return CAMERA_OK;
 }
 
-static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene, float fraction)
+static camera_status_t camera_write_chase(camera_t *camera, scene_t *scene,
+                                          const camera_frame_t *frame, float fraction)
 {
-    camera_chase_t chase = camera->cfg.chase;
-    vec3_t boom = camera_boom(camera->boom_rad, chase.distance_m, chase.height_m);
-    vec3_t target = vec_make(0.0f, chase.look_height_m, 0.0f);
+    assert(camera && scene && frame);
+    vec3_t boom = frame->boom;
+    vec3_t target = frame->target;
     mat4_t local = mat_identity();
 
     assert(!nn_ref_is_none(camera->node));
@@ -781,6 +822,10 @@ static bool camera_cfg_is_valid(camera_cfg_t cfg)
         !isfinite(cfg.chase.min_length_m) || cfg.chase.min_length_m <= 0)
         return false;
     if (!isfinite(cfg.chase.extension_s) || cfg.chase.extension_s < 0)
+        return false;
+    if (!isfinite(cfg.chase.yaw_per_px) || cfg.chase.yaw_per_px < 0 ||
+        !isfinite(cfg.chase.recentre_rad_s) || cfg.chase.recentre_rad_s < 0 ||
+        !isfinite(cfg.chase.recentre_min_mps) || cfg.chase.recentre_min_mps < 0)
         return false;
     return cfg.chase.terrain_samples > 0 && cfg.chase.boom_min_rad <= cfg.chase.boom_max_rad;
 }

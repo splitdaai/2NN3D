@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Write the demo meshes, textures and WAV cues. Deterministic, no third-party modules."""
 
+import json
 import math
 import shutil
 import struct
@@ -10,6 +11,7 @@ import zlib
 from pathlib import Path
 
 from pennant import write_pennant
+from public_truck import write_truck
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parents[1] / "tools"))
@@ -352,6 +354,8 @@ axis strafe pad-left-x
 axis look-x pad-right-x
 axis look-y pad-right-y
 axis jump keys pad-south none
+axis brake keys lshift none
+axis brake pad-left-trigger
 edge jump space
 edge jump pad-south
 edge rumble pad-west
@@ -384,11 +388,31 @@ edge quit escape
 """
 
 
+def write_marker_world():
+    """Place the visual trail marker on the generated, quantized practice lane."""
+    x_m, z_m = -3.9, 14.3
+    pixel_x = math.floor((x_m + TERRAIN_HALF_M) / CELL_M)
+    pixel_y = GRID - 1 - math.floor((z_m + TERRAIN_HALF_M) / CELL_M)
+    samples = {height_color(pixel_x + dx, pixel_y - dz, GRID, GRID)[0]
+               for dx in (0, 1) for dz in (0, 1)}
+    assert len(samples) == 1, "trail marker must remain on the flat lane"
+    # Match terrain_init_image's binary32 conversion before applying the metre scale.
+    sample = next(iter(samples)) / 255.0
+    normalized, = struct.unpack("<f", struct.pack("<f", sample))
+    height_m = normalized * HEIGHT_SCALE_M
+    world = {"version": 1, "objects": [
+        {"model": "meshes/marker.glb", "position": [x_m, height_m, z_m]}
+    ]}
+    (ROOT / "assets" / "marker-world.json").write_text(
+        json.dumps(world, indent=2) + "\n", encoding="ascii")
+
+
 def main():
     MESHES.mkdir(parents=True, exist_ok=True)
     TEXTURES.mkdir(parents=True, exist_ok=True)
     write_switch_sound()
     write_pennant(MESHES / "pennant.gltf")
+    write_truck(MESHES / "public-truck.glb")
     write_wind("breeze.wav", 17, 24)
     write_wind("gust.wav", 51, 12)
 
@@ -415,6 +439,7 @@ def main():
     write_bmp(TEXTURES / "rock.bmp", 64, 64, rock_color)
     for face in ("pos_x", "neg_x", "pos_y", "neg_y", "pos_z", "neg_z"):
         write_bmp(TEXTURES / ("sky_" + face + ".bmp"), 128, 128, sky_color(face))
+    write_marker_world()
     print("wrote assets under", ROOT / "assets")
 
 

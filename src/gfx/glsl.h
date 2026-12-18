@@ -6,6 +6,8 @@
 
 /* The default shader skips a prefix that enables per-draw local lighting. */
 #define GLSL_VECTORS_PER_LIGHT 3
+/* World centre and radius, albedo, emission. */
+#define GLSL_VECTORS_PER_SPHERE 3
 /* Stringified in the fragment program, outside the legal range of inner spot cosines. */
 #define GLSL_POINT_MARKER (-1.0)
 extern const char GLSL_MESH_VERT[];

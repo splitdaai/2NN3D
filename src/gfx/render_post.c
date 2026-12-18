@@ -33,6 +33,7 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "uniform highp sampler2D u_scene;\n"
     "uniform float u_exposure;\n"
     "uniform int u_tone;\n"
+    "uniform vec2 u_image;\n"
     "out vec4 f_color;\n"
     "vec3 agx(vec3 x)\n"
     "{\n"
@@ -53,6 +54,12 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
     "        x = x * (2.51*x + 0.03) / (x * (2.43*x + 0.59) + 0.14);\n"
     "    else if (u_tone == 1)\n"
     "        x = agx(x);\n"
+    "    if (u_image.x != 1.0) x = (x - 0.18) * u_image.x + 0.18;\n"
+    "    if (u_image.y != 1.0) {\n"
+    "        float grey = dot(x, vec3(0.2126, 0.7152, 0.0722));\n"
+    "        x = mix(vec3(grey), x, u_image.y);\n"
+    "    }\n"
+    "    x = max(x, vec3(0.0));\n"
     "    x = mix(1.055 * pow(x, vec3(1.0/2.4)) - 0.055, 12.92*x,\n"
     "            lessThanEqual(x, vec3(0.0031308)));\n"
     "    float phase = dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715));\n"
@@ -135,7 +142,7 @@ static void render_target_deinit(renderer_t *renderer, render_target_t *target);
 static render_status_t render_post_fit(renderer_t *renderer, render_target_t *target,
                                          const render_pass_t *pass, bool floating);
 
-/* Create a linear or display attachment. Only the scene needs a depth buffer. */
+/* Scene and planar views each need depth. Fullscreen passes only need colour. */
 static render_status_t render_post_allocate(renderer_t *renderer, render_target_t *target,
                                             const render_pass_t *pass, bool scene);
 
@@ -175,6 +182,7 @@ render_status_t render_output_init(renderer_t *renderer)
     glGetIntegerv(GL_MAX_SAMPLES, &renderer->max_samples);
     renderer->output_exposure = shader_uniform(output->shader, "u_exposure");
     renderer->output_tone = shader_uniform(output->shader, "u_tone");
+    renderer->output_image = shader_uniform(output->shader, "u_image");
 #ifdef __EMSCRIPTEN__
     renderer->float_supported = emscripten_webgl_enable_extension(
         emscripten_webgl_get_current_context(), "EXT_color_buffer_float");
@@ -210,11 +218,18 @@ void render_post_deinit(render_post_t *post)
 }
 
 render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destination,
-                                    const render_pass_t *pass)
+                                    const render_pass_t *pass, bool planar)
 {
     assert(renderer != NULL && out_destination != NULL && pass != NULL);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, out_destination);
     render_status_t status = render_post_prepare_scene(renderer, pass);
+    if (status == RENDER_OK && planar)
+        status = render_post_fit(renderer, &renderer->planar.target, pass,
+                                 renderer->scene_target.floating);
+    if (!planar && renderer->planar.target.framebuffer) {
+        render_target_deinit(renderer, &renderer->planar.target);
+        renderer->planar.captured = (planar_view_t){0};
+    }
     if (status == RENDER_OK && pass->fxaa)
         status = render_fxaa_prepare(renderer);
     if (status == RENDER_OK)
@@ -277,6 +292,7 @@ void render_output_deinit(renderer_t *renderer)
     for (size_t i = 0; i < RENDER_POOL_TARGETS; i++)
         render_target_deinit(renderer, &renderer->pool[i]);
     render_aa_deinit(renderer);
+    render_target_deinit(renderer, &renderer->planar.target);
     render_target_deinit(renderer, &renderer->post_target);
     render_target_deinit(renderer, &renderer->scene_target);
     render_post_deinit(&renderer->downsample);
@@ -312,7 +328,7 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
     assert(renderer != NULL && target != NULL && pass != NULL);
     if (render_is_target_match(target, render_plan_target(pass, 1, floating)))
         return RENDER_OK;
-    bool scene = target == &renderer->scene_target;
+    bool scene = target == &renderer->scene_target || target == &renderer->planar.target;
     render_target_t replacement = {.floating = floating};
     render_status_t status = render_post_allocate(renderer, &replacement, pass, scene);
     if (status != RENDER_OK) {
@@ -321,6 +337,8 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
     }
     render_target_deinit(renderer, target);
     *target = replacement;
+    if (target == &renderer->planar.target)
+        renderer->planar.captured = (planar_view_t){0};
     return RENDER_OK;
 }
 
@@ -571,6 +589,8 @@ static void render_draw_display(renderer_t *renderer, const render_pass_t *pass,
     render_bind_program(renderer, renderer->output.shader);
     glUniform1f(renderer->output_exposure, pass->env.exposure);
     glUniform1i(renderer->output_tone, (GLint)pass->env.tone);
+    appearance_image_t image = pass->appearance->image;
+    glUniform2f(renderer->output_image, image.contrast, image.saturation);
     render_post_draw_triangle(renderer, &renderer->output, scene);
 }
 

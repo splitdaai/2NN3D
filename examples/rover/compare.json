@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "fixture": "../../tests/replay/push-jump.nnrp",
+  "ticks": 300,
+  "action_ids": [0, 1, 5],
+  "settings": {
+    "filtered_shadows": false,
+    "lean_lod": false,
+    "show_queue": false,
+    "simulation_hz": 60
+  },
+  "variable": {
+    "name": "grayscale",
+    "baseline": false,
+    "candidate": true,
+    "visual": true
+  },
+  "baseline_args": [],
+  "candidate_args": ["--grayscale"],
+  "match_fields": ["device", "vsync"],
+  "budget_fps": [60]
+}

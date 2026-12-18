@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "gltf_import.h"
 
@@ -22,7 +23,7 @@ static gltf_status_t gltf_bind_skin(gltf_asset_t *asset, gltf_skin_map_t *map,
                                     const cgltf_data *data, size_t clip_bytes);
 
 /* Replace the source hierarchy with one model-space drawable per primitive. */
-static void gltf_publish_skin(gltf_asset_t *asset);
+static void gltf_publish_skin(gltf_asset_t *asset, size_t mesh_node);
 
 /* Reuse the scene reader's validated breadth-first TRS traversal. */
 static gltf_status_t gltf_index_nodes(gltf_asset_t *asset, gltf_skin_map_t *map,
@@ -92,19 +93,22 @@ static gltf_status_t gltf_bind_skin(gltf_asset_t *asset, gltf_skin_map_t *map,
         if (status != GLTF_OK)
             return status;
     }
-    gltf_publish_skin(asset);
+    gltf_publish_skin(asset, map->mesh_node);
     return GLTF_OK;
 }
 
-static void gltf_publish_skin(gltf_asset_t *asset)
+static void gltf_publish_skin(gltf_asset_t *asset, size_t mesh_node)
 {
     assert(asset && asset->nodes && asset->info.meshes);
+    assert(mesh_node < asset->info.nodes);
     /* Skin matrices already produce model-space positions. Applying the mesh
      * node's local transform again would transform the result twice. */
-    asset->nodes[0] = (gltf_node_t){
+    gltf_node_t object = {
         .parent = NN_NONE, .pose = SCENE_POSE_TRS, .mesh_count = asset->info.meshes,
         .rotation = quat_identity(), .scale = {.x = 1, .y = 1, .z = 1}
     };
+    memcpy(object.name, asset->nodes[mesh_node].name, sizeof(object.name));
+    asset->nodes[0] = object;
     asset->info.nodes = 1;
     asset->info.slots = asset->info.meshes;
 }

@@ -68,6 +68,12 @@ static selftest_status_t selftest_forward(rover_t *rover);
 /* Resets, strafes, and checks motion along +X. */
 static selftest_status_t selftest_strafe(rover_t *rover);
 
+/* Use the shipped keys to turn right, check the four local axles and brake. */
+static selftest_status_t selftest_truck(rover_t *rover);
+
+/* Check the turn, wheel rotation and steering after the scripted drive. */
+static selftest_status_t selftest_axles(rover_t *rover);
+
 /* Check that Space supplies both the jump press and the held state. */
 static selftest_status_t selftest_jump_binding(rover_t *rover);
 
@@ -146,10 +152,14 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     if (demo_rebuild(&rover->demo) != DEMO_OK)
         return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_forward(rover));
-    SELFTEST_TRY(selftest_strafe(rover));
-    SELFTEST_TRY(selftest_jump_binding(rover));
-    SELFTEST_TRY(selftest_practice_lane(rover));
+    if (!rover->demo.host.truck) {
+        SELFTEST_TRY(selftest_strafe(rover));
+        SELFTEST_TRY(selftest_jump_binding(rover));
+        SELFTEST_TRY(selftest_practice_lane(rover));
+    }
     SELFTEST_TRY(selftest_push(rover));
+    if (rover->demo.host.truck)
+        SELFTEST_TRY(selftest_truck(rover));
     if (rover_draw(rover, true) != ROVER_OK || rover_draw(rover, false) != ROVER_OK)
         return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_picture(rover, frame_path));
@@ -256,6 +266,56 @@ static selftest_status_t selftest_strafe(rover_t *rover)
     if (delta.x <= SELFTEST_MOVE_M || !selftest_windsock(rover, vec_make(-1, 0, 0)))
         return SELFTEST_ERR_MOTION;
     return SELFTEST_OK;
+}
+
+static selftest_status_t selftest_axles(rover_t *rover)
+{
+    vec3_t forward = vec_zero();
+    if (scene_planar_forward(&rover->scene, &forward, rover->demo.player.node) != SCENE_OK ||
+        forward.x <= 0 || forward.z >= 0 || rover->demo.rig.count != 4)
+        return SELFTEST_ERR_MOTION;
+    selftest_log("truck heading", forward);
+    for (size_t i = 0; i < rover->demo.rig.count; ++i) {
+        size_t node = NN_NONE;
+        nn_ref_t pivot = rover->demo.rig.wheels[i].node;
+        if (scene_resolve_ref(&rover->scene, &node, pivot) != SCENE_OK)
+            return SELFTEST_ERR_RUN;
+        mat4_t local = rover->scene.nodes[node].local;
+        /* Rolling turns local up. Only the front pair turn their axles, too. */
+        bool turned = fabsf(mat_right(local).z) > 0.1f;
+        if (mat_up_axis(local).y > 0.9f || turned != (i < 2))
+            return SELFTEST_ERR_MOTION;
+    }
+    return SELFTEST_OK;
+}
+
+static selftest_status_t selftest_truck(rover_t *rover)
+{
+    SELFTEST_TRY(selftest_reset(rover));
+    input_t *input = &rover->input;
+    input_script_enable(input, false);
+    input_feed_key(input, INPUT_KEY_W, true);
+    input_feed_key(input, INPUT_KEY_D, true);
+    for (size_t step = 0; step < 30; ++step) {
+        if (rover_tick(rover) != ROVER_OK)
+            return SELFTEST_ERR_RUN;
+        input_end_frame(input);
+    }
+    SELFTEST_TRY(selftest_axles(rover));
+    input_feed_key(input, INPUT_KEY_W, false);
+    input_feed_key(input, INPUT_KEY_D, false);
+    input_feed_key(input, INPUT_KEY_LSHIFT, true);
+    for (size_t step = 0; step < 24; ++step) {
+        if (rover_tick(rover) != ROVER_OK)
+            return SELFTEST_ERR_RUN;
+        input_end_frame(input);
+    }
+    input_feed_key(input, INPUT_KEY_LSHIFT, false);
+    vec3_t velocity = vec_zero();
+    if (physics_velocity(&rover->physics, &velocity, rover->demo.player.body) != PHYSICS_OK)
+        return SELFTEST_ERR_RUN;
+    selftest_log("truck braked", velocity);
+    return vec_length(velocity) < 0.1f ? SELFTEST_OK : SELFTEST_ERR_MOTION;
 }
 
 static selftest_status_t selftest_jump_binding(rover_t *rover)
