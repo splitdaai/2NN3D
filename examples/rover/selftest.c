@@ -1,5 +1,7 @@
 /* selftest.c: scripts the rover and checks motion, the camera, and one frame. */
 
+#include <assert.h>
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +28,9 @@ enum {
     SELFTEST_STROKE_Y = 24,
     SELFTEST_PANEL_RED_MAX = 64,
     SELFTEST_STROKE_RED_MIN = 200,
-    SELFTEST_CENTER_DIV = 2
+    SELFTEST_CENTER_DIV = 2,
+    SELFTEST_QUALITY_WORK_FRAMES = 32,
+    SELFTEST_QUALITY_SETTLE_FRAMES = 24
 };
 
 static const float SELFTEST_MOVE_M = 1.0f;
@@ -75,6 +79,12 @@ static selftest_status_t selftest_push(rover_t *rover);
 
 /* Checks the course's F3 binding through the environment submitted by Rover. */
 static selftest_status_t selftest_shadow_toggle(rover_t *rover);
+
+/* Check that the requested low preset draws fewer casters than high in the same pose. */
+static selftest_status_t selftest_low_quality(rover_t *rover);
+
+/* Feed sustained overload for a bounded count without changing the game pose. */
+static quality_level_t selftest_quality_overload(quality_t *quality, size_t count);
 
 /* Runs a few wall-clock frames through the same path as play: timestep,
  * draw, swap. Fails with SELFTEST_ERR_RUN when one fails or asks to quit. */
@@ -144,7 +154,32 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
         return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_picture(rover, frame_path));
     SELFTEST_TRY(selftest_shadow_toggle(rover));
+    if (rover->quality.level == QUALITY_LOW)
+        SELFTEST_TRY(selftest_low_quality(rover));
     return selftest_live_frames(rover);
+}
+
+selftest_status_t selftest_adaptive_quality(rover_t *rover)
+{
+    if (!rover || rover->quality.budget_ns == 0 || rover->quality.level != QUALITY_HIGH)
+        return SELFTEST_ERR_ARG;
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    uint64_t high_draws = rover->renderer.stats.draw_calls;
+
+    quality_interrupt(&rover->quality);
+    quality_level_t tier = selftest_quality_overload(&rover->quality, SELFTEST_QUALITY_WORK_FRAMES);
+    if (tier != QUALITY_BALANCED)
+        return SELFTEST_ERR_RUN;
+    size_t settled_window = SELFTEST_QUALITY_SETTLE_FRAMES + SELFTEST_QUALITY_WORK_FRAMES;
+    if (selftest_quality_overload(&rover->quality, settled_window) != QUALITY_LOW)
+        return SELFTEST_ERR_RUN;
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    uint64_t low_draws = rover->renderer.stats.draw_calls;
+    fprintf(stderr, "self-test adaptive quality draws: high %" PRIu64 ", low %" PRIu64 "\n",
+            high_draws, low_draws);
+    return low_draws > 0 && low_draws < high_draws ? SELFTEST_OK : SELFTEST_ERR_RUN;
 }
 
 selftest_status_t selftest_picture(rover_t *rover, const char *frame_path)
@@ -159,6 +194,36 @@ selftest_status_t selftest_picture(rover_t *rover, const char *frame_path)
     free(frame.pixels);
     window_swap(rover->window);
     return status;
+}
+
+static selftest_status_t selftest_low_quality(rover_t *rover)
+{
+    assert(rover);
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    uint64_t low_draws = rover->renderer.stats.draw_calls;
+    quality_level_t preset = rover->quality.level;
+    rover->quality.level = QUALITY_HIGH;
+    rover_status_t status = rover_draw(rover, false);
+    rover->quality.level = preset;
+    if (status != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    uint64_t high_draws = rover->renderer.stats.draw_calls;
+    fprintf(stderr, "self-test quality draws: low %" PRIu64 ", high %" PRIu64 "\n",
+            low_draws, high_draws);
+    return low_draws < high_draws ? SELFTEST_OK : SELFTEST_ERR_RUN;
+}
+
+static quality_level_t selftest_quality_overload(quality_t *quality, size_t count)
+{
+    assert(quality && quality->budget_ns);
+    quality_frame_t overload = {
+        .cadence_ns = quality->budget_ns,
+        .cpu_ns = quality->budget_ns + 1
+    };
+    for (size_t frame = 0; frame < count; ++frame)
+        quality_sample_frame(quality, overload);
+    return quality->level;
 }
 
 static selftest_status_t selftest_forward(rover_t *rover)

@@ -9,9 +9,11 @@ endif()
 add_executable(nn3d_core_test
     test_main.c
     test_settings.c
+    test_utf8.c
     test_mixer.c
     test_replay.c
     test_perf.c
+    test_quality.c
     test_hud.c
     test_menu.c
     test_shadow.c
@@ -38,6 +40,7 @@ add_executable(nn3d_core_test
     test_particle.c
     test_mesh.c
     test_gltf.c
+    test_asset_pack.c
 )
 target_compile_definitions(nn3d_core_test PRIVATE NN3D_TEST_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(nn3d_core_test PRIVATE nn3d_core)
@@ -51,25 +54,6 @@ if(EMSCRIPTEN)
 endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})
-
-# The example's data reader also runs without SDL or a GPU.
-if(NN3D_BUILD_EXAMPLES)
-    set(rover_source "${PROJECT_SOURCE_DIR}/examples/rover")
-    add_executable(rover_course_test "${rover_source}/test_course.c" "${rover_source}/course.c")
-    target_link_libraries(rover_course_test PRIVATE nn3d_core)
-    target_compile_options(rover_course_test PRIVATE ${NN3D_WARNINGS})
-    if(EMSCRIPTEN)
-        target_link_options(rover_course_test PRIVATE -sNODERAWFS=1)
-    endif()
-    add_test(NAME rover_course_test COMMAND rover_course_test
-        "${CMAKE_CURRENT_BINARY_DIR}/course-fixture.txt" "${rover_source}/assets/course.txt")
-
-    add_executable(rover_windsock_test
-        "${rover_source}/test_windsock.c" "${rover_source}/windsock.c")
-    target_link_libraries(rover_windsock_test PRIVATE nn3d_core)
-    target_compile_options(rover_windsock_test PRIVATE ${NN3D_WARNINGS})
-    add_test(NAME rover_windsock_test COMMAND rover_windsock_test)
-endif()
 
 # A second public core client plays the checked-in input through a small simulation.
 add_executable(nn3d_replay_test replay/driver.c)

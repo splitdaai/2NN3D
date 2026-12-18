@@ -16,6 +16,7 @@ else()
 endif()
 
 option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
+option(NN3D_HEADLESS "Build the SDL-free core and networking libraries" OFF)
 option(NN3D_BUILD_TESTS "Build the engine tests" ${NN3D_TOP_LEVEL})
 option(NN3D_BUILD_FUZZERS "Build native Clang libFuzzer targets with ASan and UBSan" OFF)
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
@@ -64,8 +65,11 @@ add_library(nn3d_core STATIC
     src/core/mixer.c
     src/core/particle.c
     src/core/perf.c
+    src/core/quality.c
     src/core/perf_overlay.c
     src/core/path.c
+    src/core/asset_pack.c
+    src/core/utf8.c
     src/core/settings.c
     src/core/timestep.c
     src/core/replay.c
@@ -120,9 +124,26 @@ if(NN3D_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-# Everything below needs a window and a GL context. NN3D_HEADLESS builds
-# the core and network libraries and their tests.
-option(NN3D_HEADLESS "Build the SDL-free core and networking libraries" OFF)
+# Stage a native client's assets/ tree and any extra files or directories next to its binary.
+# Resolve the destination at generation time to avoid a target dependency cycle on CMake 3.16.
+function(nn3d_stage_assets target copy_target)
+    get_target_property(nn3d_root nn3d_core SOURCE_DIR)
+    set(stage "${CMAKE_CURRENT_BINARY_DIR}/${target}-assets-$<CONFIG>.cmake")
+    file(GENERATE OUTPUT "${stage}" CONTENT
+        "set(source [[${CMAKE_CURRENT_SOURCE_DIR}/assets]])
+set(destination [[$<TARGET_FILE_DIR:${target}>/assets]])
+set(extras [[${ARGN}]])
+include([[${nn3d_root}/cmake/stage_assets.cmake]])\n")
+    add_custom_target(${copy_target} COMMAND "${CMAKE_COMMAND}" -P "${stage}" VERBATIM)
+    add_dependencies(${target} ${copy_target})
+endfunction()
+
+# Examples own their headless checks even when the windowed targets are disabled.
+if(NN3D_BUILD_EXAMPLES)
+    add_subdirectory(examples/spaceship)
+    add_subdirectory(examples/rover)
+endif()
+
 if(NN3D_HEADLESS)
     return()
 endif()
@@ -174,8 +195,4 @@ if(NN3D_BUILD_TESTS)
     add_subdirectory(tests/gpu)
     add_subdirectory(tests/storage)
     add_subdirectory(tests/audio)
-endif()
-
-if(NN3D_BUILD_EXAMPLES)
-    add_subdirectory(examples/rover)
 endif()

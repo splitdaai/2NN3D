@@ -190,6 +190,9 @@ static void test_gltf_unaligned(void);
 /* Pins the Blender export's authored tangents and multi-material hierarchy. */
 static void test_gltf_marker(void);
 
+/* Import incomplete occlusion views through the public file entry point. */
+static void test_gltf_occlusion_without_index(void);
+
 /* Checks byte limits against the small two-primitive fixture. */
 static void test_gltf_budgets(void);
 
@@ -224,6 +227,7 @@ void test_gltf_run(const char *dir)
     test_gltf_box(scene);
     test_gltf_unaligned();
     test_gltf_marker();
+    test_gltf_occlusion_without_index();
     test_gltf_budgets();
     free(scene);
     test_gltf_failures(dir);
@@ -448,6 +452,27 @@ static void test_gltf_marker_frames(const gltf_mesh_t *part)
         }
     }
     free(generated.cpu.vertices);
+}
+
+static void test_gltf_occlusion_without_index(void)
+{
+    static const struct {
+        const char *path;
+        const char *label;
+    } cases[] = {
+        {NN3D_TEST_ROOT "/assets/gltf/occlusion-no-index.gltf",
+         "missing occlusion index permits out-of-range strength"},
+        {NN3D_TEST_ROOT "/assets/gltf/occlusion-no-maps.gltf",
+         "missing occlusion and metallic-roughness indices leave strength zero"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        gltf_asset_t *asset = NULL;
+        gltf_status_t status = gltf_asset_create(&asset, cases[i].path);
+        const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
+        test_check(status == GLTF_OK && mesh && mesh->material.occlusion_strength == 0,
+                   cases[i].label);
+        gltf_asset_destroy(asset);
+    }
 }
 
 static void test_gltf_budgets(void)

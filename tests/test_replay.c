@@ -17,6 +17,29 @@ static const uint8_t TEST_FILE[] = {
     2,0,0,0, 0,0,0x80,0x3e, 0,0,0,0xbf, 0,0,0x80,0x3f, 0,0,0,0x80
 };
 
+/* Replace one byte, then present exactly size bytes to each reader. */
+typedef struct {
+    size_t offset;
+    uint8_t byte;
+    size_t size;
+    replay_status_t expected;
+} replay_damage_t;
+
+static const replay_damage_t TEST_DAMAGE[] = {
+    { 0, 'X', sizeof(TEST_FILE), REPLAY_ERR_FORMAT }, /* magic */
+    { 4, 2, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },   /* version */
+    { 8, 1, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },   /* dt bits */
+    { 12, 3, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },  /* action count */
+    { 16, 3, sizeof(TEST_FILE), REPLAY_ERR_CAPACITY },
+    { 16, 2, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },  /* missing second row */
+    { 16, 0, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },  /* extra row */
+    { 20, 4, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },  /* unknown action bit */
+    { 27, 0x7f, sizeof(TEST_FILE), REPLAY_ERR_FORMAT }, /* infinite yaw */
+    { 35, 0xff, sizeof(TEST_FILE), REPLAY_ERR_FORMAT }, /* infinite axis */
+    { 0, 'N', 3, REPLAY_ERR_FORMAT }, { 0, 'N', sizeof(TEST_FILE) - 1, REPLAY_ERR_FORMAT },
+    { 0, 'N', sizeof(TEST_FILE) + 1, REPLAY_ERR_FORMAT }
+};
+
 /* Round-trips real input across a zero-step frame and a two-step frame. */
 static void test_replay_input(const char *path);
 
@@ -105,41 +128,23 @@ static bool test_replay_bytes(const char *path)
 
 static void test_replay_files(const char *path)
 {
-    static const struct {
-        size_t offset;
-        uint8_t byte;
-        size_t size;
-        replay_status_t expected;
-    } cases[] = {
-        { 0, 'X', sizeof(TEST_FILE), REPLAY_ERR_FORMAT }, /* magic */
-        { 4, 2, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },   /* version */
-        { 8, 1, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },   /* dt bits */
-        { 12, 3, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },  /* action count */
-        { 16, 3, sizeof(TEST_FILE), REPLAY_ERR_CAPACITY },
-        { 16, 2, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },  /* missing second row */
-        { 16, 0, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },  /* extra row */
-        { 20, 4, sizeof(TEST_FILE), REPLAY_ERR_FORMAT },  /* unknown action bit */
-        { 27, 0x7f, sizeof(TEST_FILE), REPLAY_ERR_FORMAT }, /* infinite yaw */
-        { 35, 0xff, sizeof(TEST_FILE), REPLAY_ERR_FORMAT }, /* infinite axis */
-        { 0, 'N', 3, REPLAY_ERR_FORMAT }, { 0, 'N', sizeof(TEST_FILE) - 1, REPLAY_ERR_FORMAT },
-        { 0, 'N', sizeof(TEST_FILE) + 1, REPLAY_ERR_FORMAT }
-    };
     replay_t replay = {0};
     replay_step_t storage[TEST_REPLAY_CAPACITY];
     test_check(replay_init(&replay, storage, TEST_REPLAY_CAPACITY, TEST_CONFIG) == REPLAY_OK,
                "reader initialized");
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    for (size_t i = 0; i < sizeof(TEST_DAMAGE) / sizeof(TEST_DAMAGE[0]); i++) {
+        replay_damage_t item = TEST_DAMAGE[i];
         uint8_t bytes[sizeof(TEST_FILE) + 1] = {0};
         memcpy(bytes, TEST_FILE, sizeof(TEST_FILE));
-        bytes[cases[i].offset] = cases[i].byte;
+        bytes[item.offset] = item.byte;
         replay.count = 1;
         replay.pending_presses = 1;
-        test_check(replay_load_buffer(&replay, bytes, cases[i].size) == cases[i].expected &&
+        test_check(replay_load_buffer(&replay, bytes, item.size) == item.expected &&
                    replay.count == 0 && replay.pending_presses == 0, "reject malformed buffer");
         replay.count = 1;
         replay.pending_presses = 1;
-        test_check(test_replay_write(path, bytes, cases[i].size) &&
-                   replay_load(&replay, path) == cases[i].expected && replay.count == 0 &&
+        test_check(test_replay_write(path, bytes, item.size) &&
+                   replay_load(&replay, path) == item.expected && replay.count == 0 &&
                    replay.pending_presses == 0, "reject malformed file without playable prefix");
     }
     test_check(replay_load_buffer(&replay, TEST_FILE, sizeof(TEST_FILE)) == REPLAY_OK &&

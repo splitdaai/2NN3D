@@ -206,6 +206,46 @@ Press **Escape** to cancel a key change, return to the previous page or resume p
 
 These changes last until the game exits.
 
+## Adaptive graphics
+
+Use `--quality=auto120` or `--quality=auto60` for automatic limits during play.
+For a browser build use `?quality=auto120` or `?quality=auto60`. The defaults
+and `--quality=high` honor the preview controls without adaptive limits.
+Choose `--quality=low` to hold the lowest tier manually. The solo self-test
+accepts `--quality=low` and checks that the preset uses fewer draws at the same pose.
+Run `rover --quality=auto60 --quality-check --self-test` to feed sustained overload
+and compare the real high- and low-tier draw counts without moving the rover.
+
+Both automatic modes start at high quality. Sustained scene rendering above the
+current budget first caps shadow tiles at 512 pixels, limits fitted shadows to
+two cascades and substitutes FXAA when MSAA was requested. A second reduction
+skips shadow rendering and bloom. Each tier requires sustained headroom to
+recover. Simulation keeps its fixed 60 Hz step and the HUD stays at full
+resolution.
+
+`auto60` always uses a 16.67 ms workload budget. `auto120` starts with an
+8.33 ms budget and first observes frame cadence. If at least three quarters
+of a 48-frame window exceed the cadence threshold (9.38 ms), it checks the
+scene workload. At least eight workload observations with at least three
+quarters over budget qualify as sustained overload, so delayed GPU queries
+can still lead to a lower tier. Cadence is checked again after the new tier
+settles. If cadence misses continue at the lowest tier or
+without evidence of an overloaded scene, the game adopts the 16.67 ms budget
+for the rest of the run. The same check continues after a successful start at
+120 Hz. This lets a compositor running near 60 Hz select
+the appropriate budget without reducing quality based on time spent waiting
+for presentation. The native software pacing period also follows the active
+budget when vsync is unavailable. With vsync, the display and compositor
+pace rendering. Browser builds follow requestAnimationFrame, so the active
+budget can differ from the actual presentation rate.
+
+Quality decisions use CPU scene submission time and newly completed
+asynchronous GPU timing queries. Pending queries contribute no GPU work
+or headroom, and no-timer devices use CPU samples. Workload timing excludes
+window swaps. Long cadence gaps with light measured work clear timing
+history. The policy suspends sampling in the pause menu and during explicit
+stage profiling.
+
 ## Browser
 
 After a [web build](../../README.md#web-build), serve the generated files from the repository root.
@@ -333,6 +373,24 @@ in a separate directory with `emcmake cmake -S . -B build-thin -DCMAKE_BUILD_TYP
 defaults to lean. Full still uses its own trim threshold but starts at trim (`cap=1`).
 Compare the four files `rover.html`, `rover.js`, `rover.wasm` and `rover.data` in both builds,
 then check actual transfer bytes with the same server compression and cache disabled.
+
+## Terrain pack
+
+Rover reads the terrain colour from [`assets/textures/terrain.pack`](assets/textures/terrain.pack)
+when it loads its scene. The default web build includes the shard in `rover.data`.
+
+For a separate terrain request, run `emcmake cmake -S . -B build-split -DCMAKE_BUILD_TYPE=Release
+-DNN3D_ROVER_SPLIT_ASSETS=ON` and `cmake --build build-split --target rover`. Serve the output
+with its `assets/textures/terrain.pack` file. The browser fetches the shard and stages it
+in the virtual filesystem during Emscripten's `preRun` before Rover starts. The
+[platform guide](../../src/platform/README.md#shipped-asset-packs) describes both
+packaging modes.
+
+### Incremental build checks
+
+Run `python3 examples/rover/tools/test_assets.py` from the repository root to check native
+staging. With Emscripten active, add `--web` to check the thin preload and separate terrain
+pack. Each run rebuilds a temporary copy of the game after editing, adding and removing assets.
 
 ## Grayscale rendering
 

@@ -235,27 +235,15 @@ gpu_status_t gpu_check_switches(game_t *game)
 {
     if (game == NULL)
         return GPU_ERR_ARG;
-    gpu_status_t bar = gpu_check_bar(game);
-    if (bar != GPU_OK)
-        return bar;
-    gpu_status_t bloom = gpu_check_bloom(game);
-    if (bloom != GPU_OK)
-        return bloom;
-    gpu_status_t material = gpu_check_material(game);
-    if (material != GPU_OK)
-        return material;
-    gpu_status_t mapped = gpu_check_mapped(game);
-    if (mapped != GPU_OK)
-        return mapped;
-    gpu_status_t output = gpu_check_output(game);
-    if (output != GPU_OK)
-        return output;
-    gpu_status_t day = gpu_check_day(game);
-    if (day != GPU_OK)
-        return day;
-    gpu_status_t lighting = gpu_check_local_lighting(game);
-    if (lighting != GPU_OK)
-        return lighting;
+    static gpu_status_t (*const checks[])(game_t *) = {
+        gpu_check_bar, gpu_check_bloom, gpu_check_material, gpu_check_mapped,
+        gpu_check_texture_memory, gpu_check_output, gpu_check_day, gpu_check_local_lighting
+    };
+    for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); ++i) {
+        gpu_status_t status = checks[i](game);
+        if (status != GPU_OK)
+            return status;
+    }
     bool chain = gpu_check_msaa_chain(game);
     if (!chain)
         return GPU_ERR_PICTURE;

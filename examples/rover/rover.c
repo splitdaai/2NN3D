@@ -85,6 +85,8 @@ static const char ROVER_ASSET_DIR[] = "assets";
 static const char ROVER_CHASE[] = "chase";
 static const char ROVER_FREE[] = "free";
 
+static const uint32_t ROVER_BALANCED_SHADOW_TILE_PX = SHADOW_DEFAULT_SIZE / 2;
+
 /* A pair of fixed lamps above the starting lane. Only sunlight casts shadows. */
 static const light_t ROVER_LIGHTS[] = {
     {.type = LIGHT_POINT, .position = {-1.5f, 2.8f, 15}, .color = {1, 0.28f, 0.08f},
@@ -143,6 +145,15 @@ static rover_status_t rover_prepare_view(rover_t *rover);
 
 /* Create the field on first use and borrow it until this frame is drawn. */
 static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass);
+
+/* Draw with the chosen scene quality. The drawable and HUD keep their native sizes. */
+static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass);
+
+/* Submit a completed measured scene to the controller and apply any pacing change. */
+static void rover_update_quality(rover_t *rover, uint64_t start_ns);
+
+/* Limit expensive effects for the current quality while retaining the requested settings. */
+static void rover_limit_quality(render_pass_t *pass, quality_level_t level);
 
 /* Attach the optional sky for this draw. Report invalid clock data as ROVER_ERR_DRAW. */
 static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,
@@ -400,9 +411,7 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     ROVER_TRY(rover_apply_daylight(&rover->demo, &day, &pass));
     render_stage_t stage = {0};
     ROVER_TRY(rover_prepare_bloom(rover, &pass, &stage));
-    render_status_t drawn = render_draw(&rover->renderer, &pass);
-    if (drawn != RENDER_OK)
-        return rover_report(ROVER_ERR_DRAW, "draw", (int)drawn);
+    ROVER_TRY(rover_draw_scene(rover, &pass));
     hud_view_t view = { .width_px = pass.width_px, .height_px = pass.height_px,
                         .scale = window_display_scale(rover->window) };
     ROVER_TRY(rover_draw_hud(rover, view));
@@ -471,6 +480,71 @@ static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass)
     float fog = demo->daylight_active ? ground->material.fog_per_m : 0;
     turf_apply(rover->turf, pass, demo->grass_time_s, fog);
     return ROVER_OK;
+}
+
+static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
+{
+    assert(rover && pass);
+    bool measure = rover->quality.budget_ns != 0 && !pass->measure_stages && !rover->pause.open;
+    rover_limit_quality(pass, rover->quality.level);
+    pass->measure_gpu = measure;
+    uint64_t start = measure ? host_ticks_ns() : 0;
+    render_status_t status = render_draw(&rover->renderer, pass);
+    if (status != RENDER_OK)
+        return rover_report(ROVER_ERR_DRAW, "draw", (int)status);
+    if (measure)
+        rover_update_quality(rover, start);
+    else if (rover->quality_prev_ns) {
+        rover->quality_prev_ns = 0;
+        quality_interrupt(&rover->quality);
+    }
+    return ROVER_OK;
+}
+
+static void rover_update_quality(rover_t *rover, uint64_t start_ns)
+{
+    assert(rover && rover->quality.budget_ns);
+    static const char *const names[] = {
+        [QUALITY_HIGH] = "high", [QUALITY_BALANCED] = "balanced", [QUALITY_LOW] = "low"
+    };
+    const perf_render_t *stats = &rover->renderer.stats;
+    quality_frame_t frame = {
+        .cadence_ns = rover->quality_prev_ns ? start_ns - rover->quality_prev_ns : 0,
+        .cpu_ns = host_ticks_ns() - start_ns,
+        .gpu_ns = stats->gpu_ns,
+        .gpu_supported = stats->gpu_supported,
+        .gpu_fresh = stats->gpu_fresh
+    };
+    rover->quality_prev_ns = start_ns;
+    uint64_t budget = rover->quality.budget_ns;
+    quality_level_t level = rover->quality.level;
+    quality_level_t next = quality_sample_frame(&rover->quality, frame);
+    if (rover->quality.budget_ns != budget) {
+        window_set_frame_budget(rover->window, rover->quality.budget_ns);
+        fprintf(stderr, "rover: adaptive target 60 Hz\n");
+    }
+    if (next != level)
+        fprintf(stderr, "rover: adaptive quality %s\n", names[next]);
+}
+
+static void rover_limit_quality(render_pass_t *pass, quality_level_t level)
+{
+    assert(pass != NULL);
+    if (level == QUALITY_HIGH)
+        return;
+    if (pass->samples) {
+        pass->samples = 0;
+        pass->fxaa = true;
+    }
+    shadow_cfg_t *shadow = &pass->env.shadow;
+    if (shadow->cascades > SHADOW_MIN_CASCADES)
+        shadow->cascades = SHADOW_MIN_CASCADES;
+    if (level == QUALITY_LOW) {
+        shadow->strength = 0;
+        pass->env.bloom_strength = 0;
+    } else if (shadow->strength > 0 && shadow_tile_size(*shadow) > ROVER_BALANCED_SHADOW_TILE_PX) {
+        shadow->size_px = ROVER_BALANCED_SHADOW_TILE_PX;
+    }
 }
 
 static rover_status_t rover_apply_daylight(const demo_t *demo, daylight_t *out,

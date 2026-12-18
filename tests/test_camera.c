@@ -325,47 +325,38 @@ static void test_camera_ridge(void)
 
 static void test_camera_obstacles(void)
 {
-    scene_t scene = {0};
-    physics_world_t world = {0};
-    camera_t camera = {0};
-    size_t root = 0;
-    size_t eye = 0;
-    size_t prop = 0;
-    if (!test_check(test_add_root(&scene, &root, vec_zero()) &&
-                    scene_add(&scene, &eye, root) == SCENE_OK &&
-                    test_add_root(&scene, &prop, vec_make(0, 1, 2)) &&
-                    camera_init(&camera, CAMERA_TEST_CFG) == CAMERA_OK &&
-                    camera_attach(&camera, &scene, eye, root) == CAMERA_OK &&
-                    physics_init(&world, &scene) == PHYSICS_OK, "prop camera"))
+    camera_test_rig_t rig = {0};
+    if (!test_check(test_camera_build_rig(&rig), "prop camera with box obstacle"))
         return;
-    scene_update(&scene);
+    scene_t *scene = &rig.scene;
+    physics_world_t *world = &rig.world;
+    camera_t *camera = &rig.camera;
     size_t body = NN_NONE;
-    physics_desc_t target = { .node = root, .shape = PHYSICS_SHAPE_SPHERE, .radius_m = 2 };
-    test_check(physics_add(&world, &body, target) == PHYSICS_OK, "attach target collider");
-    physics_desc_t obstacle = { .node = prop, .shape = PHYSICS_SHAPE_AABB, .half_m = {1, 1, 1} };
-    test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK, "add boom obstacle");
-    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "blocked");
-    scene_update(&scene);
-    float shortened = mat_translation(scene.nodes[eye].world).z;
+    physics_desc_t target = {
+        .node = camera->follow.slot, .shape = PHYSICS_SHAPE_SPHERE, .radius_m = 2
+    };
+    test_check(physics_add(world, &body, target) == PHYSICS_OK, "attach target collider");
+    test_check(camera_update_obstructed(camera, scene, NULL, world) == CAMERA_OK, "blocked");
+    scene_update(scene);
+    float shortened = mat_translation(scene->nodes[rig.eye].world).z;
     test_check(shortened > 0 && shortened < 1, "eye stays in front of prop");
-    test_check(physics_remove(&world, body) == PHYSICS_OK, "remove boom obstacle");
-    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "clear");
-    scene_update(&scene);
-    test_check(test_near(mat_translation(scene.nodes[eye].world).z, CAMERA_TEST_DISTANCE_M),
+    test_check(physics_remove(world, rig.body) == PHYSICS_OK, "remove boom obstacle");
+    test_check(camera_update_obstructed(camera, scene, NULL, world) == CAMERA_OK, "clear");
+    scene_update(scene);
+    test_check(test_near(mat_translation(scene->nodes[rig.eye].world).z, CAMERA_TEST_DISTANCE_M),
                "full extension ignores target collider");
-    obstacle.shape = PHYSICS_SHAPE_SPHERE;
-    obstacle.radius_m = 0.5f;
-    test_check(physics_add(&world, &body, obstacle) == PHYSICS_OK, "add sphere obstacle");
-    test_check(camera_update_obstructed(&camera, &scene, NULL, &world) == CAMERA_OK, "sphere hit");
-    scene_update(&scene);
-    float sphere_z = mat_translation(scene.nodes[eye].world).z;
+    physics_desc_t sphere = {.node = rig.prop, .shape = PHYSICS_SHAPE_SPHERE, .radius_m = 0.5f};
+    test_check(physics_add(world, &body, sphere) == PHYSICS_OK, "add sphere obstacle");
+    test_check(camera_update_obstructed(camera, scene, NULL, world) == CAMERA_OK, "sphere hit");
+    scene_update(scene);
+    float sphere_z = mat_translation(scene->nodes[rig.eye].world).z;
     test_check(sphere_z > shortened && sphere_z < 2, "sphere contact shortens boom");
-    scene_set_position(&scene, prop, vec_zero());
-    scene_update(&scene);
-    camera_status_t inside = camera_update_obstructed(&camera, &scene, NULL, &world);
+    test_check(scene_set_position(scene, rig.prop, vec_zero()) == SCENE_OK, "move prop to target");
+    scene_update(scene);
+    camera_status_t inside = camera_update_obstructed(camera, scene, NULL, world);
     test_check(inside == CAMERA_OK, "inside sphere");
-    scene_update(&scene);
-    vec3_t offset = mat_translation(scene.nodes[eye].world);
+    scene_update(scene);
+    vec3_t offset = mat_translation(scene->nodes[rig.eye].world);
     test_check(test_near(vec_length(offset), CAMERA_TEST_CFG.chase.min_length_m),
                "overlapping obstacle preserves minimum eye distance");
 }

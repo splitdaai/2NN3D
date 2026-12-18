@@ -12,6 +12,7 @@
 #include "nn3d/mesh_gpu.h"
 
 enum {
+    MATERIAL_QUAD_DISTANCE = 3,
     MATERIAL_CENTER = GPU_WIDTH * (GPU_HEIGHT / 2) + GPU_WIDTH / 2,
     MATERIAL_OFFSET = 112,
     MATERIAL_AWAY = MATERIAL_CENTER + MATERIAL_OFFSET,
@@ -139,6 +140,9 @@ static bool material_check_reflection(material_test_t *test, game_t *game);
 /* Sample each probe setting without owning or changing the cubemap itself. */
 static bool material_sample_probe(material_test_t *test, game_t *game, const skybox_t *probe);
 
+/* Sample both sides of a cube face edge at the 2-by-2 mip. */
+static bool material_check_probe_edge(material_test_t *test, game_t *game, const skybox_t *probe);
+
 /* Load the split +Z face and uniform faces that match its roughest mip. */
 static bool material_probe_init(skybox_t *probe);
 
@@ -216,7 +220,7 @@ static gpu_status_t material_check_paths(material_test_t *test, game_t *game)
 static bool material_init(material_test_t *test, game_t *game)
 {
     assert(test != NULL && game != NULL);
-    const vec3_t shape = {2, 1, -3};
+    const vec3_t shape = {2, 1, -MATERIAL_QUAD_DISTANCE};
     if (gpu_quad_init(&test->quad, game, shape) != GPU_OK)
         return false;
     if (gpu_quad_upload(&test->mirrored, shape, true, false) != GPU_OK)
@@ -608,7 +612,8 @@ static bool material_check_reflection(material_test_t *test, game_t *game)
     skybox_t probe = skybox_empty();
     if (!material_probe_init(&probe))
         return false;
-    bool valid = material_sample_probe(test, game, &probe);
+    bool valid = material_sample_probe(test, game, &probe) &&
+                 material_check_probe_edge(test, game, &probe);
     test->pass.reflection_probe = NULL;
     skybox_deinit(&probe);
     return valid;
@@ -650,6 +655,41 @@ static bool material_sample_probe(material_test_t *test, game_t *game, const sky
             return false;
     }
     return true;
+}
+
+static bool material_check_probe_edge(material_test_t *test, game_t *game, const skybox_t *probe)
+{
+    scene_t *scene = &test->quad.scene;
+    size_t eye = NN_NONE;
+    mat4_t edge_view;
+    const vec3_t position = {-MATERIAL_QUAD_DISTANCE, 0, 0};
+    const vec3_t target = {0, 0, -MATERIAL_QUAD_DISTANCE};
+    if (scene_resolve_ref(scene, &eye, test->quad.camera.node) != SCENE_OK ||
+        mat_camera_world(&edge_view, position, target, vec_make(0, 1, 0)) != MAT_OK ||
+        scene_set_local(scene, eye, edge_view) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    /* The center ray reflects along +X/+Z. At LOD 2 the red half of +Z
+     * meets the half-red +X face, so both central pixels should blend to 0.75. */
+    scene_material_t metal = scene_material_default();
+    metal.metallic = 1;
+    metal.roughness = 2.0f / 3.0f;
+    test->pass.reflection_probe = probe;
+    test->pass.env.reflection_strength = 1;
+    test->pass.env.sky_intensity = 1;
+    bool rendered = material_read(test, &game->renderer, &game->candidate, metal);
+    scene_status_t restored = scene_set_pose(scene, eye, SCENE_POSE_TRS);
+    scene_update(scene);
+    if (!rendered || restored != SCENE_OK)
+        return false;
+    int left = game->candidate.pixels[MATERIAL_CENTER - 1][0];
+    int right = game->candidate.pixels[MATERIAL_CENTER][0];
+    float exposure = test->pass.env.exposure;
+    bool valid = material_matches_linear(left, 0.75f, exposure) &&
+                 material_matches_linear(right, 0.75f, exposure);
+    printf("%s seamless cubemap edge, left red %d, right red %d\n",
+           valid ? "PASS" : "FAIL", left, right);
+    return valid;
 }
 
 static bool material_probe_init(skybox_t *probe)

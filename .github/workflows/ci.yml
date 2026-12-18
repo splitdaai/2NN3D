@@ -9,6 +9,20 @@ permissions:
   contents: read
 
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check C style and engine boundaries
+        run: |
+          python3 -m venv "$RUNNER_TEMP/checks"
+          source "$RUNNER_TEMP/checks/bin/activate"
+          python -m pip install --only-binary=:all: -r tools/requirements.txt
+          python -B tools/test_check_c.py
+          python tools/check_c.py
+
   test:
     runs-on: ubuntu-latest
     container: ubuntu:26.04
@@ -24,7 +38,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates git cmake gcc make libc6-dev libsdl3-dev libgl-dev \
+            ca-certificates git cmake gcc make python3 libc6-dev libsdl3-dev libgl-dev \
             libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 xvfb xauth
       - uses: actions/checkout@v7
         with:
@@ -38,6 +52,8 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
+      - name: Rebuild after native asset changes
+        run: python3 examples/rover/tools/test_assets.py
       - name: Test with an X11 display
         id: display
         run: xvfb-run -a ctest --test-dir build --verbose
@@ -54,3 +70,43 @@ jobs:
           cmake -S . -B build-fuzz -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DNN3D_HEADLESS=ON -DNN3D_BUILD_FUZZERS=ON -DNN3D_BUILD_TESTS=OFF
           cmake --build build-fuzz --target nn3d_fuzz_smoke --parallel
+
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check out the SDK manifest for Emscripten 7.0.5 and Node 24.19.0
+        uses: actions/checkout@v7
+        with:
+          repository: emscripten-core/emsdk
+          ref: 5ae2b4675db7bf3f066f9b2c74f6e45837e2c0dd
+          path: emsdk
+          persist-credentials: false
+      - name: Build headless Release with the checked WebAssembly stack
+        run: |
+          ./emsdk/emsdk install 7.0.5
+          ./emsdk/emsdk activate 7.0.5
+          source ./emsdk/emsdk_env.sh
+          emcc --version
+          "$EMSDK_NODE" --version
+          emcmake cmake -S . -B build-web -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web --parallel
+      - name: Rebuild the thin browser preload and split terrain pack
+        run: |
+          source ./emsdk/emsdk_env.sh
+          python3 examples/rover/tools/test_assets.py --web
+      - name: Run the Node suite and require both core and replay results
+        run: |
+          ctest --test-dir build-web --verbose --timeout 60 --no-tests=error --output-junit results.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          suite = ET.parse("build-web/results.xml")
+          for name in ("nn3d_core_test", "nn3d_replay_test"):
+              test = suite.find(f"./testcase[@name='{name}']")
+              if test is None or test.get("status") != "run" or test.find("skipped") is not None:
+                  raise SystemExit(f"Required WebAssembly test did not run: {name}")
+          PY

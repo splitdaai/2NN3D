@@ -1,20 +1,21 @@
 add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c bloom.c
-    queue.c day.c field.c instances.c material.c mapped.c bar.c lights.c)
+    queue.c day.c field.c instances.c material.c mapped.c bar.c lights.c timer.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
+target_sources(nn3d_gpu_test PRIVATE texture_memory.c)
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
 set(mapped "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/mapped.gltf")
-configure_file("${mapped}" assets/mapped.gltf COPYONLY)
 set(strip "${CMAKE_CURRENT_SOURCE_DIR}/../assets/SimpleSkin")
-configure_file("${block}" assets/block.glb COPYONLY)
 list(APPEND fixtures assets/noon.ppm assets/midnight.ppm
-    assets/probe-half-red.ppm assets/probe-split.ppm)
+    assets/probe-half-red.ppm assets/probe-split.ppm assets/memory.png)
 set(triangle "${CMAKE_CURRENT_SOURCE_DIR}/../fuzz/corpus/gltf/triangle.gltf")
-configure_file("${triangle}" assets/triangle.gltf COPYONLY)
 set(toy "${CMAKE_CURRENT_SOURCE_DIR}/../assets/ToyCar")
 if(EMSCRIPTEN)
+    configure_file("${mapped}" assets/mapped.gltf COPYONLY)
+    configure_file("${block}" assets/block.glb COPYONLY)
+    configure_file("${triangle}" assets/triangle.gltf COPYONLY)
     foreach(map IN ITEMS basecolor normal occlusion_roughness_metallic)
         set(asset "ToyCar_${map}.png")
         configure_file("${toy}/${asset}" "assets/ToyCar/${asset}" COPYONLY)
@@ -40,17 +41,8 @@ if(EMSCRIPTEN)
     target_link_options(nn3d_gpu_test PRIVATE -sSTACK_OVERFLOW_CHECK=2 "--shell-file=${shell}"
         "--preload-file=${CMAKE_CURRENT_BINARY_DIR}/assets@/assets")
 else()
-    # Resolve the per-configuration executable directory at generation time. The copy
-    # target can then run before the executable builds, including on CMake 3.16.
-    set(stage "${CMAKE_CURRENT_BINARY_DIR}/stage-assets-$<CONFIG>.cmake")
-    set(destination "$<TARGET_FILE_DIR:nn3d_gpu_test>")
-    file(GENERATE OUTPUT "${stage}" CONTENT
-        "file(COPY [[${CMAKE_CURRENT_SOURCE_DIR}/assets]] DESTINATION [[${destination}]])
-file(COPY [[${block}]] DESTINATION [[${destination}/assets]])
-file(COPY [[${triangle}]] [[${mapped}]] DESTINATION [[${destination}/assets]])
-file(COPY [[${toy}]] [[${strip}]] DESTINATION [[${destination}/assets]])\n")
-    add_custom_target(nn3d_gpu_assets COMMAND "${CMAKE_COMMAND}" -P "${stage}" VERBATIM)
-    add_dependencies(nn3d_gpu_test nn3d_gpu_assets)
+    nn3d_stage_assets(nn3d_gpu_test nn3d_gpu_assets
+        "${block}" "${triangle}" "${mapped}" "${toy}" "${strip}")
     add_test(NAME nn3d_gpu_test COMMAND nn3d_gpu_test)
     # Also exercise a launch outside the fixture directory. Failure images go here.
     set_tests_properties(nn3d_gpu_test PROPERTIES LABELS gpu

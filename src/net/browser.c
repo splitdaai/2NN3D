@@ -18,9 +18,12 @@ typedef struct {
     size_t read, count;
 } browser_t;
 
-/* The Emscripten ABI supplies event type, payload and user pointer to these callbacks. */
+/* Mark the borrowed endpoint open for the next poll. The event payload is unused. */
 static bool browser_open(int type, const EmscriptenWebSocketOpenEvent *event, void *ctx);
+/* Copy the borrowed binary payload into the endpoint queue if space remains.
+ * Text or oversized messages start a normal close. */
 static bool browser_message(int type, const EmscriptenWebSocketMessageEvent *event, void *ctx);
+/* Mark the borrowed endpoint closed for the next poll regardless of the reason. */
 static bool browser_close(int type, const EmscriptenWebSocketCloseEvent *event, void *ctx);
 /* Serves queued lifecycle and data events in arrival order. */
 static net_status_t browser_poll(net_t *net, net_event_t *out);

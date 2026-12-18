@@ -3,9 +3,11 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "demo.h"
+#include "nn3d/asset_pack.h"
 #include "nn3d/color.h"
 #include "nn3d/entry.h"
 #include "nn3d/gltf_gpu.h"
@@ -269,6 +271,9 @@ static demo_status_t demo_load_marker(demo_t *demo);
 
 /* Loads the heightfield, its colour, and its mesh. */
 static demo_status_t demo_load_terrain(demo_t *demo);
+
+/* Load the generated terrain colour from its own asset shard. */
+static demo_status_t demo_load_terrain_color(const demo_t *demo, texture_t *texture);
 
 /* Loads the six sky faces. */
 static demo_status_t demo_load_sky(demo_t *demo);
@@ -812,14 +817,41 @@ static demo_status_t demo_load_terrain(demo_t *demo)
     if (terrain_init_image(&demo->terrain, path, DEMO_TERRAIN_CELL_M, DEMO_HEIGHT_SCALE_M)
         != TERRAIN_OK)
         return DEMO_ERR_IO;
-    DEMO_TRY(demo_load_texture(demo, &demo->terrain_tex, "textures/terrain_color.bmp",
-                               TEXTURE_SRGB));
+    DEMO_TRY(demo_load_terrain_color(demo, &demo->terrain_tex));
     if (terrain_build_mesh(&demo->terrain, &cpu) != TERRAIN_OK)
         return DEMO_ERR_IO;
 
     mesh_status_t uploaded = mesh_upload(&demo->terrain_mesh, &cpu);
     mesh_cpu_deinit(&cpu);
     if (uploaded != MESH_OK)
+        return DEMO_ERR_IO;
+    return DEMO_OK;
+}
+
+static demo_status_t demo_load_terrain_color(const demo_t *demo, texture_t *texture)
+{
+    assert(demo && texture);
+    char path[PATH_BYTES] = {0};
+    if (demo_path(demo, path, "textures/terrain.pack") != DEMO_OK)
+        return DEMO_ERR_IO;
+    asset_pack_t *pack = NULL;
+    asset_pack_error_t error = {0};
+    if (asset_pack_create_detailed(&pack, &error, path) != ASSET_PACK_OK) {
+        fprintf(stderr, "%s: pack record %zu, %s\n", path, error.record, error.field);
+        return DEMO_ERR_IO;
+    }
+    const char *key = "terrain_color.png";
+    size_t size = 0;
+    asset_pack_status_t found = asset_pack_size(pack, &size, key);
+    uint8_t *bytes = NULL;
+    if (found == ASSET_PACK_OK)
+        bytes = malloc(size);
+    texture_status_t uploaded = TEXTURE_ERR_DECODE;
+    if (bytes != NULL && asset_pack_read(pack, bytes, size, key) == ASSET_PACK_OK)
+        uploaded = texture_load_2d_memory(texture, bytes, size, TEXTURE_SRGB);
+    free(bytes);
+    asset_pack_destroy(pack);
+    if (uploaded != TEXTURE_OK)
         return DEMO_ERR_IO;
     return DEMO_OK;
 }

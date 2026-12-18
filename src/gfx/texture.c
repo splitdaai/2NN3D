@@ -1,6 +1,7 @@
 /* texture.c: owns image-file decoding and GPU texture objects. */
 
 #include <assert.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,10 @@ static bool texture_is_space_valid(texture_space_t space);
 
 /* Decodes a size-checked image to owned RGBA pixels. The caller frees pixels. */
 static texture_status_t texture_decode(texture_image_t *out_image, const char *path);
+
+/* Decode a bounded byte span to owned RGBA pixels. The caller frees pixels. */
+static texture_status_t texture_decode_memory(texture_image_t *out_image, const void *data,
+                                               size_t bytes);
 
 /* Reject non-positive or oversized dimensions with TEXTURE_ERR_LIMIT before byte arithmetic. */
 static texture_status_t texture_validate_dimensions(int32_t width_px, int32_t height_px);
@@ -104,6 +109,21 @@ texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
     *out_texture = texture_empty();
     texture_image_t image = {0};
     texture_status_t status = texture_decode(&image, path);
+    if (status != TEXTURE_OK)
+        return status;
+    status = texture_upload_2d(out_texture, texture_borrow_image(&image), space);
+    stbi_image_free(image.pixels);
+    return status;
+}
+
+texture_status_t texture_load_2d_memory(texture_t *out_texture, const void *data, size_t bytes,
+                                        texture_space_t space)
+{
+    if (out_texture == NULL || data == NULL || bytes == 0 || !texture_is_space_valid(space))
+        return TEXTURE_ERR_ARG;
+    *out_texture = texture_empty();
+    texture_image_t image = {0};
+    texture_status_t status = texture_decode_memory(&image, data, bytes);
     if (status != TEXTURE_OK)
         return status;
     status = texture_upload_2d(out_texture, texture_borrow_image(&image), space);
@@ -258,6 +278,29 @@ static texture_status_t texture_decode(texture_image_t *out_image, const char *p
         stbi_image_free(pixels);
         return status;
     }
+    *out_image = image;
+    return TEXTURE_OK;
+}
+
+static texture_status_t texture_decode_memory(texture_image_t *out_image, const void *data,
+                                               size_t bytes)
+{
+    assert(out_image != NULL && data != NULL && bytes > 0);
+    if (bytes > INT_MAX)
+        return TEXTURE_ERR_LIMIT;
+    int width = 0;
+    int height = 0;
+    if (!stbi_info_from_memory(data, (int)bytes, &width, &height, NULL))
+        return TEXTURE_ERR_DECODE;
+    texture_status_t status = texture_validate_dimensions(width, height);
+    if (status != TEXTURE_OK)
+        return status;
+    stbi_set_flip_vertically_on_load(1);
+    unsigned char *pixels = stbi_load_from_memory(
+        data, (int)bytes, &width, &height, NULL, TEXTURE_CHANNELS);
+    texture_image_t image = { .pixels = pixels, .width_px = width, .height_px = height };
+    if (image.pixels == NULL)
+        return TEXTURE_ERR_DECODE;
     *out_image = image;
     return TEXTURE_OK;
 }

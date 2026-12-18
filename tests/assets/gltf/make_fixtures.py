@@ -75,6 +75,12 @@ def triangles():
                     occlusionTexture={"index": 0, "strength": 0.75},
                     emissiveFactor=[0.125, 0.25, 0.5], emissiveTexture={"index": 0})
     (CORPUS / "triangle.gltf").write_bytes(encode(doc) + b"\n")
+    material["occlusionTexture"] = {"strength": 1.5}
+    (HERE / "occlusion-no-index.gltf").write_bytes(encode(doc) + b"\n")
+    material["occlusionTexture"] = {"strength": 0.5}
+    packed = material["pbrMetallicRoughness"].pop("metallicRoughnessTexture")
+    (HERE / "occlusion-no-maps.gltf").write_bytes(encode(doc) + b"\n")
+    material["pbrMetallicRoughness"]["metallicRoughnessTexture"] = packed
     del material["occlusionTexture"]
     # Swap the UV axes. The first primitive generates a right-handed frame and
     # the second supplies its own frame without UVs to generate it from.

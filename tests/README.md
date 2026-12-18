@@ -1,5 +1,12 @@
 # Engine tests
 
+The headless quality tests feed synthetic work and cadence samples to the controller.
+Checking `window_set_frame_budget` itself requires the GPU harness. The opaque window
+owns an SDL window and GL context, and only a native swap without vsync uses the period.
+On a display that refuses vsync, compare swap intervals at two requested budgets, then
+pass zero to restore the fallback. With vsync or browser pacing, swap timing cannot
+verify the software limit.
+
 `nn3d_core_test` links only the core library. Its module suites write small fixtures into the directory passed on the command line. Use `-DNN3D_HEADLESS=ON` to build without SDL or OpenGL, or use `ctest -LE gpu` to skip window tests in a full build.
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
@@ -185,6 +192,12 @@ or `.reject.obj` suffix. Normal CTest discovers the file and checks the expected
 Add a future loader with `nn3d_add_fuzzer` in `tests/fuzz/CMakeLists.txt` and give it its own
 corpus. The single CI fuzz step runs each registered target for about 30 seconds.
 
+`smoke_nn3d_fuzz_asset_pack` exercises the path-based loader using temporary local files.
+Its [tracked seed](fuzz/corpus/asset_pack/two-entries.pack) contains `first.bin` and
+`second.bin` with the corresponding ASCII payloads `first` and `second`.
+Recreate it with `write_pack` from [the pack writer](../tools/asset_pack.py). The
+loader's index and read checks also run in the ordinary core suite.
+
 ## glTF scene checks
 
 The [fixtures](assets/gltf/README.md) exercise embedded and external buffers, hierarchy,
@@ -267,6 +280,31 @@ state payloads must match exactly. At 1 m/s² from rest the expected distances a
 1/3600 m and 3/3600 m, with 0.0000001 m tolerance. The clients consume snapshots directly.
 For prediction, reconciliation error and seeded packet loss, run
 [Rover's two-driver practice](../examples/rover/README.md#two-driver-practice).
+
+## Spaceship application checks
+
+Both games register checks when `NN3D_BUILD_EXAMPLES` and `NN3D_BUILD_TESTS` are enabled.
+Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight example.
+
+- The pilot, course and windsock checks run headless, including under Node in a WebAssembly
+  build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
+  and wind response.
+- The native audio check plays the camera cue through SDL's dummy driver.
+- Five native window checks cover the visible hull and HUD, scripted flight and reset,
+  grayscale rendering, two pilots switching seats on a loopback link, and delayed
+  reconciliation with historical queries. Exclude them with `-LE gpu` without a display.
+
+For a browser check, build the
+[WebAssembly client](../examples/spaceship/README.md#run-from-this-checkout) with window
+support. The following command uses Python Playwright and Chromium from the repository root.
+
+```sh
+python3 examples/spaceship/tests/browser.py build-web/examples/spaceship
+```
+
+Pass `--chromium /path/to/chromium` to select a browser executable. The check serves only
+the four local build files through Playwright. It holds W until the title reports the first
+checkpoint, then presses R and checks that speed and checkpoint count return to zero.
 
 ## Run without the examples
 

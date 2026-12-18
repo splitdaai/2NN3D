@@ -1,49 +1,98 @@
 # The rover example. Outside this repository the same file works after
 # add_subdirectory(nn3d) or FetchContent: link nn3d_main and nn3d.
 
+set(rover_asset_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+
+# These game-specific checks need only the core library.
+if(NN3D_BUILD_TESTS)
+    add_executable(rover_course_test test_course.c course.c)
+    add_executable(rover_windsock_test test_windsock.c windsock.c)
+    foreach(check IN ITEMS rover_course_test rover_windsock_test)
+        target_link_libraries(${check} PRIVATE nn3d_core)
+        target_compile_options(${check} PRIVATE ${NN3D_WARNINGS})
+        if(EMSCRIPTEN)
+            target_link_options(${check} PRIVATE -sSTACK_OVERFLOW_CHECK=2)
+        endif()
+    endforeach()
+    if(EMSCRIPTEN)
+        target_link_options(rover_course_test PRIVATE -sNODERAWFS=1)
+    endif()
+    add_test(NAME rover_course_test COMMAND rover_course_test
+        "${CMAKE_CURRENT_BINARY_DIR}/course-fixture.txt" "${rover_asset_dir}/course.txt")
+    add_test(NAME rover_windsock_test COMMAND rover_windsock_test)
+endif()
+
+if(NN3D_HEADLESS)
+    return()
+endif()
+
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
                selftest.c turf.c windsock.c pennant.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
-set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes/pennant.gltf")
 
 # The rover loads assets/ from the directory it runs in.
 if(EMSCRIPTEN)
+    # Emscripten packages the asset directory at link time. Track membership as well as bytes.
+    file(GLOB_RECURSE rover_files CONFIGURE_DEPENDS "${rover_asset_dir}/*")
+    set(inventory "${CMAKE_CURRENT_BINARY_DIR}/preload-files.txt")
+    file(GENERATE OUTPUT "${inventory}" CONTENT "$<JOIN:${rover_files},\n>\n")
+    set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${inventory}" ${rover_files})
+
     option(NN3D_ROVER_THIN "Omit the finest crate from Rover's web preload" OFF)
     if(NN3D_ROVER_THIN)
         target_compile_definitions(rover PRIVATE NN3D_ROVER_THIN)
         target_link_options(rover PRIVATE "--exclude-file=*crate-fine.obj")
     endif()
+    option(NN3D_ROVER_SPLIT_ASSETS "Serve the terrain shard beside the Rover web preload" OFF)
+    if(NN3D_ROVER_SPLIT_ASSETS)
+        set(terrain_pack "${rover_asset_dir}/textures/terrain.pack")
+        file(SIZE "${terrain_pack}" terrain_bytes)
+        if(terrain_bytes LESS 1)
+            message(FATAL_ERROR "Rover practice terrain pack is empty")
+        elseif(terrain_bytes GREATER 65536)
+            message(FATAL_ERROR "Rover practice terrain pack exceeds its byte budget")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${terrain_pack}")
+        set(web_manifest "${CMAKE_CURRENT_BINARY_DIR}/web_asset_manifest.js")
+        file(WRITE "${web_manifest}" "const roverTerrainBytes = ${terrain_bytes};\n")
+        set(web_pack "${CMAKE_CURRENT_SOURCE_DIR}/web_asset_pack.js")
+        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_manifest}" "${web_pack}")
+        target_link_options(rover PRIVATE "--pre-js=${web_manifest}" "--pre-js=${web_pack}"
+            "--exclude-file=*terrain.pack")
+        add_custom_command(TARGET rover POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:rover>/assets/textures"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${terrain_pack}" "$<TARGET_FILE_DIR:rover>/assets/textures/terrain.pack"
+            VERBATIM)
+    endif()
     set_target_properties(rover PROPERTIES SUFFIX ".html")
     set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")
     set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "${web_options}")
     target_link_options(rover PRIVATE "--pre-js=${web_options}"
-        "--preload-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets")
+        "--preload-file=${rover_asset_dir}@/assets")
 else()
-    add_custom_command(TARGET rover POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-                ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:rover>/assets
-        COMMENT "Copying rover assets beside the executable")
+    nn3d_stage_assets(rover rover_assets)
 endif()
 
-# Needs a display and a GL context, so it carries the gpu label:
-# ctest -LE gpu skips it on a headless machine.
+# Window tests require a display. The audio check uses SDL's dummy driver.
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME rover_self_test COMMAND rover --self-test)
+    add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
+    add_test(NAME rover_adaptive_quality_test
+        COMMAND rover --quality=auto60 --quality-check --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
     add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
-    set_tests_properties(rover_self_test rover_grayscale_test rover_multiplayer_test
-                         rover_rewind_test
+    set_tests_properties(rover_self_test rover_low_quality_test rover_grayscale_test
+                         rover_adaptive_quality_test rover_multiplayer_test rover_rewind_test
                          PROPERTIES LABELS gpu)
-endif()
 
-if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_executable(rover_audio_test audio_test.c)
     target_link_libraries(rover_audio_test PRIVATE nn3d)
     target_compile_options(rover_audio_test PRIVATE ${NN3D_WARNINGS})
     add_test(NAME rover_audio_test COMMAND rover_audio_test
-             ${CMAKE_CURRENT_SOURCE_DIR}/assets/switch.wav)
+             "${rover_asset_dir}/switch.wav")
     set_tests_properties(rover_audio_test PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
 endif()

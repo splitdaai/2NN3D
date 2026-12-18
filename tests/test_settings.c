@@ -175,6 +175,7 @@ static void test_settings_utf8(void)
                !memcmp(value, valid, sizeof(valid)), "preserve UTF-8 bytes");
 
     static const char *const invalid[] = {
+        "\x1f", "\x7f", "\xe1\x80\x7f", "\xf1\x80\xc0\x80", "\xf4\x8f\x80\xc0",
         "\x80", "\xc0\xaf", "\xc2", "\xe0\x9f\xbf", "\xed\xa0\x80", "\xee\x80",
         "\xf0\x8f\xbf\xbf", "\xf0\x90\x80", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80"
     };
@@ -193,14 +194,14 @@ static void test_settings_bad_scalar(settings_schema_t schema, const char *valid
     size_t length = strlen(invalid);
     memcpy(value, invalid, length + 1);
     test_check(settings_format(schema, text, &bytes, sizeof(text)) == SETTINGS_ERR_VALUE &&
-               text[0] == '!', "invalid UTF-8 leaves output unchanged");
+               text[0] == '!', "invalid settings text leaves output unchanged");
     memcpy(text, prefix, sizeof(prefix) - 1);
     memcpy(text + sizeof(prefix) - 1, invalid, length);
     memcpy(value, valid, strlen(valid) + 1);
     bytes = sizeof(prefix) - 1 + length;
     test_check(settings_parse(schema, &line, text, bytes) == SETTINGS_ERR_LINE &&
                line == 2 && !strcmp(value, valid),
-               "invalid UTF-8 reports the damaged line and preserves defaults");
+               "invalid settings text reports the damaged line and preserves defaults");
 }
 
 static void test_settings_limits(void)

@@ -281,6 +281,7 @@ typedef struct {
     bool probed;
     bool pending;
     bool has_result;
+    bool discard_pending; /* This interval crossed a gap in scene timing. */
 } render_timer_t;
 
 /* Shaders and streaming scratch shared by collider lines and HUD triangles.

@@ -110,26 +110,33 @@ net_status_t native_tcp_poll(native_net_t *net, native_peer_t *peer, net_event_t
     return tcp_decode(net, peer, event);
 }
 
-net_status_t native_frame(native_net_t *net, native_peer_t *peer, uint8_t op, const uint8_t *bytes,
-                          size_t size)
+net_status_t native_frame(native_net_t *net, native_peer_t *peer, uint8_t opcode,
+                          ws_span_t payload)
 {
-    if (!tcp_flush(peer)) {
+    assert(net && peer);
+    assert(payload.size <= NET_DATAGRAM_BYTES);
+    bool flushed = tcp_flush(peer);
+    if (!flushed) {
         native_end(net, peer);
         return NET_ERR_IO;
     }
-    if (peer->tx_size != 0 && op == WS_BINARY)
+    if (peer->tx_size != 0 && opcode == WS_BINARY)
         return NET_DROPPED;
     size_t pending = peer->tx_size - peer->tx_offset;
-    if (sizeof(peer->tx) - pending < size + WS_FRAME_HEADER)
+    if (sizeof(peer->tx) - pending < payload.size + WS_FRAME_HEADER)
         return NET_DROPPED;
-    uint8_t mask[WS_MASK_BYTES];
-    if (!net->server && !tcp_random(net, mask, sizeof(mask)))
-        return NET_ERR_IO;
+    uint8_t mask[WS_MASK_BYTES] = {0};
+    if (!net->server) {
+        bool ready = tcp_random(net, mask, sizeof(mask));
+        if (!ready)
+            return NET_ERR_IO;
+    }
     memmove(peer->tx, peer->tx + peer->tx_offset, pending);
     peer->tx_offset = 0;
-    peer->tx_size =
-        pending + ws_write(peer->tx + pending, op, bytes, size, net->server ? NULL : mask);
-    if (tcp_flush(peer))
+    const uint8_t *key = net->server ? NULL : mask;
+    peer->tx_size = pending + ws_write(peer->tx + pending, opcode, payload, key);
+    flushed = tcp_flush(peer);
+    if (flushed)
         return NET_OK;
     native_end(net, peer);
     return NET_ERR_IO;
@@ -167,10 +174,12 @@ static bool tcp_receive(native_peer_t *peer)
 
 static bool tcp_upgrade(native_net_t *net, native_peer_t *peer)
 {
+    assert(net && peer);
+    assert(peer->phase == SLOT_UPGRADE);
     size_t used = 0;
-    ws_status_t status =
-        net->server ? ws_request(peer->input, peer->input_size, &net->config, peer->accept, &used)
-                    : ws_response(peer->input, peer->input_size, peer->accept, &used);
+    ws_span_t input = {.bytes = peer->input, .size = peer->input_size};
+    ws_status_t status = net->server ? ws_request(peer->accept, &used, input, &net->config)
+                                     : ws_response(&used, input, peer->accept);
     if (status != WS_READY)
         return status == WS_MORE;
     if (net->server) {
@@ -197,27 +206,32 @@ static void tcp_consume(native_peer_t *peer, size_t count)
 
 static net_status_t tcp_decode(native_net_t *net, native_peer_t *peer, net_event_t *out)
 {
+    assert(net && peer && out);
+    assert(peer->input_size <= sizeof(peer->input));
     ws_result_t result = {0};
-    ws_status_t status =
-        ws_frame(&peer->message, &result, peer->input, peer->input_size, net->server);
+    ws_span_t input = {.bytes = peer->input, .size = peer->input_size};
+    ws_status_t status = ws_frame(&peer->message, &result, input, net->server);
     if (status == WS_INVALID)
         native_end(net, peer);
     if (status != WS_READY)
         return NET_EMPTY;
     tcp_consume(peer, result.consumed);
-    if (result.opcode == WS_CLOSE) {
-        if (peer->phase != SLOT_CLOSING &&
-            native_frame(net, peer, WS_CLOSE, result.bytes, result.size) != NET_OK) {
+    bool echo_close = result.opcode == WS_CLOSE && peer->phase != SLOT_CLOSING;
+    if (echo_close || result.opcode == WS_PING) {
+        uint8_t opcode = echo_close ? WS_CLOSE : WS_PONG;
+        ws_span_t payload = {.bytes = result.bytes, .size = result.size};
+        net_status_t sent = native_frame(net, peer, opcode, payload);
+        if (sent != NET_OK) {
             native_end(net, peer);
             return NET_EMPTY;
         }
+    }
+    if (result.opcode == WS_CLOSE) {
         peer->close_received = true;
         peer->phase = SLOT_CLOSING;
         peer->since = native_now();
-    } else if (result.opcode == WS_PING) {
-        if (native_frame(net, peer, WS_PONG, result.bytes, result.size) != NET_OK)
-            native_end(net, peer);
-    } else if (result.message && peer->phase == SLOT_OPEN) {
+    }
+    if (result.message && peer->phase == SLOT_OPEN) {
         *out = (net_event_t){.kind = NET_DATAGRAM, .peer = peer->peer, .size = peer->message.size};
         memcpy(out->bytes, peer->message.bytes, out->size);
         return NET_OK;

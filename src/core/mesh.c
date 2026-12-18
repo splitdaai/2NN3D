@@ -24,9 +24,13 @@ enum {
     MESH_GROWTH_FACTOR = 2,
     MESH_DECIMAL_BASE = 10,
     MESH_QUAD_CORNERS = 4,
-    MESH_UV_FLOATS = 2
+    MESH_UV_FLOATS = 2,
+    MESH_VECTOR_FLOATS = 3
 };
 
+#define MESH_FACE_SPACE " \t"
+
+/* Positive OBJ indices are one-based. Zero means an omitted UV or normal. */
 typedef struct {
     int32_t position;
     int32_t uv;
@@ -90,24 +94,25 @@ static mesh_status_t mesh_parse_record(mesh_parse_t *parse, size_t *out_consumed
 /* Parses one line. Unknown record types are skipped. */
 static mesh_status_t mesh_parse_line(mesh_parse_t *parse, const char *line);
 
-/* True when line begins with prefix. */
-static bool mesh_starts(const char *line, const char *prefix);
+/* Return the borrowed suffix after a matching prefix, or NULL. Both strings are required. */
+static const char *mesh_after_prefix(const char *line, const char *prefix);
 
-/* Appends one "vt u v" record. */
+/* Append the required UV pair. Reject missing fields or a full table. */
 static mesh_status_t mesh_parse_uv(mesh_parse_t *parse, const char *line);
 
-/* Appends one "vn x y z" record. */
-static mesh_status_t mesh_parse_normal(mesh_parse_t *parse, const char *line);
+/* Append a position or normal to a required table. Reject full tables or missing components. */
+static mesh_status_t mesh_append_vector(vec3_t *table, size_t capacity, size_t *count,
+                                        const char *components);
 
-/* Appends one "v x y z" record. */
-static mesh_status_t mesh_parse_position(mesh_parse_t *parse, const char *line);
-
-/* Appends a triangle or a quad from the corners after "f ".
- * Fails with MESH_ERR_PARSE on fewer than three or more than four corners. */
+/* Append one face from a required record suffix. Reject malformed triangles or quads.
+ * Forward capacity errors from the borrowed parse tables. */
 static mesh_status_t mesh_parse_face(mesh_parse_t *parse, const char *line);
 
-/* Next whitespace-delimited token. False at end of line. */
-static bool mesh_next_token(const char **cursor, char *token, size_t token_len);
+/* A comment can start only between corners. */
+static bool mesh_is_face_end(char next);
+
+/* Parse one borrowed nonempty corner up to its delimiter. Missing indices give MESH_ERR_PARSE. */
+static mesh_status_t mesh_parse_corner(mesh_key_t *out_key, const char *token, const char *end);
 
 /* Parses a positive decimal index, advancing the cursor to its delimiter. */
 static mesh_status_t mesh_read_index(int32_t *out, const char **cursor, int32_t maximum);
@@ -118,9 +123,6 @@ static bool mesh_is_position_valid(const mesh_parse_t *parse, int32_t position);
 /* Resolves a triangle's flat normal only if at least one corner needs it. */
 static mesh_status_t mesh_face_normal(const mesh_parse_t *parse, vec3_t *out,
                                       const mesh_key_t *keys);
-
-/* Parses the four OBJ corner forms. Zero marks an omitted attribute. */
-static mesh_status_t mesh_parse_corner(const char *token, mesh_key_t *out_key);
 
 /* Appends one triangle, deduplicating corners. */
 static mesh_status_t mesh_emit_triangle(mesh_parse_t *parse, const mesh_key_t *keys);
@@ -312,138 +314,118 @@ static mesh_status_t mesh_parse_record(mesh_parse_t *parse, size_t *out_consumed
 
 static mesh_status_t mesh_parse_line(mesh_parse_t *parse, const char *line)
 {
-    if (line[0] == '\0' || line[0] == '#' || line[0] == '\n')
-        return MESH_OK;
-    if (mesh_starts(line, "vt "))
-        return mesh_parse_uv(parse, line);
-    if (mesh_starts(line, "vn "))
-        return mesh_parse_normal(parse, line);
-    if (mesh_starts(line, "v "))
-        return mesh_parse_position(parse, line);
-    if (mesh_starts(line, "f "))
-        return mesh_parse_face(parse, line + 2);
+    assert(parse != NULL);
+    assert(line != NULL);
+    const char *uv = mesh_after_prefix(line, "vt ");
+    if (uv != NULL)
+        return mesh_parse_uv(parse, uv);
+    const char *normal = mesh_after_prefix(line, "vn ");
+    if (normal != NULL)
+        return mesh_append_vector(parse->normals, MESH_MAX_NORMALS, &parse->normal_count, normal);
+    const char *position = mesh_after_prefix(line, "v ");
+    if (position != NULL)
+        return mesh_append_vector(parse->positions, MESH_MAX_POSITIONS, &parse->position_count,
+                                  position);
+    const char *face = mesh_after_prefix(line, "f ");
+    if (face != NULL)
+        return mesh_parse_face(parse, face);
     return MESH_OK;
 }
 
-static bool mesh_starts(const char *line, const char *prefix)
+static const char *mesh_after_prefix(const char *line, const char *prefix)
 {
+    assert(line != NULL);
+    assert(prefix != NULL);
     size_t len = strlen(prefix);
-
-    return strncmp(line, prefix, len) == 0;
+    return strncmp(line, prefix, len) == 0 ? line + len : NULL;
 }
 
 static mesh_status_t mesh_parse_uv(mesh_parse_t *parse, const char *line)
 {
-    float u = 0.0f;
-    float v = 0.0f;
-
-    if (parse->uv_count >= (size_t)MESH_MAX_UVS)
+    assert(parse != NULL);
+    assert(line != NULL);
+    if (parse->uv_count >= MESH_MAX_UVS)
         return MESH_ERR_LIMIT;
-    if (sscanf(line, "vt %f %f", &u, &v) != 2)
+    float u = 0;
+    float v = 0;
+    int fields = sscanf(line, "%f %f", &u, &v);
+    if (fields != MESH_UV_FLOATS)
         return MESH_ERR_PARSE;
-    parse->uvs[parse->uv_count * (size_t)MESH_UV_FLOATS] = u;
-    parse->uvs[parse->uv_count * (size_t)MESH_UV_FLOATS + 1] = v;
+    size_t offset = parse->uv_count * MESH_UV_FLOATS;
+    parse->uvs[offset] = u;
+    parse->uvs[offset + 1] = v;
     parse->uv_count += 1;
     return MESH_OK;
 }
 
-static mesh_status_t mesh_parse_normal(mesh_parse_t *parse, const char *line)
+static mesh_status_t mesh_append_vector(vec3_t *table, size_t capacity, size_t *count,
+                                        const char *components)
 {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-
-    if (parse->normal_count >= (size_t)MESH_MAX_NORMALS)
+    assert(table != NULL && count != NULL);
+    assert(components != NULL && *count <= capacity);
+    if (*count == capacity)
         return MESH_ERR_LIMIT;
-    if (sscanf(line, "vn %f %f %f", &x, &y, &z) != 3)
+    float x = 0;
+    float y = 0;
+    float z = 0;
+    int fields = sscanf(components, "%f %f %f", &x, &y, &z);
+    if (fields != MESH_VECTOR_FLOATS)
         return MESH_ERR_PARSE;
-    parse->normals[parse->normal_count] = vec_make(x, y, z);
-    parse->normal_count += 1;
-    return MESH_OK;
-}
-
-static mesh_status_t mesh_parse_position(mesh_parse_t *parse, const char *line)
-{
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-
-    if (parse->position_count >= (size_t)MESH_MAX_POSITIONS)
-        return MESH_ERR_LIMIT;
-    if (sscanf(line, "v %f %f %f", &x, &y, &z) != 3)
-        return MESH_ERR_PARSE;
-    parse->positions[parse->position_count] = vec_make(x, y, z);
-    parse->position_count += 1;
+    table[*count] = vec_make(x, y, z);
+    *count += 1;
     return MESH_OK;
 }
 
 static mesh_status_t mesh_parse_face(mesh_parse_t *parse, const char *line)
 {
-    const char *cursor = line;
-    mesh_key_t keys[MESH_QUAD_CORNERS];
+    assert(parse != NULL);
+    assert(line != NULL);
+    mesh_key_t keys[MESH_QUAD_CORNERS] = {0};
+    const char *cursor = line + strspn(line, MESH_FACE_SPACE);
     size_t count = 0;
-    char token[MESH_LINE_BYTES];
-
-    while (mesh_next_token(&cursor, token, sizeof(token))) {
-        if (count >= (size_t)MESH_QUAD_CORNERS)
-            return MESH_ERR_PARSE;
-        MESH_TRY(mesh_parse_corner(token, &keys[count]));
-        count += 1;
+    for (; count < MESH_QUAD_CORNERS && !mesh_is_face_end(*cursor); ++count) {
+        const char *end = cursor + strcspn(cursor, MESH_FACE_SPACE "\r\n");
+        MESH_TRY(mesh_parse_corner(&keys[count], cursor, end));
+        cursor = end + strspn(end, MESH_FACE_SPACE);
     }
-    if (count < (size_t)MESH_TRIANGLE_CORNERS)
+    if (count < MESH_TRIANGLE_CORNERS || !mesh_is_face_end(*cursor))
         return MESH_ERR_PARSE;
     MESH_TRY(mesh_emit_triangle(parse, keys));
-    if (count < (size_t)MESH_QUAD_CORNERS)
+    if (count == MESH_TRIANGLE_CORNERS)
         return MESH_OK;
 
-    const mesh_key_t second[MESH_TRIANGLE_CORNERS] = { keys[0], keys[2], keys[3] };
+    const mesh_key_t second[] = {keys[0], keys[MESH_TRIANGLE_CORNERS - 1],
+                                 keys[MESH_QUAD_CORNERS - 1]};
     return mesh_emit_triangle(parse, second);
 }
 
-static bool mesh_next_token(const char **cursor, char *token, size_t token_len)
+static bool mesh_is_face_end(char next)
 {
-    const char *src = *cursor;
-    size_t count = 0;
-
-    assert(cursor != NULL);
-    assert(token != NULL);
-    assert(token_len > 1);
-    while (*src == ' ' || *src == '\t')
-        src++;
-    if (*src == '\0' || *src == '\n' || *src == '\r' || *src == '#') {
-        *cursor = src;
-        return false;
-    }
-    while (*src != '\0' && *src != ' ' && *src != '\t' && *src != '\n' && *src != '\r') {
-        if (count + 1 >= token_len)
-            return false;
-        token[count] = *src;
-        count += 1;
-        src += 1;
-    }
-    token[count] = '\0';
-    *cursor = src;
-    return true;
+    return next == '\0' || next == '\r' || next == '\n' || next == '#';
 }
 
-static mesh_status_t mesh_parse_corner(const char *token, mesh_key_t *out_key)
+static mesh_status_t mesh_parse_corner(mesh_key_t *out_key, const char *token, const char *end)
 {
+    assert(out_key != NULL);
+    assert(token != NULL && end != NULL && token < end);
     const char *cursor = token;
     *out_key = (mesh_key_t){0};
     MESH_TRY(mesh_read_index(&out_key->position, &cursor, MESH_MAX_POSITIONS));
-    if (*cursor == '\0')
+    if (cursor == end)
         return MESH_OK;
-    if (*cursor++ != '/')
+    if (*cursor != '/')
         return MESH_ERR_PARSE;
+    ++cursor;
     if (*cursor != '/') {
         MESH_TRY(mesh_read_index(&out_key->uv, &cursor, MESH_MAX_UVS));
-        if (*cursor == '\0')
+        if (cursor == end)
             return MESH_OK;
     }
-    if (*cursor++ != '/')
+    if (*cursor != '/')
         return MESH_ERR_PARSE;
+    ++cursor;
     MESH_TRY(mesh_read_index(&out_key->normal, &cursor, MESH_MAX_NORMALS));
-    return *cursor == '\0' ? MESH_OK : MESH_ERR_PARSE;
+    return cursor == end ? MESH_OK : MESH_ERR_PARSE;
 }
 
 static mesh_status_t mesh_read_index(int32_t *out, const char **cursor, int32_t maximum)
@@ -486,7 +468,9 @@ static mesh_status_t mesh_face_normal(const mesh_parse_t *parse, vec3_t *out,
 
 static mesh_status_t mesh_emit_triangle(mesh_parse_t *parse, const mesh_key_t *keys)
 {
-    if (parse->index_count + (size_t)MESH_TRIANGLE_CORNERS > (size_t)MESH_MAX_INDICES)
+    assert(parse != NULL && keys != NULL);
+    assert(parse->index_count <= MESH_MAX_INDICES);
+    if (parse->index_count + MESH_TRIANGLE_CORNERS > MESH_MAX_INDICES)
         return MESH_ERR_LIMIT;
     for (size_t i = 0; i < MESH_TRIANGLE_CORNERS; i++) {
         if (!mesh_is_position_valid(parse, keys[i].position))
@@ -494,15 +478,9 @@ static mesh_status_t mesh_emit_triangle(mesh_parse_t *parse, const mesh_key_t *k
     }
     vec3_t flat = vec_zero();
     MESH_TRY(mesh_face_normal(parse, &flat, keys));
-    /* Negative keys keep generated normals distinct across triangle boundaries. */
-    int32_t face_key = -(int32_t)(parse->index_count + 1);
     for (size_t corner = 0; corner < MESH_TRIANGLE_CORNERS; corner++) {
-        mesh_key_t key = keys[corner];
-        if (key.normal == 0)
-            key.normal = face_key;
-        uint32_t index = 0;
-        MESH_TRY(mesh_emit_corner(parse, &index, key, flat));
-        parse->indices[parse->index_count] = index;
+        uint32_t *index = &parse->indices[parse->index_count];
+        MESH_TRY(mesh_emit_corner(parse, index, keys[corner], flat));
         parse->index_count += 1;
     }
     return MESH_OK;
@@ -513,11 +491,12 @@ static mesh_status_t mesh_emit_corner(mesh_parse_t *parse, uint32_t *out_index, 
 {
     assert(parse != NULL && out_index != NULL);
     assert(parse->vertex_count <= (size_t)MESH_MAX_VERTICES);
-    bool shareable = mesh_is_shareable(key);
-    if (!mesh_is_position_valid(parse, key.position) || (size_t)key.uv > parse->uv_count ||
-        (shareable && (size_t)key.normal > parse->normal_count))
+    assert(mesh_is_position_valid(parse, key.position));
+    if ((size_t)key.uv > parse->uv_count || (size_t)key.normal > parse->normal_count)
         return MESH_ERR_PARSE;
-    if (shareable && mesh_find_variant(parse, out_index, key))
+    bool shareable = mesh_is_shareable(key);
+    bool found = shareable && mesh_find_variant(parse, out_index, key);
+    if (found)
         return MESH_OK;
     if (parse->vertex_count >= (size_t)MESH_MAX_VERTICES)
         return MESH_ERR_LIMIT;
@@ -531,7 +510,7 @@ static mesh_status_t mesh_emit_corner(mesh_parse_t *parse, uint32_t *out_index, 
 
 static bool mesh_is_shareable(mesh_key_t key)
 {
-    assert(key.normal != 0);
+    assert(key.normal >= 0);
     return key.normal > 0;
 }
 
@@ -571,7 +550,7 @@ static void mesh_link_variant(mesh_parse_t *parse, mesh_key_t key)
 static mesh_vertex_t mesh_make_vertex(const mesh_parse_t *parse, mesh_key_t key, vec3_t flat)
 {
     assert(mesh_is_position_valid(parse, key.position));
-    assert(key.normal < 0 || (size_t)key.normal <= parse->normal_count);
+    assert((size_t)key.normal <= parse->normal_count);
     assert((size_t)key.uv <= parse->uv_count);
     vec3_t position = parse->positions[(size_t)key.position - 1];
     vec3_t normal = key.normal > 0 ? parse->normals[key.normal - 1] : flat;

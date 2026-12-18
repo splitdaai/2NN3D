@@ -9,7 +9,8 @@
 
 enum { REPLAY_PRESS_BITS = 32 };
 
-_Static_assert((unsigned)INPUT_MAX_ACTIONS <= REPLAY_PRESS_BITS, "replay presses use one 32-bit mask");
+_Static_assert((unsigned)INPUT_MAX_ACTIONS <= REPLAY_PRESS_BITS,
+               "replay presses use one 32-bit mask");
 _Static_assert(sizeof(float) == sizeof(uint32_t) && FLT_RADIX == 2 &&
                FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128, "replay requires binary32 floats");
 

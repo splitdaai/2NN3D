@@ -63,6 +63,13 @@ typedef enum {
     GPU_DAY_OFF /* Use the original shadowed scene for the reference capture. */
 } gpu_day_case_t;
 
+typedef enum {
+    GPU_TIMER_CHECK_START,
+    GPU_TIMER_CHECK_FRESH,
+    GPU_TIMER_CHECK_DISCARD,
+    GPU_TIMER_CHECK_DONE
+} gpu_timer_check_t;
+
 typedef struct {
     uint8_t pixels[GPU_PIXELS][GPU_RGBA]; /* Bottom row first, as read from GL. */
 } gpu_frame_t;
@@ -103,6 +110,8 @@ struct game {
     gpu_frame_t candidate;
     perf_t perf;
     uint64_t last_present_ns;
+    gpu_timer_check_t timer_check;
+    size_t timer_check_frames;
     vec3_t overlay_vertices[GPU_OVERLAY_VERTICES];
     bool strict;
     bool write_golden;
@@ -136,6 +145,10 @@ size_t gpu_count_msaa_objects(render_msaa_t target);
 /* Draws the same fixed view as gpu_capture, without a synchronous readback. */
 gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
 
+/* Advances timer assertions by one callback on the borrowed game fixture.
+ * Returns GPU_ERR_RUN if results do not arrive within the callback limit. */
+gpu_status_t gpu_check_timer(game_t *game);
+
 /* Move the block up-light until scene_update restores its pose.
  * Missing fixture resources return GPU_ERR_SCENE. */
 gpu_status_t gpu_raise_block(game_t *game);
@@ -154,6 +167,9 @@ gpu_status_t gpu_check_material(game_t *game);
 
 /* Check normal mapping on skinned, opaque or blended GGX surfaces sharing one albedo. */
 gpu_status_t gpu_check_mapped(game_t *game);
+
+/* Compare rendered PNGs from file and memory and verify bounded memory decoding. */
+gpu_status_t gpu_check_texture_memory(game_t *game);
 
 /* Check texture transfer, exposure, tone curves and the forced 8-bit fallback. */
 gpu_status_t gpu_check_output(game_t *game);

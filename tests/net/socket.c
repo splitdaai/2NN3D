@@ -1,5 +1,6 @@
 /* A client and server exercise the public carrier API on ephemeral localhost ports. */
 
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,21 @@ enum {
 };
 #define TEST_ORIGIN "http://localhost"
 
+static const uint8_t TEST_PAYLOAD[NET_DATAGRAM_BYTES] = {0, 0xff, 0, 7};
+
+/* The client expects the full echo first, then the empty echo, then a close. */
+typedef struct {
+    bool received;
+    bool empty_received;
+    bool client_closed;
+    bool server_closed;
+    net_peer_t server_peer;
+} echo_t;
+
+/* Advance the borrowed client by one event. Reject unexpected replies or transport errors. */
+static bool echo_client(echo_t *echo, net_t *client);
+/* Echo one datagram on the borrowed server. Record the connection and close events. */
+static bool echo_server(echo_t *echo, net_t *server);
 /* Echoes each game datagram while checking the client sees the same payload. */
 static bool round_trip(net_carrier_t carrier, const char *host);
 /* Responds to an independent WebSocket server until it completes a clean close. */
@@ -57,47 +73,24 @@ static bool round_trip(net_carrier_t carrier, const char *host)
                            .origin = TEST_ORIGIN,
                            .origins = origins,
                            .origin_count = 1};
-    net_t *server = NULL, *client = NULL;
+    net_t *server = NULL;
+    net_t *client = NULL;
     uint16_t port = 0;
     bool ok = net_listen(&server, &port, &config) == NET_OK;
     config.port = port;
     ok = ok && net_connect(&client, &config) == NET_OK;
-    bool received = false, empty_received = false, client_closed = false, server_closed = false;
-    net_event_t event = {0};
-    net_peer_t server_peer = {0};
-    uint8_t expected[NET_DATAGRAM_BYTES] = {0, 0xff, 0, 7};
-    for (size_t n = 0; n < TEST_POLLS && ok && !client_closed; n++) {
-        net_status_t status = net_poll(client, &event);
-        if (status == NET_OK && event.kind == NET_CONNECTED)
-            ok = net_send(client, event.peer, expected, sizeof(expected)) == NET_OK;
-        else if (status == NET_OK && event.kind == NET_DATAGRAM) {
-            if (received) {
-                empty_received = event.size == 0;
-                ok = empty_received && net_disconnect(client, event.peer) == NET_OK;
-            } else {
-                received = event.size == sizeof(expected) &&
-                           memcmp(expected, event.bytes, event.size) == 0;
-                ok = received && net_send(client, event.peer, NULL, 0) == NET_OK;
-            }
-        } else if (status == NET_OK && event.kind == NET_DISCONNECTED)
-            client_closed = true;
-        else if (status != NET_EMPTY && status != NET_AGAIN)
-            ok = false;
-        status = net_poll(server, &event);
-        if (status == NET_OK && event.kind == NET_CONNECTED)
-            server_peer = event.peer;
-        else if (status == NET_OK && event.kind == NET_DATAGRAM)
-            ok = ok && net_send(server, event.peer, event.bytes, event.size) == NET_OK;
-        else if (status == NET_OK && event.kind == NET_DISCONNECTED)
-            server_closed = true;
-        else if (status != NET_EMPTY && status != NET_AGAIN)
-            ok = false;
+    echo_t echo = {0};
+    for (size_t n = 0; n < TEST_POLLS && ok && !echo.client_closed; n++) {
+        ok = echo_client(&echo, client) && echo_server(&echo, server);
         pause_poll();
     }
-    if (carrier == NET_WEBSOCKET && !server_closed && net_poll(server, &event) == NET_OK)
-        server_closed = event.kind == NET_DISCONNECTED;
-    ok = ok && received && empty_received && client_closed && server_peer.id != 0 &&
-         (carrier == NET_UDP || server_closed);
+    if (ok && carrier == NET_WEBSOCKET && !echo.server_closed) {
+        net_event_t event = {0};
+        net_status_t status = net_poll(server, &event);
+        echo.server_closed = status == NET_OK && event.kind == NET_DISCONNECTED;
+    }
+    ok = ok && echo.received && echo.empty_received && echo.client_closed &&
+         echo.server_peer.id != 0 && (carrier == NET_UDP || echo.server_closed);
     net_destroy(client);
     net_destroy(server);
     if (ok && carrier == NET_WEBSOCKET) {
@@ -110,6 +103,50 @@ static bool round_trip(net_carrier_t carrier, const char *host)
     printf("%s %s echo and disconnect %s\n", host, carrier == NET_UDP ? "UDP" : "WebSocket",
            ok ? "passed" : "failed");
     return ok;
+}
+
+static bool echo_client(echo_t *echo, net_t *client)
+{
+    assert(echo != NULL);
+    assert(client != NULL);
+    net_event_t event = {0};
+    net_status_t status = net_poll(client, &event);
+    if (status != NET_OK)
+        return status == NET_EMPTY || status == NET_AGAIN;
+    if (event.kind == NET_CONNECTED)
+        return net_send(client, event.peer, TEST_PAYLOAD, sizeof(TEST_PAYLOAD)) == NET_OK;
+    if (event.kind == NET_DISCONNECTED) {
+        echo->client_closed = true;
+        return true;
+    }
+    if (event.kind != NET_DATAGRAM)
+        return false;
+    if (echo->received) {
+        echo->empty_received = event.size == 0;
+        return echo->empty_received && net_disconnect(client, event.peer) == NET_OK;
+    }
+    echo->received = event.size == sizeof(TEST_PAYLOAD) &&
+                     memcmp(TEST_PAYLOAD, event.bytes, event.size) == 0;
+    return echo->received && net_send(client, event.peer, NULL, 0) == NET_OK;
+}
+
+static bool echo_server(echo_t *echo, net_t *server)
+{
+    assert(echo != NULL);
+    assert(server != NULL);
+    net_event_t event = {0};
+    net_status_t status = net_poll(server, &event);
+    if (status != NET_OK)
+        return status == NET_EMPTY || status == NET_AGAIN;
+    if (event.kind == NET_DATAGRAM)
+        return net_send(server, event.peer, event.bytes, event.size) == NET_OK;
+    if (event.kind == NET_CONNECTED)
+        echo->server_peer = event.peer;
+    else if (event.kind == NET_DISCONNECTED)
+        echo->server_closed = true;
+    else
+        return false;
+    return true;
 }
 
 static bool join_server(uint16_t port)

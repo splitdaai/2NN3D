@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <string.h>
 
+#include "utf8.h"
 #include "ws.h"
 
 enum {
@@ -14,91 +15,118 @@ enum {
     WS_BITS = 8,
     WS_SHORT = 2,
     WS_LONG = 8,
-    WS_BASE = 2
+    WS_CLOSE_NORMAL = 1000,
+    WS_CLOSE_RESERVED = 1004,
+    WS_CLOSE_NO_STATUS = 1005,
+    WS_CLOSE_ABNORMAL = 1006,
+    WS_CLOSE_LAST_STANDARD = 1014,
+    WS_CLOSE_FIRST_REGISTERED = 3000,
+    WS_CLOSE_LAST_PRIVATE = 4999
 };
 
-/* Reads the canonical RFC length before any payload access. */
-static ws_status_t ws_length(uint64_t *out, size_t *header, const uint8_t *bytes, size_t size);
-/* Validates a close code and the UTF-8 reason if present. */
-static bool ws_close_valid(const uint8_t *bytes, size_t size);
-/* Returns true for complete, shortest-form Unicode scalar sequences. */
-static bool ws_utf8(const uint8_t *bytes, size_t size);
+/* Check two required frame bytes against the expected frame state. */
+static bool ws_is_header_valid(const uint8_t *bytes, bool masked, bool fragmented);
 
-ws_status_t ws_frame(ws_message_t *message, ws_result_t *out, const uint8_t *bytes, size_t size,
-                     bool masked)
+/* Read a borrowed frame's length into required outputs. Report incomplete or invalid input. */
+static ws_status_t ws_length(uint64_t *out, size_t *header, ws_span_t input);
+
+/* Copy a borrowed payload to required storage. A NULL key leaves bytes unchanged. */
+static void ws_copy_payload(uint8_t *out, ws_span_t payload, const uint8_t *key);
+
+/* Check the code of a borrowed close payload, including any UTF-8 reason. */
+static bool ws_is_close_valid(const uint8_t *bytes, size_t size);
+
+ws_status_t ws_frame(ws_message_t *message, ws_result_t *out, ws_span_t input, bool masked)
 {
-    if (size < WS_BASE)
+    assert(message && out);
+    assert(input.bytes || !input.size);
+    if (input.size < WS_BASE)
         return WS_MORE;
-    bool fin = (bytes[0] & WS_FIN) != 0;
-    uint8_t op = bytes[0] & WS_OPCODE;
-    bool control = op >= WS_CLOSE;
-    if ((bytes[0] & WS_RSV) || ((bytes[1] & WS_FIN) != 0) != masked ||
-        (control && (!fin || op > WS_PONG)) ||
-        (!control && op != (message->fragmented ? WS_CONTINUE : WS_BINARY)))
+    const uint8_t *bytes = input.bytes;
+    if (!ws_is_header_valid(bytes, masked, message->fragmented))
         return WS_INVALID;
+    uint8_t opcode = bytes[0] & WS_OPCODE;
+    bool control = opcode >= WS_CLOSE;
     uint64_t length = 0;
     size_t header = 0;
-    ws_status_t status = ws_length(&length, &header, bytes, size);
+    ws_status_t status = ws_length(&length, &header, input);
     if (status != WS_READY)
         return status;
     size_t used = !control && message->fragmented ? message->size : 0;
     if (length > (control ? WS_CONTROL_BYTES : NET_DATAGRAM_BYTES - used))
         return WS_INVALID;
-    const uint8_t *key = bytes + header;
+    const uint8_t *key = masked ? bytes + header : NULL;
     header += masked ? WS_MASK_BYTES : 0;
-    if (size < header + length)
+    if (input.size < header + length)
         return WS_MORE;
-    *out = (ws_result_t){.opcode = op, .consumed = header + (size_t)length};
+    *out = (ws_result_t){.opcode = opcode, .consumed = header + (size_t)length};
     uint8_t *dest = control ? out->bytes : message->bytes + used;
-    for (size_t i = 0; i < length; i++)
-        dest[i] = bytes[header + i] ^ (masked ? key[i % WS_MASK_BYTES] : 0);
+    ws_span_t payload = {.bytes = bytes + header, .size = (size_t)length};
+    ws_copy_payload(dest, payload, key);
     if (control) {
         out->size = (size_t)length;
-        return op == WS_CLOSE && !ws_close_valid(dest, out->size) ? WS_INVALID : WS_READY;
+        return opcode == WS_CLOSE && !ws_is_close_valid(dest, out->size) ? WS_INVALID : WS_READY;
     }
-    message->size = used + (size_t)length;
+    bool fin = (bytes[0] & WS_FIN) != 0;
+    message->size = used + payload.size;
     message->fragmented = !fin;
     out->message = fin;
     return WS_READY;
 }
 
-size_t ws_write(uint8_t *out, uint8_t opcode, const uint8_t *bytes, size_t size,
-                const uint8_t *mask)
+size_t ws_write(uint8_t *out, uint8_t opcode, ws_span_t payload, const uint8_t *mask)
 {
-    assert(size <= NET_DATAGRAM_BYTES && out != NULL);
+    assert(out != NULL);
+    assert(payload.size <= NET_DATAGRAM_BYTES);
+    size_t size = payload.size;
     out[0] = WS_FIN | opcode;
     size_t header = WS_BASE;
     if (size <= WS_CONTROL_BYTES) {
         out[1] = (uint8_t)size;
     } else {
         out[1] = WS_EXT16;
-        out[header++] = (uint8_t)(size >> WS_BITS);
-        out[header++] = (uint8_t)size;
+        out[header] = (uint8_t)(size >> WS_BITS);
+        out[header + 1] = (uint8_t)size;
+        header += WS_SHORT;
     }
     if (mask != NULL) {
-        out[1] |= WS_FIN;
+        out[1] |= WS_MASK_FLAG;
         memcpy(out + header, mask, WS_MASK_BYTES);
         header += WS_MASK_BYTES;
     }
-    for (size_t i = 0; i < size; i++)
-        out[header + i] = bytes[i] ^ (mask == NULL ? 0 : mask[i % WS_MASK_BYTES]);
+    ws_copy_payload(out + header, payload, mask);
     return header + size;
 }
 
-static ws_status_t ws_length(uint64_t *out, size_t *header, const uint8_t *bytes, size_t size)
+static bool ws_is_header_valid(const uint8_t *bytes, bool masked, bool fragmented)
 {
-    uint8_t tag = bytes[1] & WS_EXT64;
+    assert(bytes != NULL);
+    bool has_mask = (bytes[1] & WS_MASK_FLAG) != 0;
+    if ((bytes[0] & WS_RSV) || has_mask != masked)
+        return false;
+    uint8_t opcode = bytes[0] & WS_OPCODE;
+    if (opcode >= WS_CLOSE)
+        return (bytes[0] & WS_FIN) && opcode <= WS_PONG;
+    return opcode == (fragmented ? WS_CONTINUE : WS_BINARY);
+}
+
+static ws_status_t ws_length(uint64_t *out, size_t *header, ws_span_t input)
+{
+    assert(out && header);
+    assert(input.bytes && input.size >= WS_BASE);
+    uint8_t tag = input.bytes[1] & WS_EXT64;
     *header = WS_BASE;
     if (tag < WS_EXT16) {
         *out = tag;
         return WS_READY;
     }
     size_t width = tag == WS_EXT16 ? WS_SHORT : WS_LONG;
-    if (size < WS_BASE + width)
+    if (input.size < WS_BASE + width)
         return WS_MORE;
     uint64_t value = 0;
-    for (size_t i = 0; i < width; i++)
-        value = (value << WS_BITS) | bytes[WS_BASE + i];
+    for (size_t i = 0; i < width; i++) {
+        value = (value << WS_BITS) | input.bytes[WS_BASE + i];
+    }
     if (value < WS_EXT16 || (width == WS_LONG && (value <= UINT16_MAX || value > INT64_MAX)))
         return WS_INVALID;
     *header += width;
@@ -106,36 +134,27 @@ static ws_status_t ws_length(uint64_t *out, size_t *header, const uint8_t *bytes
     return WS_READY;
 }
 
-static bool ws_close_valid(const uint8_t *bytes, size_t size)
+static void ws_copy_payload(uint8_t *out, ws_span_t payload, const uint8_t *key)
 {
-    if (size < WS_SHORT)
-        return size == 0;
-    unsigned code = ((unsigned)bytes[0] << WS_BITS) | bytes[1];
-    if (code < 1000 || code == 1004 || code == 1005 || code == 1006 ||
-        (code > 1014 && code < 3000) || code > 4999)
-        return false;
-    return ws_utf8(bytes + WS_SHORT, size - WS_SHORT);
+    assert(out != NULL);
+    assert(payload.bytes || !payload.size);
+    for (size_t i = 0; i < payload.size; ++i) {
+        uint8_t mask = key ? key[i % WS_MASK_BYTES] : 0;
+        out[i] = payload.bytes[i] ^ mask;
+    }
 }
 
-static bool ws_utf8(const uint8_t *bytes, size_t size)
+static bool ws_is_close_valid(const uint8_t *bytes, size_t size)
 {
-    for (size_t i = 0; i < size;) {
-        unsigned a = bytes[i++];
-        if (a < 0x80)
-            continue;
-        if (a < 0xc2 || a > 0xf4)
-            return false;
-        size_t tail = a < 0xe0 ? 1u : (a < 0xf0 ? 2u : 3u);
-        if (size - i < tail)
-            return false;
-        unsigned b = bytes[i];
-        if ((a == 0xe0 && b < 0xa0) || (a == 0xed && b > 0x9f) || (a == 0xf0 && b < 0x90) ||
-            (a == 0xf4 && b > 0x8f))
-            return false;
-        for (size_t j = 0; j < tail; j++) {
-            if ((bytes[i++] & 0xc0) != 0x80)
-                return false;
-        }
-    }
-    return true;
+    assert(bytes != NULL);
+    assert(size <= WS_CONTROL_BYTES);
+    if (size < WS_SHORT)
+        return size == 0;
+    uint32_t code = ((uint32_t)bytes[0] << WS_BITS) | bytes[1];
+    if (code < WS_CLOSE_NORMAL || code == WS_CLOSE_RESERVED || code == WS_CLOSE_NO_STATUS ||
+        code == WS_CLOSE_ABNORMAL || code > WS_CLOSE_LAST_PRIVATE)
+        return false;
+    if (code > WS_CLOSE_LAST_STANDARD && code < WS_CLOSE_FIRST_REGISTERED)
+        return false;
+    return utf8_is_valid(bytes + WS_SHORT, size - WS_SHORT);
 }

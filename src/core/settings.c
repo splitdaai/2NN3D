@@ -4,15 +4,13 @@
 #include <string.h>
 
 #include "nn3d/settings.h"
+#include "utf8.h"
 
 enum {
     SETTINGS_FIRST_PRINTABLE = 32,
     SETTINGS_DELETE_BYTE = 127,
     SETTINGS_SEPARATORS = 2,
-    SETTINGS_CRLF_BYTES = 2,
-    SETTINGS_UTF8_PREFIX_BYTES = 2,
-    SETTINGS_CONTINUATION_MIN = 0x80,
-    SETTINGS_CONTINUATION_MAX = 0xbf
+    SETTINGS_CRLF_BYTES = 2
 };
 
 #define SETTINGS_VERSION_KEY "version"
@@ -25,26 +23,14 @@ typedef struct {
     size_t size;
 } settings_input_t;
 
-/* Restricted second bytes rule out overlong forms, surrogates and values above U+10FFFF.
- * The remaining bytes must all be ordinary continuations. */
-typedef struct {
-    uint8_t first_min;
-    uint8_t first_max;
-    uint8_t second_min;
-    uint8_t second_max;
-    size_t remaining;
-} settings_range_t;
-
 /* Accept a non-empty unreserved key with portable spelling. */
 static bool settings_is_key(const char *key);
 /* Find a known key in a validated table, or NULL for a key the game ignores. */
 static const settings_field_t *settings_find(settings_schema_t schema, const char *key);
 /* Reject missing field data and duplicate destinations. */
 static bool settings_is_schema_valid(settings_schema_t schema);
-/* Count bytes in a non-ASCII scalar in terminated text, or zero for a malformed sequence. */
-static size_t settings_scalar_bytes(const uint8_t *text);
-/* Require well-formed UTF-8 without ASCII controls before passing text to a game. */
-static bool settings_is_printable(const char *value);
+/* True for a required borrowed UTF-8 value free of ASCII controls. Exclude its terminator. */
+static bool settings_is_printable(const char *value, size_t size);
 /* Distinguish an unsupported version number from a malformed header. */
 static settings_status_t settings_header(const char *line);
 /* Validate a key and value or commit them after a successful validation pass. */
@@ -138,51 +124,16 @@ static bool settings_is_schema_valid(settings_schema_t schema)
     return true;
 }
 
-static size_t settings_scalar_bytes(const uint8_t *text)
+static bool settings_is_printable(const char *value, size_t size)
 {
-    static const settings_range_t ranges[] = {
-        {0xc2, 0xdf, 0x80, 0xbf, 0},
-        {0xe0, 0xe0, 0xa0, 0xbf, 1},
-        {0xe1, 0xec, 0x80, 0xbf, 1},
-        {0xed, 0xed, 0x80, 0x9f, 1},
-        {0xee, 0xef, 0x80, 0xbf, 1},
-        {0xf0, 0xf0, 0x90, 0xbf, 2},
-        {0xf1, 0xf3, 0x80, 0xbf, 2},
-        {0xf4, 0xf4, 0x80, 0x8f, 2}
-    };
-    assert(text && *text >= SETTINGS_CONTINUATION_MIN);
-    const size_t count = sizeof(ranges) / sizeof(ranges[0]);
-    size_t i = 0;
-    while (i < count && text[0] > ranges[i].first_max)
-        ++i;
-    if (i == count || text[0] < ranges[i].first_min)
-        return 0;
-    const settings_range_t *range = &ranges[i];
-    if (text[1] < range->second_min || text[1] > range->second_max)
-        return 0;
-    /* A premature terminator fails the current byte check before we look any further. */
-    size_t bytes = SETTINGS_UTF8_PREFIX_BYTES;
-    for (size_t n = 0; n < range->remaining; ++n) {
-        if (text[bytes] < SETTINGS_CONTINUATION_MIN || text[bytes] > SETTINGS_CONTINUATION_MAX)
-            return 0;
-        ++bytes;
-    }
-    return bytes;
-}
-
-static bool settings_is_printable(const char *value)
-{
-    assert(value);
-    const uint8_t *p = (const uint8_t *)value;
-    while (*p) {
-        if (*p < SETTINGS_FIRST_PRINTABLE || *p == SETTINGS_DELETE_BYTE)
+    assert(value != NULL);
+    assert(size <= SETTINGS_LINE_MAX);
+    const uint8_t *bytes = (const uint8_t *)value;
+    for (size_t i = 0; i < size; ++i) {
+        if (bytes[i] < SETTINGS_FIRST_PRINTABLE || bytes[i] == SETTINGS_DELETE_BYTE)
             return false;
-        size_t bytes = *p < SETTINGS_CONTINUATION_MIN ? 1 : settings_scalar_bytes(p);
-        if (!bytes)
-            return false;
-        p += bytes;
     }
-    return true;
+    return utf8_is_valid(bytes, size);
 }
 
 static settings_status_t settings_header(const char *line)
@@ -207,14 +158,15 @@ static settings_status_t settings_entry(settings_schema_t schema, char *line, bo
         return SETTINGS_ERR_LINE;
     *separator = 0;
     const char *value = separator + 1;
-    if (!settings_is_key(line) || !settings_is_printable(value))
+    size_t length = strlen(value);
+    if (!settings_is_key(line) || !settings_is_printable(value, length))
         return SETTINGS_ERR_LINE;
     const settings_field_t *field = settings_find(schema, line);
     if (!field)
         return SETTINGS_OK;
 
     const settings_rule_t *rule = field->rule;
-    size_t bytes = strlen(value) + 1;
+    size_t bytes = length + 1;
     if (bytes > field->capacity)
         return SETTINGS_ERR_LIMIT;
     if (commit)
@@ -274,7 +226,8 @@ static settings_status_t settings_measure(size_t *bytes, const settings_field_t 
     size_t value = strlen(field->value);
     if (value > SETTINGS_LINE_MAX - key - 1)
         return SETTINGS_ERR_LIMIT;
-    if (!settings_is_printable(field->value) || (rule->is_valid && !rule->is_valid(field->value)))
+    if (!settings_is_printable(field->value, value) ||
+        (rule->is_valid && !rule->is_valid(field->value)))
         return SETTINGS_ERR_VALUE;
     *bytes = key + value + SETTINGS_SEPARATORS;
     return SETTINGS_OK;

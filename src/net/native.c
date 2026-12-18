@@ -291,28 +291,32 @@ static native_peer_t *native_find(native_net_t *net, net_peer_t peer)
 
 static net_status_t native_send(net_t *base, net_peer_t peer, const uint8_t *bytes, size_t size)
 {
+    assert(base != NULL);
     native_net_t *net = (native_net_t *)base;
-    native_peer_t *p = native_find(net, peer);
-    if (p == NULL)
+    native_peer_t *slot = native_find(net, peer);
+    if (slot == NULL)
         return NET_ERR_PEER;
-    return net->config.carrier == NET_UDP ? native_udp_send(net, p, bytes, size)
-                                          : native_frame(net, p, WS_BINARY, bytes, size);
+    if (net->config.carrier == NET_UDP)
+        return native_udp_send(net, slot, bytes, size);
+    ws_span_t payload = {.bytes = bytes, .size = size};
+    return native_frame(net, slot, WS_BINARY, payload);
 }
 
 static net_status_t native_disconnect(net_t *base, net_peer_t peer)
 {
+    assert(base != NULL);
     native_net_t *net = (native_net_t *)base;
-    native_peer_t *p = native_find(net, peer);
-    if (p == NULL)
+    native_peer_t *slot = native_find(net, peer);
+    if (slot == NULL)
         return NET_ERR_PEER;
     if (net->config.carrier == NET_UDP) {
-        native_end(net, p);
+        native_end(net, slot);
         return NET_OK;
     }
-    net_status_t status = native_frame(net, p, WS_CLOSE, NULL, 0);
+    net_status_t status = native_frame(net, slot, WS_CLOSE, (ws_span_t){0});
     if (status == NET_OK) {
-        p->phase = SLOT_CLOSING;
-        p->since = native_now();
+        slot->phase = SLOT_CLOSING;
+        slot->since = native_now();
     }
     return status;
 }

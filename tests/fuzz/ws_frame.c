@@ -4,18 +4,21 @@
 
 #include "ws.h"
 
+/* libFuzzer supplies the entry point name, return type and borrowed input. */
 int LLVMFuzzerTestOneInput(const uint8_t *bytes, size_t size)
 {
     ws_message_t message = {0};
-    bool masked = size >= 2 && (bytes[1] & 0x80) != 0;
-    while (size != 0) {
+    bool masked = size >= WS_BASE && (bytes[1] & WS_MASK_FLAG) != 0;
+    ws_span_t input = {.bytes = bytes, .size = size};
+    while (input.size != 0) {
         ws_result_t out = {0};
-        if (ws_frame(&message, &out, bytes, size, masked) != WS_READY)
+        ws_status_t status = ws_frame(&message, &out, input, masked);
+        if (status != WS_READY)
             break;
-        if (out.consumed == 0 || out.consumed > size || message.size > NET_DATAGRAM_BYTES)
+        if (out.consumed == 0 || out.consumed > input.size || message.size > NET_DATAGRAM_BYTES)
             abort();
-        bytes += out.consumed;
-        size -= out.consumed;
+        input.bytes += out.consumed;
+        input.size -= out.consumed;
     }
     return 0;
 }

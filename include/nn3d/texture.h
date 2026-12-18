@@ -58,6 +58,14 @@ texture_status_t texture_upload_rgba(texture_t *out_texture, texture_rgba8_t ima
 texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
                                  texture_space_t space);
 
+/* Decode one bounded encoded image and upload it like texture_load_2d.
+ * The input bytes are borrowed for the call. Returns TEXTURE_ERR_ARG for an
+ * invalid argument, TEXTURE_ERR_DECODE for unrecognized or corrupt bytes,
+ * TEXTURE_ERR_LIMIT for oversized inputs or unsupported dimensions, or
+ * TEXTURE_ERR_GL if the device refuses the texture. */
+texture_status_t texture_load_2d_memory(texture_t *out_texture, const void *data, size_t bytes,
+                                        texture_space_t space);
+
 /* Loads six image files as a cubemap. Order is +X, -X, +Y, -Y, +Z, -Z.
  * paths holds TEXTURE_CUBE_FACES strings. Failure modes match texture_load_2d.
  * Fails with TEXTURE_ERR_ARG when paths is NULL. */

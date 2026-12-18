@@ -44,6 +44,15 @@ game_status_t game_frame(game_t *game)
 {
     if (game == NULL)
         return GAME_ERR;
+    if (game->timer_check != GPU_TIMER_CHECK_DONE) {
+        gpu_status_t timer = gpu_check_timer(game);
+        if (timer != GPU_OK) {
+            fprintf(stderr, "FAIL GPU timer flags (phase %d, status %d)\n",
+                    game->timer_check, timer);
+            return GAME_ERR;
+        }
+        return GAME_OK;
+    }
     if (game->perf.count == 0 && gpu_regression_checks(game) != GAME_OK)
         return GAME_ERR;
     gpu_status_t status = gpu_profile_frame(game);

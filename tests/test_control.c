@@ -71,6 +71,20 @@ typedef struct {
     size_t steps;
 } control_test_frame_t;
 
+/* Position advances only on fixed steps. Every frame supplies fresh mouse motion. */
+typedef struct {
+    bool step;
+    float position_x;
+    float alpha;
+    float expected_x;
+} control_look_frame_t;
+
+static const control_look_frame_t CONTROL_LOOK_FRAMES[] = {
+    {.step = true, .position_x = 8, .alpha = 0.25f, .expected_x = 2},
+    {.step = false, .position_x = 8, .alpha = 0.75f, .expected_x = 6},
+    {.step = true, .position_x = 16, .alpha = 0, .expected_x = 8}
+};
+
 /* Controller cases run serially and initialize the rig on each use. Keep its
  * scene and physics world off the WebAssembly test stack. */
 static control_rig_t test_control_fixture;
@@ -611,28 +625,23 @@ static void test_control_between_steps(void)
         test_control_rig_deinit(rig);
         return;
     }
-    static const struct {
-        bool step;
-        float position_x;
-        float alpha;
-        float expected_x;
-    } frames[] = {{true, 8, 0.25f, 2}, {false, 8, 0.75f, 6}, {true, 16, 0, 8}};
-    for (size_t i = 0; i < sizeof(frames) / sizeof(frames[0]); i++) {
-        if (frames[i].step) {
+    for (size_t i = 0; i < sizeof(CONTROL_LOOK_FRAMES) / sizeof(CONTROL_LOOK_FRAMES[0]); i++) {
+        control_look_frame_t frame = CONTROL_LOOK_FRAMES[i];
+        if (frame.step) {
             scene_status_t saved = scene_snapshot(&rig->scene);
-            vec3_t next = vec_make(frames[i].position_x, 0, 0);
+            vec3_t next = vec_make(frame.position_x, 0, 0);
             scene_status_t moved = scene_set_position(&rig->scene, rig->node, next);
             test_check(saved == SCENE_OK && moved == SCENE_OK, "fixed-step endpoints");
         }
         input_feed_motion(&rig->input, (input_motion_t){ .delta_x = 10 });
         control_status_t look = control_look(&rig->control);
-        scene_status_t status = scene_interpolate(&rig->scene, &test_control_view, frames[i].alpha);
+        scene_status_t status = scene_interpolate(&rig->scene, &test_control_view, frame.alpha);
         test_check(look == CONTROL_OK && status == SCENE_OK, "mouse frame presentation");
         float yaw = -(float)(i + 1) * 10 * CONTROL_TEST_TUNING.yaw_per_px;
         vec3_t expected = mat_forward(mat_rotate_y(yaw));
         test_check(test_near_vec(mat_forward(test_control_view.nodes[rig->node].world), expected),
                    "each mouse delta is visible in full on this frame");
-        test_check(test_near(test_control_view.nodes[rig->node].position.x, frames[i].expected_x),
+        test_check(test_near(test_control_view.nodes[rig->node].position.x, frame.expected_x),
                    "look preserves position history");
         input_end_frame(&rig->input);
     }

@@ -3,6 +3,14 @@ the base path, clock and user files. `entry.c` implements SDL3's main callbacks,
 into the game's `input_t`, and calls the four `game_*` functions. It builds as `nn3d_main` so
 tests and tools can keep their own `main`.
 
+## Shipped asset packs
+
+Use `host_base_path` and `path_join` to locate an
+[asset pack](../../README.md#loading-an-asset-pack) beside the native executable.
+On the web, preload the pack or fetch it during Emscripten's `preRun` and hold startup
+until it is staged in the virtual filesystem. The game can then open the staged path
+with the same file API as on native builds.
+
 ## User files
 
 Pass stable organisation and application names to [`host_user_path`](../../include/nn3d/host.h).

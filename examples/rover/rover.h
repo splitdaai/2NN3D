@@ -9,6 +9,7 @@
 #include "nn3d/menu.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
+#include "nn3d/quality.h"
 #include "nn3d/timestep.h"
 #include "nn3d/window.h"
 #include "turf.h"
@@ -78,6 +79,8 @@ typedef struct {
     scene_detail_t crate_detail; /* Borrowed by presentation only. */
     bool lean_lod;
     float render_alpha;
+    quality_t quality;
+    uint64_t quality_prev_ns; /* Start of the previous measured scene. */
     bool show_impacts;
     nn_ref_t gate_node; /* The preview owns this root and its trigger while enabled. */
     nn_ref_t gate_body;

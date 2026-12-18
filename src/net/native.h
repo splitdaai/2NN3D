@@ -70,7 +70,9 @@ void native_accept(native_net_t *net);
 bool native_request(native_net_t *net, native_peer_t *peer);
 /* Services one peer's TCP connection, upgrade and frames. */
 net_status_t native_tcp_poll(native_net_t *net, native_peer_t *peer, net_event_t *event);
-/* Sends or finishes buffering one frame. A busy peer drops new datagrams. */
-net_status_t native_frame(native_net_t *net, native_peer_t *peer, uint8_t op, const uint8_t *bytes,
-                          size_t size);
-#endif
+/* Send or buffer a borrowed frame on a required active peer. Return NET_DROPPED when busy
+ * or NET_ERR_IO on failure. The network owns the peer. */
+net_status_t native_frame(native_net_t *net, native_peer_t *peer, uint8_t opcode,
+                          ws_span_t payload);
+
+#endif /* NN_NATIVE_H */

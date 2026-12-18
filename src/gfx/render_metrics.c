@@ -27,7 +27,11 @@ static void render_count_draw(renderer_t *renderer, mesh_t mesh, size_t count);
 static void render_timer_probe(render_timer_t *timer);
 
 /* Discard every pending interval on WebGL disjoint, otherwise poll just this query. */
-static void render_timer_poll(renderer_t *renderer, render_timer_t *timer);
+static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer);
+
+/* Polls a timer, returns whether another interval started, and reports freshness separately. */
+static bool render_measure_start(renderer_t *renderer, render_timer_t *timer,
+                                 perf_stage_t *sample, bool *fresh);
 
 #ifdef __EMSCRIPTEN__
 /* Discard invalid samples from a borrowed timer without releasing its query. */
@@ -82,20 +86,30 @@ bool render_timer_begin(renderer_t *renderer)
 {
     assert(renderer != NULL);
     perf_stage_t sample = {0};
-    bool active = render_measure_begin(renderer, &renderer->timer, &sample);
+    bool fresh = false;
+    bool active = render_measure_start(renderer, &renderer->timer, &sample, &fresh);
     renderer->stats.gpu_available = sample.available;
     renderer->stats.gpu_ns = sample.ns;
+    renderer->stats.gpu_fresh = fresh;
+    renderer->stats.gpu_supported = renderer->timer.query != 0;
     return active;
 }
 
 bool render_measure_begin(renderer_t *renderer, render_timer_t *timer, perf_stage_t *sample)
 {
-    assert(renderer != NULL && timer != NULL && sample != NULL);
+    bool fresh = false;
+    return render_measure_start(renderer, timer, sample, &fresh);
+}
+
+static bool render_measure_start(renderer_t *renderer, render_timer_t *timer,
+                                 perf_stage_t *sample, bool *fresh)
+{
+    assert(renderer != NULL && timer != NULL && sample != NULL && fresh != NULL);
     if (!timer->probed)
         render_timer_probe(timer);
     if (timer->query == 0)
         return false;
-    render_timer_poll(renderer, timer);
+    *fresh = render_timer_poll(renderer, timer);
     *sample = (perf_stage_t){.ns = timer->last_ns, .available = timer->has_result};
     if (timer->pending)
         return false;
@@ -140,7 +154,7 @@ static void render_timer_probe(render_timer_t *timer)
         glGenQueries(1, &timer->query);
 }
 
-static void render_timer_poll(renderer_t *renderer, render_timer_t *timer)
+static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 {
     assert(renderer != NULL && timer != NULL && timer->query != 0);
 #ifdef __EMSCRIPTEN__
@@ -153,17 +167,22 @@ static void render_timer_poll(renderer_t *renderer, render_timer_t *timer)
             render_timer_reset(&renderer->stage_timers[i]);
             renderer->stats.stages[i] = (perf_stage_t){0};
         }
-        return;
+        return false;
     }
 #else
     (void)renderer;
 #endif
     if (!timer->pending)
-        return;
+        return false;
     GLuint available = GL_FALSE;
     glGetQueryObjectuiv(timer->query, GL_QUERY_RESULT_AVAILABLE, &available);
     if (!available)
-        return;
+        return false;
+    timer->pending = false;
+    if (timer->discard_pending) {
+        timer->discard_pending = false;
+        return false;
+    }
     GLuint64 elapsed = 0;
 #ifdef __EMSCRIPTEN__
     glGetQueryObjectui64vEXT(timer->query, GL_QUERY_RESULT, &elapsed);
@@ -172,7 +191,7 @@ static void render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 #endif
     timer->last_ns = elapsed;
     timer->has_result = true;
-    timer->pending = false;
+    return true;
 }
 
 #ifdef __EMSCRIPTEN__
@@ -181,6 +200,7 @@ static void render_timer_reset(render_timer_t *timer)
     assert(timer != NULL);
     timer->pending = false;
     timer->has_result = false;
+    timer->discard_pending = false;
     timer->last_ns = 0;
 }
 #endif

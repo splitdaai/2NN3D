@@ -9,6 +9,9 @@ static const float TEST_EPS = 0.02f;
 
 static int test_failed = 0;
 
+/* Exercise the renderer's headless calculations using the shared failure count. */
+static void test_rendering(void);
+
 bool test_check(bool ok, const char *name)
 {
     if (!ok) {
@@ -67,15 +70,13 @@ int main(int argc, char **argv)
 
     test_replay_run(dir);
     test_settings_run();
+    test_utf8_run();
     test_mixer_run();
     test_perf_run();
+    test_quality_run();
     test_hud_run();
     test_menu_run();
-    test_shadow_run();
-    test_render_samples_run();
-    test_color_run();
-    test_daylight_run();
-    test_light_run();
+    test_rendering();
     test_frame_run();
     test_interpolation_run();
     test_scene_run();
@@ -95,10 +96,20 @@ int main(int argc, char **argv)
     test_terrain_run(dir);
     test_mesh_run(dir);
     test_gltf_run(dir);
+    test_asset_pack_run(dir);
     if (test_failures() != 0) {
         fprintf(stderr, "%d checks failed\n", test_failures());
         return 1;
     }
     printf("ok\n");
     return 0;
+}
+
+static void test_rendering(void)
+{
+    test_shadow_run();
+    test_render_samples_run();
+    test_color_run();
+    test_daylight_run();
+    test_light_run();
 }

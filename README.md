@@ -6,6 +6,11 @@ the same fixed-step simulation, physics, and networking code with a headless ser
 Clients use SDL3 for windowing and input. The renderer shares shaders across desktop OpenGL and
 WebGL 2, with support for terrain, shadows, skyboxes, and post-processing.
 
+Start with [Spaceship](examples/spaceship/README.md), the primary desktop and browser
+example. Fly through six gates and try the chase camera and crosswind controls.
+[Rover](examples/rover/README.md) demonstrates terrain, ground vehicles, skinned animation,
+materials and shadows. Contributors should demonstrate each new feature in at least one example.
+
 ## Multiplayer
 
 nn3d supports real-time games where the server controls the shared world. When a player jumps,
@@ -55,7 +60,8 @@ The [loopback simulator](src/net/README.md#simulating-a-link) lets you reproduce
 delay, jitter, duplication, and reordering in headless tests.
 
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
-The [test guide](tests/README.md) covers the renderer checks and reference images. To try the engine, see the [Rover guide](examples/rover/README.md).
+The [test guide](tests/README.md) covers application checks, renderer checks and reference images.
+Run `./build/examples/spaceship/spaceship` to fly or `./build/examples/rover/rover` to drive.
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
@@ -66,11 +72,14 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | Path | Contents |
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
-| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, packet handling, replication, and prediction |
+| `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), packet handling, replication and prediction. |
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
+| `examples/spaceship/` | Flight course and application checks |
+| `examples/rover/` | Terrain course and application checks |
 | `tests/` | Simulation and networking tests, GPU harness |
+| `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |
 
 Choose the CMake targets your game needs.
@@ -114,6 +123,9 @@ void game_destroy(game_t *game);            /* release everything */
 ```
 
 Set input bindings with `input_map_t`, controller speeds with `control_cfg_t`, the camera lens and chase arm with `camera_cfg_t`, and the fixed step with `timestep_cfg_t`. To load assets beside the executable, use `host_base_path()` and `path_join`.
+
+Games can configure adaptive rendering budgets with [`quality_cfg_t`](include/nn3d/quality.h).
+Each game chooses the effects to limit at each tier.
 
 For a chase camera, set the optional fields of `camera_cfg_t.motion` to lead a moving
 target, smooth its vertical motion or widen the field of view at speed. Call
@@ -203,6 +215,40 @@ and displacement, accounting for nonuniform scale and shear.
 
 For a [custom material](src/gfx/README.md#ggx-materials), start with
 `scene_material_default()` for a rough non-metal.
+
+## Loading an asset pack
+
+[asset_pack.h](include/nn3d/asset_pack.h) reads a bounded pack from a native or virtual
+filesystem path. `asset_pack_create` validates the index and keeps the file open.
+Use `asset_pack_size` to size a buffer, then `asset_pack_read` to read just the named
+entry. Call `asset_pack_destroy` to close the file. Keep the file unchanged while it
+is open and serialize reads through the same handle.
+
+For loader diagnostics, pass `&pack`, `&error` and the path to
+`asset_pack_create_detailed`. On failure, `asset_pack_error_t` identifies the field
+and the one-based record number. For example, a duplicate second key reports record
+2 and field `key`. Record zero means a file-level problem such as an invalid count.
+Success clears both fields.
+
+With a graphics context current, pass an encoded image to
+[`texture_load_2d_memory`](include/nn3d/texture.h). After the upload returns, the game
+can release its encoded bytes. Release the GPU texture with `texture_deinit`.
+
+`NN3DPK01` starts with that eight-byte magic, followed by a little-endian 32-bit entry
+count from 1 to 256. Each 72-byte index record contains a 64-byte key field, a
+little-endian 32-bit absolute file offset and a little-endian 32-bit payload length.
+Keys contain 1 to 63 ASCII bytes in the range `!` through `~`, followed by a zero
+terminator and zero padding. Keys are case-sensitive lookup names sorted in strictly
+increasing byte order. Payloads immediately follow the index in record order, with
+no gaps or trailing bytes. Payloads must be 1 byte to 16 MiB and the entire file is
+limited to 64 MiB. The pack preserves payload bytes, so games can store compressed images
+such as PNGs.
+
+Import `write_pack` from [`tools/asset_pack.py`](tools/asset_pack.py) in a Python build
+script. Pass a `pathlib.Path` and a mapping from keys to encoded bytes. Add nn3d's
+`tools/` directory to the script's Python module search path. See
+[Rover's generator](examples/rover/tools/gen_assets.py) for a caller and the
+[platform guide](src/platform/README.md#shipped-asset-packs) for packaging.
 
 ## Instanced ground cover
 

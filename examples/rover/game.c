@@ -17,7 +17,16 @@ enum {
     GAME_LINK_STEPS = 600,
     GAME_SWITCH = GAME_LINK_STEPS / 2,
     GAME_DECIMAL = 10,
-    GAME_FRAME_DIGITS = 3
+    GAME_FRAME_DIGITS = 3,
+    GAME_NS_PER_S = 1000000000,
+    GAME_TARGET_HZ = 120,
+    GAME_FALLBACK_HZ = 60,
+    GAME_TARGET_BUDGET_NS = (GAME_NS_PER_S + GAME_TARGET_HZ / 2) / GAME_TARGET_HZ,
+    GAME_FALLBACK_BUDGET_NS = (GAME_NS_PER_S + GAME_FALLBACK_HZ / 2) / GAME_FALLBACK_HZ,
+    GAME_CADENCE_TOLERANCE_DIVISOR = 8,
+    GAME_CADENCE_MISS_PERCENT = 75,
+    GAME_OVERLOAD_PERCENT = 75,
+    GAME_RECOVERY_PERCENT = 75
 };
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
@@ -29,10 +38,46 @@ static const char GAME_FULL_FLAG[] = "--lod=full";
 static const char GAME_LEAN_FLAG[] = "--lod=lean";
 static const char GAME_RUN_FLAG[] = "--lod-run";
 static const char GAME_HOLD_FLAG[] = "--lod-frame=";
+static const char GAME_QUALITY_FLAG[] = "--quality=";
+static const char GAME_QUALITY_CHECK_FLAG[] = "--quality-check";
+
+typedef enum {
+    GAME_QUALITY_HIGH = 0,
+    GAME_QUALITY_LOW,
+    GAME_QUALITY_AUTO120,
+    GAME_QUALITY_AUTO60,
+    GAME_QUALITY_INVALID
+} game_quality_t;
+
+static const struct {
+    const char *name;
+    quality_cfg_t cfg;
+} GAME_QUALITY_MODES[GAME_QUALITY_INVALID] = {
+    [GAME_QUALITY_HIGH] = {"high", {.level = QUALITY_HIGH}},
+    [GAME_QUALITY_LOW] = {"low", {.level = QUALITY_LOW}},
+    [GAME_QUALITY_AUTO120] = {"auto120", {
+        .level = QUALITY_HIGH,
+        .budget_ns = GAME_TARGET_BUDGET_NS,
+        .fallback_budget_ns = GAME_FALLBACK_BUDGET_NS,
+        .cadence_tolerance_ns = GAME_TARGET_BUDGET_NS / GAME_CADENCE_TOLERANCE_DIVISOR,
+        .cadence_miss_percent = GAME_CADENCE_MISS_PERCENT,
+        .overload_percent = GAME_OVERLOAD_PERCENT,
+        .recovery_percent = GAME_RECOVERY_PERCENT
+    }},
+    [GAME_QUALITY_AUTO60] = {"auto60", {
+        .level = QUALITY_HIGH,
+        .budget_ns = GAME_FALLBACK_BUDGET_NS,
+        .overload_percent = GAME_OVERLOAD_PERCENT,
+        .recovery_percent = GAME_RECOVERY_PERCENT
+    }}
+};
 
 /* The command line: play, or run the scripted check and exit.
  * frame_path is the optional picture the check writes, or NULL. */
 typedef struct {
+    game_quality_t quality;
+    bool has_quality;
+    bool quality_check;
     bool self_test;
     bool grayscale;
     bool multiplayer;
@@ -58,11 +103,17 @@ static game_args_t game_parse_args(int argc, char **argv);
 /* Process one non-null argument. Invalid sample indices fail before opening a window. */
 static void game_parse_flag(game_args_t *args, const char *arg);
 
+/* Read a non-null quality value, returning INVALID outside the supported modes. */
+static game_quality_t game_parse_quality(const char *value);
+
 /* Parse a decimal sample index. Return PERF_FRAME_CAPACITY if absent or out of range. */
 static size_t game_parse_hold(const char *value);
 
 /* Report invalid tour indices or mutually exclusive startup modes. */
 static game_status_t game_validate_args(game_args_t args);
+
+/* Apply a valid quality mode to the controller and the native window pacer. */
+static game_status_t game_setup_quality(rover_t *rover, game_quality_t mode);
 
 /* Enable requested presentation options on a fresh game. Reports failed setup. */
 static game_status_t game_start(game_t *game);
@@ -101,7 +152,9 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         free(game);
         return GAME_ERR;
     }
-    game_status_t status = game_start(game);
+    game_status_t status = game_setup_quality(&game->rover, args.quality);
+    if (status == GAME_OK)
+        status = game_start(game);
     if (status != GAME_OK) {
         game_destroy(game);
         return status;
@@ -180,7 +233,16 @@ static void game_parse_flag(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
-    if (strcmp(arg, GAME_SELF_TEST_FLAG) == 0) {
+    const size_t quality_prefix = sizeof(GAME_QUALITY_FLAG) - 1;
+    if (strncmp(arg, GAME_QUALITY_FLAG, quality_prefix) == 0) {
+        args->quality = args->has_quality ? GAME_QUALITY_INVALID :
+                        game_parse_quality(arg + quality_prefix);
+        args->has_quality = true;
+        return;
+    }
+    if (strcmp(arg, GAME_QUALITY_CHECK_FLAG) == 0) {
+        args->quality_check = true;
+    } else if (strcmp(arg, GAME_SELF_TEST_FLAG) == 0) {
         args->self_test = true;
     } else if (strcmp(arg, GAME_MULTIPLAYER_FLAG) == 0) {
         args->multiplayer = true;
@@ -203,6 +265,16 @@ static void game_parse_flag(game_args_t *args, const char *arg)
     }
 }
 
+static game_quality_t game_parse_quality(const char *value)
+{
+    assert(value);
+    for (size_t mode = 0; mode < GAME_QUALITY_INVALID; ++mode) {
+        if (strcmp(value, GAME_QUALITY_MODES[mode].name) == 0)
+            return (game_quality_t)mode;
+    }
+    return GAME_QUALITY_INVALID;
+}
+
 static size_t game_parse_hold(const char *value)
 {
     assert(value);
@@ -221,6 +293,25 @@ static size_t game_parse_hold(const char *value)
 
 static game_status_t game_validate_args(game_args_t args)
 {
+    if (args.quality == GAME_QUALITY_INVALID) {
+        fprintf(stderr, "rover: choose one quality preset: auto120, auto60, low or high\n");
+        return GAME_ERR;
+    }
+    if (args.quality != GAME_QUALITY_HIGH && (args.run || args.rewind)) {
+        fprintf(stderr, "rover: the LOD and rewind runs use high quality\n");
+        return GAME_ERR;
+    }
+    bool adaptive_check = args.self_test && args.quality == GAME_QUALITY_AUTO60 &&
+                          !args.multiplayer && !args.frame_path && !args.grayscale;
+    if (args.quality_check && !adaptive_check) {
+        fprintf(stderr, "rover: --quality-check requires a solo --self-test --quality=auto60\n");
+        return GAME_ERR;
+    }
+    if (args.self_test && !args.quality_check && args.quality != GAME_QUALITY_HIGH &&
+        (args.quality != GAME_QUALITY_LOW || args.multiplayer)) {
+        fprintf(stderr, "rover: --self-test supports high quality and solo low quality\n");
+        return GAME_ERR;
+    }
     if (args.hold != NN_NONE && args.hold >= PERF_FRAME_CAPACITY) {
         fprintf(stderr, "rover: invalid LOD frame index\n");
         return GAME_ERR;
@@ -233,6 +324,15 @@ static game_status_t game_validate_args(game_args_t args)
         fprintf(stderr, "rover: choose either --rewind or --multiplayer\n");
         return GAME_ERR;
     }
+    return GAME_OK;
+}
+
+static game_status_t game_setup_quality(rover_t *rover, game_quality_t mode)
+{
+    assert(rover && mode < GAME_QUALITY_INVALID);
+    if (quality_init(&rover->quality, GAME_QUALITY_MODES[mode].cfg) != QUALITY_OK)
+        return GAME_ERR;
+    window_set_frame_budget(rover->window, rover->quality.budget_ns);
     return GAME_OK;
 }
 
@@ -276,7 +376,9 @@ static game_status_t game_self_test(game_t *game, const char *frame_path)
 {
     assert(game && game->args.self_test);
     assert(!game->rollback && !game->rover.convoy);
-    selftest_status_t verdict = selftest_run(&game->rover, frame_path);
+    selftest_status_t verdict = game->args.quality_check ?
+                               selftest_adaptive_quality(&game->rover) :
+                               selftest_run(&game->rover, frame_path);
 
     if (verdict != SELFTEST_OK) {
         fprintf(stderr, "rover: self-test failed (status %d)\n", (int)verdict);

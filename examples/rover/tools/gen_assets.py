@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Write the demo meshes, BMP textures and WAV cues. Deterministic, no third-party modules."""
+"""Write the demo meshes, textures and WAV cues. Deterministic, no third-party modules."""
 
 import math
 import shutil
 import struct
+import sys
 import wave
+import zlib
 from pathlib import Path
 
 from pennant import write_pennant
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parents[1] / "tools"))
+from asset_pack import write_pack
+
 MESHES = ROOT / "assets" / "meshes"
 TEXTURES = ROOT / "assets" / "textures"
 
@@ -34,6 +39,28 @@ def write_bmp(path, width, height, color_at):
     file_size = 14 + len(info) + len(pixels)
     header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, 14 + len(info))
     path.write_bytes(header + info + pixels)
+
+
+def png_chunk(kind, data):
+    checksum = zlib.crc32(kind + data)
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", checksum)
+
+
+def rgb_png(width, height, color_at):
+    """Encode exact RGB8 texels with the same top-first rows as color_at."""
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)  # PNG filter type None.
+        for x in range(width):
+            rows.extend(channel & 255 for channel in color_at(x, y, width, height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    compressed = zlib.compress(rows, level=9)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", header)
+        + png_chunk(b"IDAT", compressed)
+        + png_chunk(b"IEND", b"")
+    )
 
 
 def add_face(vertices, indices, corners, normal, uvs):
@@ -374,7 +401,8 @@ def main():
     write_obj(MESHES / "rover.obj", *rover)
     shutil.copyfile(ROOT.parents[1] / "tests/assets/gltf/marker.glb", MESHES / "marker.glb")
     write_bmp(TEXTURES / "terrain_height.bmp", GRID, GRID, height_color)
-    write_bmp(TEXTURES / "terrain_color.bmp", GRID, GRID, albedo_color)
+    terrain_color = rgb_png(GRID, GRID, albedo_color)
+    write_pack(TEXTURES / "terrain.pack", {"terrain_color.png": terrain_color})
     write_bmp(TEXTURES / "crate.bmp", 64, 64, crate_color)
     write_bmp(TEXTURES / "rover.bmp", 64, 64, rover_color)
     write_bmp(TEXTURES / "rover_normal.bmp", 64, 64, rover_normal)

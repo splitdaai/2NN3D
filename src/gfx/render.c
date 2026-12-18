@@ -354,7 +354,10 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         RENDER_TRY(render_day_environment(&sampled));
         pass = &sampled;
     }
-    bool timing = pass->measure_gpu && !pass->measure_stages && render_timer_begin(renderer);
+    bool measure = pass->measure_gpu && !pass->measure_stages;
+    if (!measure && renderer->timer.pending)
+        renderer->timer.discard_pending = true;
+    bool timing = measure && render_timer_begin(renderer);
     render_status_t status = render_view(renderer, pass);
     if (timing)
         render_timer_end(&renderer->timer);

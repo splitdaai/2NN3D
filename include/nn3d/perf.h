@@ -45,6 +45,8 @@ typedef struct {
     uint64_t texture_binds;
     uint64_t gpu_ns;
     bool gpu_available;
+    bool gpu_fresh; /* The cached value was collected during this draw. */
+    bool gpu_supported;
     bool bloom_active; /* This draw completed the HDR pyramid, regardless of timing support. */
     bool stages_requested;
     perf_stage_t stages[PERF_POST_GROUPS];

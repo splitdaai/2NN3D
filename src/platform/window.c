@@ -50,6 +50,7 @@ struct window {
     bool video_started;
     bool vsync;
     uint64_t last_swap_ns;
+    uint64_t frame_budget_ns;
 };
 
 static char window_error[WINDOW_ERROR_BYTES];
@@ -167,6 +168,12 @@ void window_swap(window_t *window)
         window_pace(window);
 }
 
+void window_set_frame_budget(window_t *window, uint64_t budget_ns)
+{
+    if (window != NULL)
+        window->frame_budget_ns = budget_ns ? budget_ns : WINDOW_FALLBACK_FRAME_NS;
+}
+
 bool window_has_vsync(const window_t *window)
 {
     if (window == NULL)
@@ -205,6 +212,7 @@ static window_status_t window_open(window_t *window, window_cfg_t cfg)
         return WINDOW_ERR_VIDEO;
     window->vsync = SDL_GL_SetSwapInterval(1);
     window->last_swap_ns = SDL_GetTicksNS();
+    window_set_frame_budget(window, 0);
     /* A refused grab leaves a visible cursor; the window is still usable. */
     if (cfg.grab_mouse)
         SDL_SetWindowRelativeMouseMode(window->sdl, true);
@@ -234,7 +242,7 @@ static void window_pace(window_t *window)
     uint64_t elapsed_ns = SDL_GetTicksNS() - window->last_swap_ns;
 
     assert(!window->vsync);
-    if (elapsed_ns < WINDOW_FALLBACK_FRAME_NS)
-        SDL_DelayNS(WINDOW_FALLBACK_FRAME_NS - elapsed_ns);
+    if (elapsed_ns < window->frame_budget_ns)
+        SDL_DelayNS(window->frame_budget_ns - elapsed_ns);
     window->last_swap_ns = SDL_GetTicksNS();
 }
