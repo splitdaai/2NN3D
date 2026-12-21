@@ -571,7 +571,9 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
     draw_view_t gather = {
         .view = view, .projection = projection, .height_px = pass->height_px,
         .program = batch->mesh->shader.program, .shadows = pass->env.shadow.strength > 0,
-        .skins = pass->skins, .skin_count = pass->skin_count
+        .skins = pass->skins, .skin_count = pass->skin_count,
+        .wind_dir = pass->env.wind_dir, .wind_strength_m = pass->env.wind_strength_m,
+        .wind_time_s = pass->env.wind_time_s
     };
     draw_queue_t *queue = batch->capturing ? &renderer->planar.queue : &renderer->queue;
     draw_status_t status = draw_collect(queue, pass->scene, gather);
@@ -1378,18 +1380,18 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
         batch->blending = true;
         render_begin_blend();
     }
-    mat4_t mvp = mat_mul(view_proj, node->world);
+    mat4_t mvp = mat_mul(view_proj, entry->model);
     float normal[MAT_NORMAL_FLOATS] = {0};
-    render_fill_normal(normal, node->world);
+    render_fill_normal(normal, entry->model);
     const render_mesh_program_t *mesh = batch->mesh;
     const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
     render_bind_skin(mesh->skinned, mesh->skin, skin);
-    render_mat4(mesh->model, node->world);
+    render_mat4(mesh->model, entry->model);
     render_mat4(mesh->mvp, mvp);
     if (pass->local_lights.count != 0)
-        render_upload_lights(batch, node->world, entry->radius_m);
+        render_upload_lights(batch, entry->model, entry->radius_m);
     if (pass->env.shadow.strength > 0)
-        render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, node->world));
+        render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
     render_mat3(mesh->normal, normal);
     render_apply_material(renderer, batch, &node->material);
     render_submit(renderer, &batch->bindings, entry->mesh, node->texture);

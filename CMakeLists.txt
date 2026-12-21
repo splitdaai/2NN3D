@@ -86,6 +86,7 @@ add_library(nn3d_core STATIC
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
+    src/core/mesh_cache.c
     src/core/gltf.c
     src/core/gltf_validate.c
     src/core/gltf_scene.c

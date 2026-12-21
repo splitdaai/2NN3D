@@ -8,6 +8,7 @@
 #include "nn3d/id.h"
 #include "nn3d/mat.h"
 #include "nn3d/mesh.h"
+#include "nn3d/mesh_cache.h"
 #include "nn3d/quat.h"
 #include "nn3d/texture.h"
 
@@ -81,11 +82,13 @@ typedef struct {
 
 enum { SCENE_MAX_LODS = 4 };
 
-/* The ordinary mesh is level zero. Each following mesh has a strictly smaller positive
- * switch radius in drawable pixels. Supply all bounds about the same local origin. */
+/* Without a cache the ordinary mesh is level zero. Each following mesh has a strictly
+ * smaller positive switch radius in drawable pixels. Use one common local origin. */
 typedef struct {
     mesh_t mesh;
     float below_px;
+    size_t slot; /* With a cache, the optional finer side of this transition. */
+    float error_m; /* Local deviation from finest on the coarser side. */
 } scene_lod_t;
 
 /* Zero disables each cull. Distance is measured to the node origin. The radius threshold
@@ -98,6 +101,17 @@ typedef struct {
     size_t count;
     scene_lod_t levels[SCENE_MAX_LODS - 1];
     size_t finest;
+    /* Optional screen-error mode for rigid models. The ordinary drawable is now the
+     * permanent coarsest level (count). For each i < count, levels[i].slot supplies
+     * mesh i and levels[i].error_m describes level i+1. Errors strictly increase.
+     * Set a positive pixel tolerance and a common local radius covering absent meshes. */
+    const mesh_cache_t *cache;
+    float max_error_px;
+    float radius_m;
+    /* Optional upright foliage. Each metre above the authored local root plane responds
+     * linearly to wind. Zero response leaves the entire drawable rigid. */
+    float wind_root_m;
+    float wind_response;
 } scene_detail_t;
 
 /* parent is NN_NONE for a root. A non-root parent index is less than this
@@ -200,7 +214,7 @@ scene_material_t scene_material_default(void);
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Borrows an immutable table, including across presentation copies. Pass NULL to clear it.
- * Every level must name a live mesh. Returns SCENE_ERR_ARG for invalid distances or levels. */
+ * Cache slots may be empty. Returns SCENE_ERR_ARG for invalid distances or levels. */
 scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail);
 
 /* Shows or hides a node. A hidden node is not drawn. */

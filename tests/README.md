@@ -74,6 +74,12 @@ from the original glTF buffers. Its silhouette and shadow must both move.
 
 The headless queue tests use a fixed projection to check ordering, state grouping,
 distance and screen culls, level caps, hysteresis, node reuse and render target height.
+They exercise independent error histories, byte limits, missing and evicted levels,
+and an anchored reed under a reflected camera. The GPU queue check reads pixels at
+the base and tip of a moving quad, then evicts it and compares the fallback frame
+byte for byte. A second card behind the camera appears only in a planar reflection.
+Its reflected tip changes sides while its base stays fixed, and two identical
+frames reuse one capture.
 An animated mesh crosses a screen threshold when posed. A coarse mesh with an
 incompatible joint count must fail before either pass starts.
 The GPU checks expect two albedo binds for 20 alternating draws. Blends at different

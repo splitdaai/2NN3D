@@ -12,11 +12,17 @@
 enum {
     GPU_QUEUE_DRAWS = 20,
     GPU_QUEUE_CENTRE = (GPU_HEIGHT / 2) * GPU_WIDTH + GPU_WIDTH / 2,
+    GPU_QUEUE_UPPER_LEFT = GPU_QUEUE_CENTRE + 20 * GPU_WIDTH - 30,
+    GPU_QUEUE_LOWER_LEFT = GPU_QUEUE_CENTRE - 35 * GPU_WIDTH - 30,
+    GPU_QUEUE_MIRROR_EDGE = GPU_QUEUE_CENTRE + 9 * GPU_WIDTH,
+    GPU_QUEUE_MIRROR_BASE = GPU_QUEUE_CENTRE - 13 * GPU_WIDTH,
     GPU_QUEUE_RECEIVER_GAP_X = 264,
     GPU_QUEUE_RECEIVER_BOARD_X = 304
 };
 
 static const float GPU_QUEUE_LIGHT_STEPS = 100.0f;
+static const float GPU_QUEUE_WIND_M = 0.4f;
+static const float GPU_QUEUE_PHASE_S = 2;
 static const scene_material_t GPU_QUEUE_RED = {.tint = {1, 0, 0}, .opacity = 0.5f};
 static const scene_material_t GPU_QUEUE_BLUE = {.tint = {0, 0, 1}, .opacity = 0.5f};
 
@@ -32,8 +38,25 @@ static bool gpu_queue_quad(mesh_t *out);
 /* Runs the checks with borrowed GPU handles. The caller releases them even on failure. */
 static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, texture_t other);
 
+/* Reset the supplied scene and attach its only camera at the origin. */
+static bool gpu_queue_camera(scene_t *scene, camera_t *camera);
+
 /* Draw the required alternating batch. Report submission failure or a bind-count mismatch. */
 static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *pass);
+
+/* Check the triangle fallback, resident quad and bend in actual framebuffer pixels. */
+static bool gpu_queue_foliage(game_t *game, render_pass_t pass, scene_t *scene,
+                              gpu_queue_pair_t pair);
+
+/* Sample static, loaded and windy frames using the borrowed single-quad cache. */
+static bool gpu_queue_motion(game_t *game, render_pass_t pass, mesh_cache_t *cache, mesh_t quad);
+
+/* Compare reflected pixels around a rooted card beyond the main camera. */
+static bool gpu_queue_mirror(game_t *game, render_pass_t pass, scene_t *scene,
+                             gpu_queue_pair_t pair);
+
+/* Require both roots to stay bright and the upper edge to move right or left. */
+static bool gpu_queue_edges(game_t *game, render_pass_t pass, bool left, bool right);
 
 /* Borrow the live fixture for the cutout check. Release its temporary texture on all paths. */
 static gpu_status_t gpu_queue_detail(game_t *game, render_pass_t pass, scene_t *scene,
@@ -106,16 +129,22 @@ static bool gpu_queue_quad(mesh_t *out)
     return mesh_upload(out, &cpu) == MESH_OK;
 }
 
+static bool gpu_queue_camera(scene_t *scene, camera_t *camera)
+{
+    assert(scene && camera);
+    camera_cfg_t cfg = {.lens = {.fov_y_rad = 1, .near_m = 0.1f, .far_m = 50},
+                        .chase = {.min_length_m = 1, .terrain_samples = 1}};
+    size_t eye = NN_NONE;
+    return scene_init(scene) == SCENE_OK && scene_add(scene, &eye, NN_NONE) == SCENE_OK &&
+           camera_init(camera, cfg) == CAMERA_OK &&
+           scene_capture_ref(scene, &camera->node, eye) == SCENE_OK;
+}
+
 static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, texture_t other)
 {
     assert(game && scene);
     camera_t camera = {0};
-    camera_cfg_t cfg = {.lens = {.fov_y_rad = 1, .near_m = 0.1f, .far_m = 50},
-                        .chase = {.min_length_m = 1, .terrain_samples = 1}};
-    size_t eye = NN_NONE;
-    if (scene_init(scene) != SCENE_OK || scene_add(scene, &eye, NN_NONE) != SCENE_OK ||
-        camera_init(&camera, cfg) != CAMERA_OK ||
-        scene_capture_ref(scene, &camera.node, eye) != SCENE_OK)
+    if (!gpu_queue_camera(scene, &camera))
         return GPU_ERR_SCENE;
     size_t nodes[GPU_QUEUE_DRAWS] = {0};
     for (size_t i = 0; i < GPU_QUEUE_DRAWS; i++) {
@@ -138,6 +167,9 @@ static gpu_status_t gpu_queue_run(game_t *game, scene_t *scene, mesh_t quad, tex
             return GPU_ERR_SCENE;
     }
     gpu_queue_pair_t pair = {.a = nodes[0], .b = nodes[1]};
+    if (!gpu_queue_foliage(game, pass, scene, pair) ||
+        !gpu_queue_mirror(game, pass, scene, pair))
+        return GPU_ERR_PICTURE;
     bool tied = gpu_queue_tie(game, scene, pass, pair);
     if (!tied)
         return GPU_ERR_PICTURE;
@@ -166,6 +198,111 @@ static gpu_status_t gpu_queue_batch(renderer_t *renderer, const render_pass_t *p
     if (draws != GPU_QUEUE_DRAWS || binds != 3)
         return GPU_ERR_PICTURE;
     return GPU_OK;
+}
+
+static bool gpu_queue_foliage(game_t *game, render_pass_t pass, scene_t *scene,
+                              gpu_queue_pair_t pair)
+{
+    assert(game && scene && pair.b < scene->count);
+    mesh_t quad = scene->nodes[pair.b].mesh;
+    texture_t texture = scene->nodes[pair.b].texture;
+    mesh_t triangle = quad;
+    triangle.index_count = MESH_TRIANGLE_CORNERS;
+    mesh_slot_t slot = {0};
+    mesh_cache_t cache = {0};
+    size_t bytes = 4 * sizeof(mesh_vertex_t) + 6 * sizeof(uint32_t);
+    scene_detail_t foliage = {
+        .cache = &cache, .count = 1, .radius_m = quad.radius_m, .max_error_px = 1,
+        .levels = {{.slot = 0, .error_m = 1}}, .wind_root_m = -1, .wind_response = 1
+    };
+    if (mesh_cache_init(&cache, &slot, 1, bytes) != MESH_OK ||
+        scene_set_visible(scene, pair.a, false) != SCENE_OK ||
+        scene_set_drawable(scene, pair.b, triangle, texture) != SCENE_OK ||
+        scene_set_detail(scene, pair.b, &foliage) != SCENE_OK)
+        return false;
+    bool motion = gpu_queue_motion(game, pass, &cache, quad);
+    bool cleared = scene_set_detail(scene, pair.b, NULL) == SCENE_OK &&
+                   scene_set_drawable(scene, pair.b, quad, texture) == SCENE_OK &&
+                   scene_set_visible(scene, pair.a, true) == SCENE_OK;
+    return motion && cleared;
+}
+
+static bool gpu_queue_motion(game_t *game, render_pass_t pass, mesh_cache_t *cache, mesh_t quad)
+{
+    assert(game && cache);
+    renderer_t *renderer = &game->renderer;
+    /* At z = -4 the static quad spans roughly 41 pixels on each side of centre.
+     * Its first triangle misses the upper left. Wind moves that edge past our
+     * sample, but the bottom edge of the same quad stays nearly stationary. */
+    bool missing = gpu_queue_frame(renderer, pass, &game->baseline) &&
+                   !game->baseline.pixels[GPU_QUEUE_UPPER_LEFT][0];
+    bool full = mesh_cache_admit(cache, 0, quad, cache->budget_bytes) == MESH_OK &&
+                gpu_queue_frame(renderer, pass, &game->candidate) &&
+                game->candidate.pixels[GPU_QUEUE_UPPER_LEFT][0] == 255;
+    pass.env.wind_dir.x = 1;
+    pass.env.wind_strength_m = GPU_QUEUE_WIND_M;
+    pass.env.wind_time_s = GPU_QUEUE_PHASE_S;
+    bool bent = gpu_queue_frame(renderer, pass, &game->candidate) &&
+                !game->candidate.pixels[GPU_QUEUE_UPPER_LEFT][0] &&
+                game->candidate.pixels[GPU_QUEUE_LOWER_LEFT][0] == 255;
+    pass.env.wind_strength_m = 0;
+    bool restored = mesh_cache_evict(cache, 0).vao == quad.vao &&
+                    gpu_queue_frame(renderer, pass, &game->candidate) &&
+                    !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+    printf("Resident foliage fallback=%d loaded=%d motion=%d evicted=%d\n",
+           missing, full, bent, restored);
+    return missing && full && bent && restored;
+}
+
+static bool gpu_queue_mirror(game_t *game, render_pass_t pass, scene_t *scene,
+                             gpu_queue_pair_t pair)
+{
+    assert(game && scene);
+    vec3_t original = mat_translation(scene->nodes[pair.b].local);
+    planar_surface_t surface = {.normal = {0, 0, 1}, .strength = 1};
+    if (scene_capture_ref(scene, &surface.node, pair.a) != SCENE_OK ||
+        scene_set_material(scene, pair.a, GPU_QUEUE_BLUE) != SCENE_OK ||
+        scene_set_material(scene, pair.b, GPU_QUEUE_RED) != SCENE_OK ||
+        scene_set_position(scene, pair.b, vec_make(0, 0, 2)) != SCENE_OK ||
+        scene_set_euler(scene, pair.b, vec_make(0, MAT_PI, 0)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    pass.planar = &surface;
+    pass.env.wind_dir.x = 1;
+    pass.env.wind_strength_m = GPU_QUEUE_WIND_M;
+    scene_detail_t reed = {.wind_root_m = -1, .wind_response = 1};
+    if (!gpu_queue_edges(game, pass, true, true) ||
+        scene_set_detail(scene, pair.b, &reed) != SCENE_OK)
+        return false;
+    /* The first change affects only the submitted transform. It must invalidate
+     * the mirror even when the clock, scene pose and resource names are fixed. */
+    uint64_t saved = game->renderer.planar.captures;
+    bool bent = gpu_queue_edges(game, pass, false, true) &&
+                gpu_queue_edges(game, pass, false, true) &&
+                game->renderer.planar.captures == saved + 1;
+    pass.env.wind_time_s = 1.4f;
+    bool reversed = gpu_queue_edges(game, pass, true, false) &&
+                    game->renderer.planar.captures == saved + 2;
+    if (scene_set_detail(scene, pair.b, NULL) != SCENE_OK ||
+        scene_set_euler(scene, pair.b, vec_zero()) != SCENE_OK ||
+        scene_set_position(scene, pair.b, original) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    return bent && reversed;
+}
+
+static bool gpu_queue_edges(game_t *game, render_pass_t pass, bool left, bool right)
+{
+    assert(game && pass.planar);
+    if (!gpu_queue_frame(&game->renderer, pass, &game->candidate))
+        return false;
+    /* The reflected card spans about 33 px at ten metres. Its upper edge shifts
+     * ten pixels at this row while the base samples move less than two pixels. */
+    const gpu_frame_t *frame = &game->candidate;
+    return frame->pixels[GPU_QUEUE_MIRROR_BASE - 10][0] > 250 &&
+           frame->pixels[GPU_QUEUE_MIRROR_BASE + 10][0] > 250 &&
+           (frame->pixels[GPU_QUEUE_MIRROR_EDGE - 10][0] > 250) == left &&
+           (frame->pixels[GPU_QUEUE_MIRROR_EDGE + 10][0] > 250) == right;
 }
 
 static gpu_status_t gpu_queue_detail(game_t *game, render_pass_t pass, scene_t *scene,

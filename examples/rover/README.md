@@ -402,6 +402,13 @@ still. In free flight (**C**), back away to see both shrink and disappear by 24 
 Press **G** again to hide them. The HUD totals submitted instances and visible cells
 across both batches. The **Y** preview takes precedence while both previews are active.
 
+Look just ahead and to the right of the starting point for a taller yellow-green reed
+on a grass sample. Its base stays planted as the tip sways. The first view uses the
+ordinary tuft. Moving closer requests a denser set of leaf cards for the next frame.
+Back away in free flight to release the extra mesh when its projected error falls below
+the 18-pixel threshold and hysteresis band. The optional cards have a 3 KiB budget.
+The reed uses only a presentation slot and is skipped on a full scene or barren course.
+
 ## Daylight
 
 Press **H** while parked beside a crate to start at noon. Watch the shadow stretch
