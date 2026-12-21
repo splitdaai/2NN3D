@@ -344,14 +344,44 @@ selects the lights closest to the mesh origin whose ranges overlap the draw queu
 bounding sphere. That sphere covers all levels of detail and includes the posed skin bounds.
 Equal distances keep list order. If more lights overlap a mesh, its selection can change
 abruptly as it moves. Large terrain meshes use their origin for the whole surface.
-Instanced batches receive sun, sky and fog only.
+By default, instanced batches receive sun, sky and fog only.
 Consecutive meshes in one view with the same ordered selection share a single
-uniform upload. A zero count selects a program without a local loop and skips light
-selection.
+uniform upload. A zero count skips light selection and uses a program without a
+local loop for ordinary meshes.
 
 GGX materials apply the same normal, roughness, metallic and reflectance model to sunlight,
 points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
 contribute once per surface.
+
+## Surface and image controls
+
+Start with [appearance_default()](include/nn3d/appearance.h). The view borrows the
+settings until `render_draw` returns. Omitting `pass.appearance` gives the same defaults.
+
+```c
+appearance_t rain = appearance_default();
+rain.surface.roughness = 0.65f;
+rain.lighting.sun = 0.6f;
+rain.lighting.light_props = true;
+rain.water.tint = (vec3_t){0.5f, 0.75f, 1};
+rain.water.ripple = 0.2f;
+rain.image.saturation = 0.85f;
+pass.appearance = &rain;
+pass.time_s = elapsed_s;
+```
+
+Set `material.water = true` on each wet surface. The tint multiplies albedo and
+ripples perturb the shading normal in world XZ. Neither changes geometry or collision.
+To keep a particular object's response independent of the view, set
+`material.override_surface = true` and supply `material.surface`, for example
+`appearance_default().surface`. Apply the material with `scene_set_material`.
+
+With `light_props` enabled, non-grass batches use the mesh shader for maps, GGX,
+shadows, water and lighting. A view with local lights selects up to `LIGHTS_PER_DRAW`
+emitters per visible cell and draws each cell separately. Smaller cells can improve
+selection where many ranges overlap. Grass retains its wrapped diffuse shading.
+Image contrast and saturation follow tone mapping and precede sRGB, game effects and HUD.
+Try [Rover's wet course](examples/rover/README.md) with `--wet-track`.
 
 For [baked diffuse light, live bounce and local reflections](src/gfx/README.md#proxy-lighting),
 set `pass.indirect` to a borrowed [indirect_t](include/nn3d/indirect.h). Each effect has an

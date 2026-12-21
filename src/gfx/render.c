@@ -12,6 +12,7 @@
 #include "nn3d/render.h"
 #include "render_day.h"
 #include "render_instances.h"
+#include "render_material.h"
 #include "render_metrics.h"
 #include "render_planar.h"
 #include "render_post.h"
@@ -30,10 +31,11 @@ enum {
      * Cascades add layer count, debug tint, splits and one transform per slice.
      * Daylight adds zenith, horizon, ground, enable, falloff and three ray columns.
      * Effects add the probe sampler, blend, gain and packed occlusion strength.
-     * Planar adds a mat4, two scalars and a clip plane. Fog uses the GGX eye.
-     * The extra slot below is u_local_count. */
-    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4 + MAT_ORDER + 3,
-    RENDER_SPARE_VECTORS = 15,
+     * Appearance adds response, light weights, water, phase and coverage.
+     * Planar adds a mat4, two scalars and a clip plane.
+     * Fog uses the GGX eye. The extra slot below is u_local_count. */
+    RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 4 + 5 + MAT_ORDER + 3,
+    RENDER_SPARE_VECTORS = 3,
     RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + 1 + RENDER_SPARE_VECTORS +
                               RENDER_INDIRECT_VECTORS,
     RENDER_ES_FRAGMENT_VECTORS = 224,
@@ -76,21 +78,6 @@ typedef enum {
     RENDER_AXIS_Y = 1,
     RENDER_AXIS_Z = 2
 } render_axis_t;
-
-/* One validated view. uploaded == SIZE_MAX means no selection has been sent.
- * Otherwise indices[0, uploaded) match u_local in order for this view only.
- * Blended entries form the queue's final run. Its first visible entry enables blending. */
-typedef struct {
-    const render_pass_t *pass;
-    const render_mesh_program_t *mesh;
-    const planar_surface_t *surface;
-    mat4_t projection;
-    bool capturing;
-    render_bindings_t bindings;
-    bool blending;
-    size_t uploaded;
-    size_t indices[LIGHTS_PER_DRAW];
-} render_mesh_batch_t;
 
 static const float RENDER_TAU = 6.28318530718f;
 
@@ -188,9 +175,6 @@ static void render_release_programs(renderer_t *renderer);
 /* Queries the fragment uniform budget once at startup. */
 static bool render_has_local_capacity(void);
 
-/* Caches the locations in one variant of the mesh shader. */
-static void render_cache_mesh(render_mesh_program_t *mesh);
-
 /* Insert the device joint count in a vertex program. Return a capacity or shader error. */
 static render_status_t render_build_skin(shader_t *out, const char *vertex, const char *fragment,
                                          size_t count);
@@ -261,18 +245,11 @@ static void render_identity_normal(float *out_normal);
 /* Bind only present maps. All sampler units stay valid until the mesh pass ends. */
 static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, int32_t enabled);
 
-/* Send one node's material factors and optional maps to the mesh program. */
-static void render_apply_material(renderer_t *renderer, const render_mesh_program_t *mesh,
-                                  const scene_material_t *material);
-
 /* Pack one emitter into three vec4 uniforms in position, radiance and axis order. */
 static void render_pack_light(float *out_data, const light_t *light);
 
 /* Normalize a validated, nonzero spot direction without overflowing float products. */
 static vec3_t render_spot_axis(vec3_t direction);
-
-/* Pick lights using the posed local bound across all levels of detail. */
-static void render_upload_lights(render_mesh_batch_t *batch, mat4_t world, float radius_m);
 
 /* Submit the borrowed visible entry at its selected level of detail. */
 static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
@@ -377,16 +354,21 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     renderer->stats = (perf_render_t){0};
     RENDER_TRY(render_validate(pass));
     RENDER_TRY(render_check_skin_limit(renderer, pass));
+    appearance_t neutral = appearance_default();
     render_pass_t sampled = *pass;
+    if (pass->appearance == NULL)
+        sampled.appearance = &neutral;
     indirect_t world;
     if (pass->indirect) {
         if (indirect_resolve(pass->indirect, pass->scene, &world) != INDIRECT_OK)
             return RENDER_ERR_ARG;
         sampled.indirect = &world;
     }
-    if (pass->daylight)
+    if (pass->daylight != NULL)
         RENDER_TRY(render_day_environment(&sampled));
     pass = &sampled;
+    if (pass->batch_count && pass->appearance->lighting.light_props)
+        RENDER_TRY(render_props_init(&renderer->instances));
     bool measure = pass->measure_gpu && !pass->measure_stages;
     if (!measure && renderer->timer.pending)
         renderer->timer.discard_pending = true;
@@ -689,11 +671,17 @@ static void render_release_programs(renderer_t *renderer)
     shader_deinit(&renderer->line);
 }
 
-static void render_cache_mesh(render_mesh_program_t *mesh)
+void render_cache_mesh(render_mesh_program_t *mesh)
 {
     assert(mesh && mesh->shader.program);
     render_shadow_cache(&mesh->shadow, mesh->shader);
     mesh->lighting = render_cache_lighting(mesh->shader);
+    mesh->local = shader_uniform(mesh->shader, "u_local[0]");
+    mesh->local_count = shader_uniform(mesh->shader, "u_local_count");
+    mesh->response = shader_uniform(mesh->shader, "u_response");
+    mesh->weights = shader_uniform(mesh->shader, "u_weights");
+    mesh->water = shader_uniform(mesh->shader, "u_water");
+    mesh->phase = shader_uniform(mesh->shader, "u_phase");
     mesh->mvp = shader_uniform(mesh->shader, "u_mvp");
     mesh->skinned = shader_uniform(mesh->shader, "u_skinned");
     mesh->skin = shader_uniform(mesh->shader, "u_skin[0]");
@@ -737,12 +725,7 @@ static void render_cache(renderer_t *renderer)
 {
     assert(renderer && renderer->sky.program && renderer->line.program);
     render_cache_mesh(&renderer->mesh);
-    renderer->mesh.local = -1;
-    renderer->mesh.local_count = -1;
-    render_mesh_program_t *local = &renderer->lit_mesh;
-    render_cache_mesh(local);
-    local->local = shader_uniform(local->shader, "u_local[0]");
-    local->local_count = shader_uniform(local->shader, "u_local_count");
+    render_cache_mesh(&renderer->lit_mesh);
     render_cache_skin(renderer);
     renderer->day_sky = render_day_cache(renderer->day);
     renderer->day_sun = shader_uniform(renderer->day, "u_sun");
@@ -826,6 +809,8 @@ static render_status_t render_make_lines(renderer_t *renderer)
 static render_status_t render_validate(const render_pass_t *pass)
 {
     if (pass == NULL)
+        return RENDER_ERR_ARG;
+    if (pass->appearance != NULL && !appearance_is_valid(pass->appearance))
         return RENDER_ERR_ARG;
     if (pass->daylight != NULL && !daylight_is_valid(pass->daylight))
         return RENDER_ERR_ARG;
@@ -1132,26 +1117,39 @@ static void render_bind_planar(renderer_t *renderer, const render_mesh_batch_t *
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
 }
 
-static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
-                         const render_day_view_t *day)
+void render_bind_surfaces(renderer_t *renderer, const render_mesh_batch_t *batch,
+                          const render_day_view_t *day)
 {
     assert(renderer && batch && batch->pass && batch->mesh && day);
-    const draw_queue_t *queue = batch->capturing ? &renderer->planar.queue : &renderer->queue;
-    assert(queue->count <= (size_t)SCENE_MAX_NODES);
     const render_mesh_program_t *mesh = batch->mesh;
     render_bind_program(renderer, mesh->shader);
+    appearance_lighting_t light = batch->pass->appearance->lighting;
+    glUniform3f(mesh->weights, light.sun, light.sky, light.local);
+    render_scalar(mesh->phase, fmodf(batch->pass->time_s, RENDER_TAU));
+    if (batch->pass->local_lights.count == 0)
+        glUniform1i(mesh->local_count, 0);
     render_shadow_bind(renderer, &mesh->shadow, batch->pass->env.shadow);
     render_bind_lighting(&mesh->lighting, batch->pass, day);
     render_vec3(mesh->sky_ambient, batch->pass->env.sky_ambient);
     render_bind_reflection(renderer, batch);
     render_bind_indirect(mesh, batch->pass->indirect);
+    render_bind_planar(renderer, batch);
     render_sampler(mesh->albedo, RENDER_UNIT_ALBEDO);
     /* WebGL checks every sampler. Start on a live unit once per pass. Each map
      * bound below stays live across subsequent draws, even when unused. */
     render_sampler(mesh->normal_map, RENDER_UNIT_ALBEDO);
     render_sampler(mesh->packed_map, RENDER_UNIT_ALBEDO);
     render_sampler(mesh->emissive_map, RENDER_UNIT_ALBEDO);
-    render_bind_planar(renderer, batch);
+}
+
+static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
+                         const render_day_view_t *day)
+{
+    assert(renderer && batch && batch->mesh);
+    const render_mesh_program_t *mesh = batch->mesh;
+    const draw_queue_t *queue = batch->capturing ? &renderer->planar.queue : &renderer->queue;
+    assert(queue->count <= (size_t)SCENE_MAX_NODES);
+    render_bind_surfaces(renderer, batch, day);
     for (size_t i = 0; i < queue->count; i++) {
         const draw_entry_t *entry = &queue->entries[i];
         if (!entry->visible)
@@ -1278,10 +1276,20 @@ static uint64_t render_bind_map(texture_t map, int32_t unit, int32_t sampler, in
     return 1;
 }
 
-static void render_apply_material(renderer_t *renderer, const render_mesh_program_t *mesh,
-                                  const scene_material_t *material)
+void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batch,
+                           const scene_material_t *material)
 {
-    assert(renderer != NULL && mesh != NULL && material != NULL);
+    assert(renderer && batch && batch->mesh && batch->pass && material);
+    const render_mesh_program_t *mesh = batch->mesh;
+    const appearance_t *view = batch->pass->appearance;
+    surface_response_t surface = material->override_surface ? material->surface : view->surface;
+    glUniform3f(mesh->response, surface.albedo, surface.roughness, surface.dielectric_f0);
+    if (material->water) {
+        vec3_t tint = view->water.tint;
+        glUniform4f(mesh->water, tint.x, tint.y, tint.z, view->water.ripple);
+    } else {
+        glUniform4f(mesh->water, 1, 1, 1, 0);
+    }
     render_vec3(mesh->tint, material->tint);
     render_scalar(mesh->fog_density, material->fog_per_m);
     float cutoff = material->blend == SCENE_CUTOUT ? material->cutoff : 0;
@@ -1332,7 +1340,7 @@ static vec3_t render_spot_axis(vec3_t direction)
     return vec_make((float)(x / length), (float)(y / length), (float)(z / length));
 }
 
-static void render_upload_lights(render_mesh_batch_t *batch, mat4_t world, float radius_m)
+void render_upload_lights(render_mesh_batch_t *batch, mat4_t world, float radius_m)
 {
     assert(batch && batch->mesh && batch->pass);
     const render_pass_t *pass = batch->pass;
@@ -1383,7 +1391,7 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     if (pass->env.shadow.strength > 0)
         render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, node->world));
     render_mat3(mesh->normal, normal);
-    render_apply_material(renderer, mesh, &node->material);
+    render_apply_material(renderer, batch, &node->material);
     render_submit(renderer, &batch->bindings, entry->mesh, node->texture);
 }
 

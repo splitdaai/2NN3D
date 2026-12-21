@@ -17,6 +17,9 @@ static uint64_t render_hash_material(uint64_t hash, const scene_material_t *mate
 /* Fold in the sky, daylight sample and local lights before shadow attenuation. */
 static uint64_t render_hash_lighting(const render_pass_t *pass);
 
+/* Capture-space controls only. Tone mapping runs once in the final pass. */
+static uint64_t render_hash_appearance(uint64_t hash, const render_pass_t *pass);
+
 /* Track instance submission state without traversing the borrowed instance arrays. */
 static uint64_t render_hash_batches(uint64_t hash, const render_pass_t *pass);
 
@@ -30,7 +33,7 @@ uint64_t render_planar_content(const renderer_t *renderer, const render_pass_t *
 {
     assert(renderer && pass && pass->planar);
     const render_env_t *env = &pass->env;
-    uint64_t hash = render_hash_lighting(pass);
+    uint64_t hash = render_hash_appearance(render_hash_lighting(pass), pass);
     RENDER_HASH(env->shadow.strength);
     if (env->shadow.strength > 0) {
         RENDER_HASH(env->shadow.filtered);
@@ -50,6 +53,23 @@ uint64_t render_planar_content(const renderer_t *renderer, const render_pass_t *
     }
     hash = render_hash_batches(hash, pass);
     return render_hash_queue(hash, &renderer->planar.queue, pass, false);
+}
+
+static uint64_t render_hash_appearance(uint64_t hash, const render_pass_t *pass)
+{
+    const appearance_t *a = pass->appearance;
+    RENDER_HASH(a->surface.albedo);
+    RENDER_HASH(a->surface.roughness);
+    RENDER_HASH(a->surface.dielectric_f0);
+    RENDER_HASH(a->lighting.sun);
+    RENDER_HASH(a->lighting.sky);
+    RENDER_HASH(a->lighting.local);
+    RENDER_HASH(a->lighting.light_props);
+    RENDER_HASH(a->water.tint);
+    RENDER_HASH(a->water.ripple);
+    if (a->water.ripple > 0)
+        RENDER_HASH(pass->time_s);
+    return hash;
 }
 
 static uint64_t render_hash_lighting(const render_pass_t *pass)
@@ -109,10 +129,7 @@ static uint64_t render_hash_batches(uint64_t hash, const render_pass_t *pass)
             continue;
         RENDER_HASH(batch->mesh.vao);
         RENDER_HASH(batch->texture.id);
-        RENDER_HASH(batch->material.tint);
-        RENDER_HASH(batch->material.blend);
-        RENDER_HASH(batch->material.cutoff);
-        RENDER_HASH(batch->material.fog_per_m);
+        hash = render_hash_material(hash, &batch->material);
         RENDER_HASH(batch->max_distance_m);
         RENDER_HASH(batch->grass);
         RENDER_HASH(batch->cell_count);
@@ -135,6 +152,13 @@ static uint64_t render_hash_material(uint64_t hash, const scene_material_t *mate
     RENDER_HASH(material->blend);
     RENDER_HASH(material->cutoff);
     RENDER_HASH(material->opacity);
+    RENDER_HASH(material->water);
+    RENDER_HASH(material->override_surface);
+    if (material->override_surface) {
+        RENDER_HASH(material->surface.albedo);
+        RENDER_HASH(material->surface.roughness);
+        RENDER_HASH(material->surface.dielectric_f0);
+    }
     RENDER_HASH(material->ggx);
     if (material->ggx) {
         RENDER_HASH(material->metallic);

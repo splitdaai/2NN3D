@@ -66,6 +66,16 @@ static const float ROVER_LEAN_PX = 60;
 static const float ROVER_CULL_M = 38;
 static const float ROVER_CULL_PX = 3;
 static const float ROVER_FINISH_REFLECTION = 0.35f;
+static const appearance_t ROVER_RAIN = {
+    .surface = {.albedo = 0.8f, .roughness = 0.65f, .dielectric_f0 = 0.025f},
+    .lighting = {.sun = 0.62f, .sky = 1, .local = 1, .light_props = true},
+    .water = {.tint = {0.48f, 0.72f, 0.87f}, .ripple = 0.18f},
+    .image = {.contrast = 1.05f, .saturation = 0.86f}
+};
+static const surface_response_t ROVER_PAINT = {
+    .albedo = 1, .roughness = 1, .dielectric_f0 = 0.04f
+};
+static const float ROVER_WET_ROUGHNESS = 0.48f;
 static const float ROVER_SLAT_CUTOFF = 0.5f;
 static const float ROVER_CRATE_OPACITY = 0.42f;
 static const float ROVER_STEP_S = 1.0f / (float)ROVER_SIM_HZ;
@@ -203,6 +213,9 @@ static rover_status_t rover_preview_label(const rover_t *rover, char *out, size_
 
 /* Collect the frame's scene, lighting and filter inputs. */
 static render_pass_t rover_prepare_pass(const rover_t *rover, bool colliders);
+
+/* Shade only the presentation graph, leaving simulation and authored finishes intact. */
+static rover_status_t rover_wet_track(rover_t *rover, render_pass_t *pass);
 
 /* Draw the pause menu or the active HUD. Propagate the first failed draw. */
 static rover_status_t rover_draw_hud(rover_t *rover, hud_view_t view);
@@ -445,6 +458,8 @@ rover_status_t rover_draw(rover_t *rover, bool colliders)
     window_drawable_size(rover->window, &pass.width_px, &pass.height_px);
     daylight_t day = {0};
     ROVER_TRY(rover_apply_daylight(&rover->demo, &day, &pass));
+    if (rover->demo.wet_track)
+        ROVER_TRY(rover_wet_track(rover, &pass));
     render_stage_t stage = {0};
     ROVER_TRY(rover_prepare_bloom(rover, &pass, &stage));
     ROVER_TRY(rover_draw_scene(rover, &pass));
@@ -487,6 +502,44 @@ static render_pass_t rover_prepare_pass(const rover_t *rover, bool colliders)
         .force_rgba8 = demo_preset(rover->demo.output).force_rgba8,
         .draw_colliders = colliders
     };
+}
+
+static rover_status_t rover_wet_track(rover_t *rover, render_pass_t *pass)
+{
+    assert(rover && pass && rover->demo.wet_track);
+    const demo_t *demo = &rover->demo;
+    scene_t *scene = &rover->presentation;
+    size_t track = demo->terrain_node;
+    size_t player = demo->player.node;
+    if (track >= scene->count || player >= scene->count || !scene->nodes[track].occupied ||
+        !scene->nodes[player].occupied)
+        return ROVER_ERR_DRAW;
+    scene_material_t ground = scene->nodes[track].material;
+    ground.ggx = true;
+    ground.roughness = ROVER_WET_ROUGHNESS;
+    ground.water = true;
+    scene_material_t paint = scene->nodes[player].material;
+    paint.override_surface = true;
+    paint.surface = ROVER_PAINT;
+    if (scene_set_material(scene, track, ground) != SCENE_OK ||
+        scene_set_material(scene, player, paint) != SCENE_OK)
+        return ROVER_ERR_DRAW;
+    if (pass->planar) {
+        size_t panel = NN_NONE;
+        if (scene_resolve_ref(scene, &panel, pass->planar->node) != SCENE_OK)
+            return ROVER_ERR_DRAW;
+        scene_material_t puddle = scene->nodes[panel].material;
+        puddle.water = true;
+        if (scene_set_material(scene, panel, puddle) != SCENE_OK)
+            return ROVER_ERR_DRAW;
+    }
+    pass->appearance = &ROVER_RAIN;
+    pass->time_s = demo->grass_time_s;
+    if (!pass->daylight) {
+        pass->reflection_probe = &demo->sky;
+        pass->env.reflection_strength = ROVER_FINISH_REFLECTION;
+    }
+    return ROVER_OK;
 }
 
 static rover_status_t rover_prepare_view(rover_t *rover)

@@ -45,6 +45,7 @@ void test_shadow_run(void);
 void test_render_samples_run(void);
 void test_planar_run(void);
 void test_color_run(void);
+void test_appearance_run(void);
 void test_daylight_run(void);
 void test_light_run(void);
 void test_indirect_run(void);

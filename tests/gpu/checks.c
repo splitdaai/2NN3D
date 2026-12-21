@@ -238,7 +238,7 @@ gpu_status_t gpu_check_switches(game_t *game)
     static gpu_status_t (*const checks[])(game_t *) = {
         gpu_check_bar, gpu_check_bloom, gpu_check_material, gpu_check_mapped,
         gpu_check_texture_memory, gpu_check_output, gpu_check_day, gpu_check_local_lighting,
-        gpu_check_indirect
+        gpu_check_appearance, gpu_check_indirect
     };
     for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); ++i) {
         gpu_status_t status = checks[i](game);

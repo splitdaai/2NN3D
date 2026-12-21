@@ -22,9 +22,6 @@
 /* Presents one slot after its parent, marking a vacant slot without copying stale fields. */
 static void scene_present_slot(scene_t *view, size_t idx, const scene_node_t *source, float alpha);
 
-/* Check a borrowed material before updating a node. */
-static bool scene_is_material_valid(const scene_material_t *material);
-
 /* Check the blend mode and its factors for both the colour and shadow passes. */
 static bool scene_is_blend_valid(const scene_material_t *material);
 
@@ -460,10 +457,10 @@ bool scene_is_unit_factor(float value)
     return value >= 0 && value <= 1;
 }
 
-static bool scene_is_material_valid(const scene_material_t *material)
+bool scene_is_material_valid(const scene_material_t *material)
 {
-    assert(material);
-    return scene_is_blend_valid(material) &&
+    return material != NULL && scene_is_blend_valid(material) &&
+           (!material->override_surface || surface_response_is_valid(material->surface)) &&
            isfinite(material->fog_per_m) && material->fog_per_m >= 0 &&
            scene_is_unit_factor(material->metallic) && scene_is_unit_factor(material->roughness) &&
            isfinite(material->normal_scale) && scene_is_color_valid(material->tint) &&

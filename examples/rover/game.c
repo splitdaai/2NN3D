@@ -45,9 +45,10 @@ static const char GAME_CLASSIC_SHORT[] = "--classic";
 static const char GAME_TRUCK_TEST_FLAG[] = "--truck-test";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
-static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_PLANAR_FLAG[] = "--planar";
 static const char GAME_PLANAR_PREFIX[] = "--planar=";
+static const char GAME_WET_FLAG[] = "--wet-track";
+static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
 static const char GAME_BAKED_FLAG[] = "--baked-bounce";
 static const char GAME_LIVE_FLAG[] = "--live-bounce";
 static const char GAME_REFLECTION_FLAG[] = "--local-reflections";
@@ -97,9 +98,10 @@ typedef struct {
     bool has_quality;
     bool quality_check;
     bool self_test;
-    bool grayscale;
     bool planar;
     planar_preset_t planar_preset;
+    bool wet_track;
+    bool grayscale;
     rover_indirect_t indirect;
     bool multiplayer;
     bool preview;
@@ -308,8 +310,8 @@ static void game_parse_flag(game_args_t *args, const char *arg)
         args->motion = true;
     } else if (strcmp(arg, GAME_GRAYSCALE_FLAG) == 0) {
         args->grayscale = true;
-    } else if (game_parse_planar(&args->planar_preset, arg)) {
-        args->planar = true;
+    } else if (strcmp(arg, GAME_WET_FLAG) == 0) {
+        args->wet_track = true;
     } else if (strcmp(arg, GAME_BAKED_FLAG) == 0) {
         args->indirect.baked = true;
     } else if (strcmp(arg, GAME_LIVE_FLAG) == 0) {
@@ -325,7 +327,9 @@ static void game_parse_run(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
-    if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0) {
+    if (game_parse_planar(&args->planar_preset, arg)) {
+        args->planar = true;
+    } else if (strcmp(arg, GAME_LEAN_FLAG) == 0 || strcmp(arg, GAME_FULL_FLAG) == 0) {
         args->preview = true;
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
     } else if (strcmp(arg, GAME_RUN_FLAG) == 0) {
@@ -466,6 +470,11 @@ static game_status_t game_start(game_t *game)
         status = rover_enable_indirect(&game->rover, indirect);
     if (status != ROVER_OK)
         return GAME_ERR;
+    if (game->args.wet_track) {
+        game->rover.demo.wet_track = true;
+        game->rover.demo.lights = true;
+        game->rover.demo.show_grass = true;
+    }
     game->rover.lean_lod = game->args.lean;
     game->rover.demo.show_queue = game->args.preview;
     if (game->args.run) {
