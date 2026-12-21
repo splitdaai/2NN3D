@@ -298,6 +298,31 @@ state payloads must match exactly. At 1 m/s² from rest the expected distances a
 For prediction, reconciliation error and seeded packet loss, run
 [Rover's two-driver practice](../examples/rover/README.md#two-driver-practice).
 
+## Spaceship application checks
+
+Both games register checks when `NN3D_BUILD_EXAMPLES` and `NN3D_BUILD_TESTS` are enabled.
+Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight example.
+
+- The pilot, course and windsock checks run headless, including under Node in a WebAssembly
+  build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
+  and wind response.
+- The native audio check plays the camera cue through SDL's dummy driver.
+- Five native window checks cover the visible hull and HUD, scripted flight and reset,
+  grayscale rendering, two pilots switching seats on a loopback link, and delayed
+  reconciliation with historical queries. Exclude them with `-LE gpu` without a display.
+
+For a browser check, build the
+[WebAssembly client](../examples/spaceship/README.md#run-from-this-checkout) with window
+support. The following command uses Python Playwright and Chromium from the repository root.
+
+```sh
+python3 examples/spaceship/tests/browser.py build-web/examples/spaceship
+```
+
+Pass `--chromium /path/to/chromium` to select a browser executable. The check serves only
+the four local build files through Playwright. It holds W until the title reports the first
+checkpoint, then presses R and checks that speed and checkpoint count return to zero.
+
 ## Run without the examples
 
 ```sh

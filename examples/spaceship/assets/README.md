@@ -1,0 +1,46 @@
+# Spaceship assets
+
+## Flight route
+
+[route.txt](route.txt) lists six gate centers in meters for the local example. Use one
+`gate x y z` record per line, in decreasing Z order from the launch at Z = 0. Blank lines
+and `#` comments are allowed. Each line may contain up to 191 bytes before its newline.
+The renderer and the pilot read the same route.
+
+## Meshes
+
+[hull.obj](meshes/hull.obj) contains the arrowhead hull with two-sided winglets.
+[rail.obj](meshes/rail.obj) is a cube scaled to form the gate rails and hull band.
+
+The six gate positions and both meshes
+come from [splitdaai's original Spaceship example](https://github.com/splitdaai/2NN3D/blob/46819b86c1324f5e4cf8b1601e62fb745bc74967/examples/spaceship/course.c#L8-L24).
+They use the [project MIT licence](../../../LICENSE).
+
+## Grayscale effect
+
+[grayscale.frag](grayscale.frag) contains Alex Lewis's
+[Rover luminance shader](https://github.com/StealthDobie/2NN3D/commit/5fa50ab3b039a97b9e5dd92dd1ef9fd4314c4086)
+under the [project MIT licence](../../../LICENSE). Spaceship loads it for `--grayscale`.
+
+## Camera cue
+
+`switch.wav` is the [original nn3d camera cue](https://github.com/StealthDobie/2NN3D/commit/b3cfbad17326cc9d0b8f075aa88ee2c0f3b6ecbc)
+by Alex Lewis, distributed under the [project MIT licence](../../../LICENSE).
+The file contains a 660 Hz tone tapered with a squared sine envelope.
+To reproduce it, run this from the repository root.
+
+```sh
+python3 - <<'PY'
+import math
+import struct
+import wave
+
+rate = 22050
+frames = rate // 8
+with wave.open("examples/spaceship/assets/switch.wav", "wb") as clip:
+    clip.setparams((1, 2, rate, frames, "NONE", "not compressed"))
+    samples = (int(7000 * math.sin(math.pi * i / frames) ** 2
+                   * math.sin(math.tau * 660 * i / rate)) for i in range(frames))
+    clip.writeframes(b"".join(struct.pack("<h", sample) for sample in samples))
+PY
+```

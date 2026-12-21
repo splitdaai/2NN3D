@@ -6,6 +6,11 @@ the same fixed-step simulation, physics, and networking code with a headless ser
 Clients use SDL3 for windowing and input. The renderer shares shaders across desktop OpenGL and
 WebGL 2, with support for terrain, shadows, skyboxes, and post-processing.
 
+Start with [Spaceship](examples/spaceship/README.md), the primary desktop and browser
+example. Fly through six gates and try the chase camera and crosswind controls.
+[Rover](examples/rover/README.md) demonstrates terrain, ground vehicles, skinned animation,
+materials and shadows. Contributors should demonstrate each new feature in at least one example.
+
 ## Multiplayer
 
 nn3d supports real-time games where the server controls the shared world. When a player jumps,
@@ -56,7 +61,8 @@ The [loopback simulator](src/net/README.md#simulating-a-link) lets you reproduce
 delay, jitter, duplication, and reordering in headless tests.
 
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
-The [test guide](tests/README.md) covers the renderer checks and reference images. To try the engine, see the [Rover guide](examples/rover/README.md).
+The [test guide](tests/README.md) covers application checks, renderer checks and reference images.
+Run `./build/examples/spaceship/spaceship` to fly or `./build/examples/rover/rover` to drive.
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
@@ -71,6 +77,8 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
+| `examples/spaceship/` | Flight course and application checks |
+| `examples/rover/` | Terrain course and application checks |
 | `tests/` | Simulation and networking tests, GPU harness |
 | `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |

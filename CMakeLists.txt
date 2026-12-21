@@ -152,6 +152,7 @@ endfunction()
 
 # Examples own their headless checks even when the windowed targets are disabled.
 if(NN3D_BUILD_EXAMPLES)
+    add_subdirectory(examples/spaceship)
     add_subdirectory(examples/rover)
 endif()
 

@@ -5,8 +5,10 @@ For a vulnerability, follow the [private reporting instructions](SECURITY.md).
 ## Contribution requirements
 
 - Use the [write-legible-c skill] for all C code, including headers and tests.
-- Implement every engine feature in the [Rover demo](examples/rover/README.md) so contributors
-  can run it and see the feature in action.
+- Demonstrate every engine feature in at least one example. Start with
+  [Spaceship](examples/spaceship/README.md) for new features. Use
+  [Rover](examples/rover/README.md) for terrain and ground vehicles. Keep its animation
+  and material examples and both games' application checks.
 - Test engine behaviour in the engine suite. Avoid duplicating those checks in the demo.
   Add a demo test only when it is essential to verify behaviour specific to the application.
 
