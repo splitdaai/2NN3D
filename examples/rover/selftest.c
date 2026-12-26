@@ -474,7 +474,7 @@ static bool selftest_windsock(const rover_t *rover, vec3_t direction)
     size_t mouth = NN_NONE;
     size_t tail = NN_NONE;
     if (scene_resolve_ref(scene, &mouth, bands[0]) != SCENE_OK ||
-        scene_resolve_ref(scene, &tail, bands[WINDSOCK_BANDS - 1]) != SCENE_OK)
+        scene_resolve_ref(scene, &tail, bands[DEMO_WINDSOCK_BANDS - 1]) != SCENE_OK)
         return false;
     if (!scene->nodes[mouth].visible || !scene->nodes[tail].visible)
         return false;

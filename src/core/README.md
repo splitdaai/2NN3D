@@ -20,3 +20,9 @@ fits to the same terrain triangles as physics. Set `airborne` while unsupported 
 the visual body follows the root and wheels return to neutral travel. After restoring
 the root and its own interpolation history, use `wheel_rig_reset` with the restored
 motion to refit the body and wheels at both endpoints without changing other nodes.
+
+A [windsock](../../include/nn3d/windsock.h) hangs from any moving node. Describe its bands
+and response in `windsock_cfg_t`. Each fixed step, turn the mount's world velocity and the
+wind into local airflow with `windsock_airflow` and pass it to `windsock_step`. Then place
+one child of the mount per band from `windsock_pose`. The game draws the bands and chooses
+when to start a gust. The cloth never changes the motion of its mount.

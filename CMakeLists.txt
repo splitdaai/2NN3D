@@ -60,6 +60,7 @@ add_library(nn3d_core STATIC
     src/core/planar.c
     src/core/daylight.c
     src/core/ease.c
+    src/core/windsock.c
     src/core/light.c
     src/core/indirect.c
     src/core/animation.c

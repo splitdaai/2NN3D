@@ -7,7 +7,8 @@
 
 static const float TEST_EPS = 0.02f;
 
-/* Exercise motion and placement on heightfields, using dir for image fixtures. */
+/* Exercise motion and placement on heightfields, then cloth on a moving mount. dir holds
+ * image fixtures. */
 static void test_ground(const char *dir);
 
 static int test_failed = 0;
@@ -76,6 +77,7 @@ static void test_ground(const char *dir)
     test_physics_run();
     test_terrain_run(dir);
     test_wheel_run();
+    test_windsock_run();
 }
 
 /* Deviation: the C runtime requires int main. argv[1] is the directory
