@@ -5,6 +5,13 @@ for image decoding and cgltf for parsing `.gltf` and `.glb` files.
 The core tests run without a window. Nothing here includes SDL or OpenGL. Mesh and texture
 handles are plain numbers here. `src/gfx` gives them meaning.
 
+For a flying craft, give [`flight_cfg_t`](../../include/nn3d/flight.h) the action
+ids, rates and starting pose. Each frame, pass `flight_read` to `flight_latch`, then call
+`flight_step` once for every fixed step. A tap between steps still counts and the first
+step applies the frame's whole look, so motion does not depend on the frame rate. Each step
+reports the line it covered for course checks. Set `bounded` to rebound inside a
+`physics_volume_t`. Copy `flight_t` to save a checkpoint.
+
 For wheeled motion, keep the movement root upright with yaw only. Its visual body
 must be a direct child. Give both unit scale. Each wheel pivot is a direct child
 of the body. Start the body and pivots with neutral axes and each axle pointing

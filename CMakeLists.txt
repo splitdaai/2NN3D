@@ -102,6 +102,7 @@ add_library(nn3d_core STATIC
     src/core/control.c
     src/core/control_vehicle.c
     src/core/control_replay.c
+    src/core/flight.c
     src/core/hud.c
     src/core/menu.c
 )
