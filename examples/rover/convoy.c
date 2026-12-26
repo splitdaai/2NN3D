@@ -205,9 +205,10 @@ rover_status_t convoy_draw(const convoy_t *convoy, renderer_t *renderer, hud_vie
     const convoy_driver_t *driver = &convoy->drivers[convoy->active];
     const convoy_link_t *link = &driver->link;
     char text[HUD_MAX_CHARS + 1] = {0};
-    double loss = packet_loss_fraction(&link->loss) * (double)CONVOY_PERCENT;
+    client_stats_t stats = client_stats(&link->client);
+    double loss = stats.loss * (double)CONVOY_PERCENT;
     snprintf(text, sizeof(text), "P%zu  RTT %" PRIu64 " MS  LOSS %.1f PCT  %zu B/S",
-             convoy->active + 1, link->rtt_ms, loss,
+             convoy->active + 1, stats.rtt_ms, loss,
              link->bytes_per_s);
     status = render_draw_hud_text(renderer, view, text, heading);
     if (status != RENDER_OK)
@@ -389,7 +390,7 @@ static rover_status_t convoy_poll(convoy_t *convoy, convoy_driver_t *driver, siz
         net_event_t event = {0};
         net_status_t status = net_poll(link->ends[side], &event);
         if (status == NET_EMPTY)
-            return ROVER_OK;
+            return side == CONVOY_CLIENT ? convoy_link_update(link) : ROVER_OK;
         if (status != NET_OK)
             return ROVER_ERR_STEP;
         rover_status_t received = convoy_dispatch(convoy, driver, side, &event);
@@ -423,7 +424,8 @@ static rover_status_t convoy_receive(convoy_driver_t *driver, const net_event_t 
         return ROVER_ERR_STEP;
     uint32_t tick = 0;
     const uint8_t *rows = snapshot_latest(&driver->history, &tick);
-    double rtt = (double)driver->link.rtt_ms * (double)ROVER_SIM_HZ / (double)PACKET_BUDGET_MS;
+    double rtt_ms = (double)client_stats(&driver->link.client).rtt_ms;
+    double rtt = rtt_ms * (double)ROVER_SIM_HZ / (double)PACKET_BUDGET_MS;
     result = replica_observe(&driver->clock, tick, rtt);
     if (!rows || result != REPLICA_OK)
         return ROVER_ERR_STEP;
@@ -579,8 +581,7 @@ static rover_status_t convoy_project(const demo_t *demo, vec3_t *position)
 static rover_status_t convoy_measure(convoy_driver_t *driver)
 {
     assert(driver);
-    driver->link.bytes_per_s = driver->link.bytes;
-    driver->link.bytes = 0;
+    convoy_link_measure(&driver->link);
     prediction_status_t status = prediction_sample(&driver->stats, &driver->prediction,
                                                     &driver->commands, 1);
     return status == PREDICTION_OK ? ROVER_OK : ROVER_ERR_STEP;

@@ -33,6 +33,11 @@ target_link_libraries(nn3d_packet_link_test PRIVATE nn3d_core)
 target_compile_options(nn3d_packet_link_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 add_test(NAME nn3d_packet_link_test COMMAND nn3d_packet_link_test)
 
+add_executable(nn3d_client_test client.c packet_test.c)
+target_link_libraries(nn3d_client_test PRIVATE nn3d_core)
+target_compile_options(nn3d_client_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+add_test(NAME nn3d_client_test COMMAND nn3d_client_test)
+
 add_executable(nn3d_prediction_test prediction.c)
 target_link_libraries(nn3d_prediction_test PRIVATE nn3d_core)
 target_compile_options(nn3d_prediction_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)

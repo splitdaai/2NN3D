@@ -43,9 +43,11 @@ add_library(nn3d_core STATIC
     src/core/net.c
     src/core/net_loop.c
     src/core/server.c
+    src/core/client.c
     src/core/packet.c
     src/core/packet_codec.c
     src/core/fragment.c
+    src/core/delivery.c
     src/core/handshake.c
     src/core/prediction.c
     src/core/snapshot.c

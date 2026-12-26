@@ -17,6 +17,10 @@ result to nearby players.
 - **Messages.** Use the [packet layer](include/nn3d/packet.h) to track acknowledgements and
   retry reliable messages. For frequent updates such as player positions, a newer update
   can replace one that was lost.
+- **Client sessions.** A [client session](include/nn3d/client.h) handles connection setup,
+  keepalives, acknowledgements, retries and the byte budget. Games read its status, new
+  datagrams and completed reliable messages. The server's end of the reliable route uses
+  the same [delivery API](include/nn3d/delivery.h).
 - **World state.** Choose which entities and fields each player receives with the
   [replication API](include/nn3d/replica.h). The [snapshot codec](include/nn3d/snapshot.h)
   can send just the changes since the last snapshot that player acknowledged.
