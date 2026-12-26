@@ -7,7 +7,11 @@
 
 /* The client half of a server.h session. It owns connection setup, keepalives, receipts,
  * the byte budget and one reliable route. The game owns the endpoint and every payload. */
-enum { CLIENT_RELIABLE = SERVER_DATA + 1 };
+enum {
+    CLIENT_RELIABLE = SERVER_DATA + 1,
+    /* One full reliable piece beside the two keepalives that one second can hold. */
+    CLIENT_MIN_BYTES_PER_S = PACKET_ROUTED_BYTES + 2 * SERVER_CONTROL_BYTES
+};
 
 typedef enum {
     CLIENT_OK = 0,
@@ -42,7 +46,7 @@ typedef struct {
     size_t capacity;        /* NULL and zero if the server sends none. */
     uint32_t transfer_ms;   /* See delivery_cfg_t. */
     uint32_t retry_ms;
-    uint32_t bytes_per_s;   /* Outgoing budget, at least PACKET_ROUTED_BYTES. */
+    uint32_t bytes_per_s;   /* Outgoing budget, at least CLIENT_MIN_BYTES_PER_S. */
 } client_cfg_t;
 
 typedef struct {
@@ -86,7 +90,8 @@ client_status_t client_advance(client_t *client, uint64_t now_ms);
 client_status_t client_receive(client_t *client, packet_message_t *out, const net_event_t *event);
 
 /* Send a nonempty payload of at most PACKET_PAYLOAD bytes on SERVER_DATA. It may be lost or
- * reordered. LIMIT sends nothing. */
+ * reordered. LIMIT sends nothing. Unfinished reliable traffic keeps room for one full piece,
+ * so a small budget returns LIMIT more often until delivery_is_idle(&client->delivery). */
 client_status_t client_send(client_t *client, delivery_payload_t payload);
 
 /* Queue one reliable message on CLIENT_RELIABLE. It can wait for the session to open. Keep

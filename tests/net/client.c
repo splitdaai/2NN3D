@@ -86,6 +86,10 @@ static void test_disconnect(void);
 static void test_faults(void);
 /* No rolling second exceeds the budget, and retries still finish the transfer. */
 static void test_budget(void);
+/* The smallest budget still delivers reliable messages both ways beside constant game data. */
+static void test_minimum(void);
+/* Send one game datagram and check the rolling second. Counts the sends that went out. */
+static size_t minimum_send(uint64_t totals[LIMIT], size_t step);
 /* Foreign, malformed, early and repeated datagrams change nothing. */
 static void test_hostile(void);
 /* Invalid settings, payloads and clocks are refused. */
@@ -109,6 +113,7 @@ int main(void)
     test_disconnect();
     test_faults();
     test_budget();
+    test_minimum();
     test_hostile();
     return EXIT_SUCCESS;
 }
@@ -456,6 +461,51 @@ static void test_budget(void)
     puts("PASS the rolling byte budget holds and transfers still finish");
 }
 
+static size_t minimum_send(uint64_t totals[LIMIT], size_t step)
+{
+    static const uint8_t bytes[2] = {0};
+    client_status_t sent = client_send(&rig.client, (delivery_payload_t){bytes, sizeof(bytes)});
+    rig.seen[0] = 0;
+    CHECK(sent == CLIENT_OK || sent == CLIENT_LIMIT || client_phase(&rig.client) != CLIENT_OPEN);
+    totals[step] = client_stats(&rig.client).sent_bytes;
+    uint64_t before = step >= STEPS_PER_S ? totals[step - STEPS_PER_S] : 0;
+    CHECK(totals[step] - before <= CLIENT_MIN_BYTES_PER_S);
+    return sent == CLIENT_OK;
+}
+
+static void test_minimum(void)
+{
+    enum { SIZE = 2 * FRAGMENT_PAYLOAD };
+    const net_loop_config_t clean = {.seed = 1};
+    static uint64_t totals[LIMIT];
+    rig_open();
+    rig_connect(&clean, 1);
+    client_cfg_t cfg = rig_config(1);
+    cfg.bytes_per_s = CLIENT_MIN_BYTES_PER_S;
+    CHECK(client_init(&rig.client, &cfg) == CLIENT_OK);
+    CHECK(client_queue(&rig.client, (delivery_payload_t){messages[0], SIZE}) == CLIENT_OK);
+    const delivery_payload_t reply = {messages[1], SIZE};
+    delivery_payload_t up = {0};
+    delivery_payload_t down = {0};
+    size_t sent = 0;
+    bool queued = false;
+    for (size_t i = 0; i < LIMIT; i++) {
+        CHECK(rig_step() == CLIENT_OK);
+        if (rig.admitted && !queued)
+            queued = delivery_send(&rig.host, reply) == DELIVERY_OK;
+        if (!up.size && rig.admitted)
+            (void)delivery_take(&rig.host, &up, rig.now_ms);
+        if (!down.size)
+            (void)client_take(&rig.client, &down);
+        sent += minimum_send(totals, i);
+    }
+    CHECK(sent && queued && up.size == SIZE && memcmp(up.bytes, messages[0], SIZE) == 0);
+    CHECK(down.size == SIZE && memcmp(down.bytes, messages[1], SIZE) == 0);
+    CHECK(delivery_is_idle(&rig.client.delivery) && delivery_is_idle(&rig.host) && !rig.leaves);
+    rig_close();
+    puts("PASS the smallest budget carries reliable traffic beside game data");
+}
+
 static void hostile_refuse(net_event_t event)
 {
     packet_message_t message = {.size = 1};
@@ -523,7 +573,7 @@ static void test_arguments(void)
     bad[0].net = NULL;
     bad[1].nonce = 0;
     bad[2].game.salt = 1;
-    bad[3].bytes_per_s = PACKET_ROUTED_BYTES - 1;
+    bad[3].bytes_per_s = CLIENT_MIN_BYTES_PER_S - 1;
     bad[4].retry_ms = 0;
     bad[5].transfer_ms = 0;
     bad[6].storage = NULL;

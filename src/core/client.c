@@ -5,7 +5,7 @@
 
 #include "nn3d/client.h"
 
-/* True while one datagram of this size fits the rolling byte budget. */
+/* True while this many bytes fit the rolling byte budget. */
 static bool client_has_room(const client_t *client, size_t bytes);
 /* Charge and send one complete routed datagram. */
 static client_status_t client_write(client_t *client, const uint8_t *bytes, size_t size);
@@ -32,7 +32,7 @@ static client_status_t client_delivery(delivery_status_t status);
 client_status_t client_init(client_t *client, const client_cfg_t *cfg)
 {
     if (!client || !cfg || !cfg->net || !cfg->nonce || cfg->game.salt ||
-        cfg->bytes_per_s < PACKET_ROUTED_BYTES)
+        cfg->bytes_per_s < CLIENT_MIN_BYTES_PER_S)
         return CLIENT_ERR_ARG;
     delivery_cfg_t reliable = {
         .storage = cfg->storage, .capacity = cfg->capacity, .transfer_ms = cfg->transfer_ms,
@@ -54,7 +54,8 @@ client_status_t client_init(client_t *client, const client_cfg_t *cfg)
     client->received_bytes = 0;
     client->next = 0;
     client->lost = false;
-    packet_status_t budget = packet_budget_init(&client->budget, PACKET_ROUTED_BYTES,
+    /* Every datagram already has a fixed size limit, so only the rolling second applies. */
+    packet_status_t budget = packet_budget_init(&client->budget, cfg->bytes_per_s,
                                                 cfg->bytes_per_s);
     return budget == PACKET_OK ? CLIENT_OK : CLIENT_ERR_ARG;
 }
@@ -107,7 +108,9 @@ client_status_t client_send(client_t *client, delivery_payload_t payload)
     if (client_phase(client) != CLIENT_OPEN)
         return CLIENT_ERR_STATE;
     size_t size = PACKET_ROUTE_BYTES + PACKET_HEADER_BYTES + payload.size;
-    if (!client_has_room(client, size))
+    /* Steady game data would otherwise keep a full reliable piece from ever fitting. */
+    bool waiting = client->delivery.reply || !delivery_is_idle(&client->delivery);
+    if (!client_has_room(client, waiting ? size + PACKET_ROUTED_BYTES : size))
         return CLIENT_LIMIT;
     packet_message_t message = {.sequence = client->next, .size = (uint16_t)payload.size};
     memcpy(message.data, payload.bytes, payload.size);
