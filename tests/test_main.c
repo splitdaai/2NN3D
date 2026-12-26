@@ -18,7 +18,8 @@ static void test_assets(const char *dir);
 /* Exercise the renderer's headless calculations using the shared failure count. */
 static void test_rendering(void);
 
-/* Exercise movement and rollback against the same simulated body, then free flight. */
+/* Exercise movement and rollback against the same simulated body, then free flight
+ * through checkpoint gates. */
 static void test_controllers(const char *dir);
 
 bool test_check(bool ok, const char *name)
@@ -142,4 +143,5 @@ static void test_controllers(const char *dir)
     test_vehicle_run();
     test_control_replay_run();
     test_flight_run();
+    test_gate_run(dir);
 }

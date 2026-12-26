@@ -47,6 +47,7 @@ add_executable(nn3d_core_test
     test_vehicle.c
     test_control_replay.c
     test_flight.c
+    test_gate.c
     test_physics.c
     test_terrain.c
     test_wheel.c

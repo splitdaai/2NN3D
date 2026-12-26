@@ -64,6 +64,8 @@ void test_control_run(const char *dir);
 void test_vehicle_run(void);
 void test_control_replay_run(void);
 void test_flight_run(void);
+/* Writes gate files into dir. */
+void test_gate_run(const char *dir);
 void test_physics_run(void);
 
 /* The file suites write their fixtures into dir. */
