@@ -230,9 +230,11 @@ free flight and circle the rover to hear it move between the speakers. Fly beyon
 24 m and back to hear it fade out and return. **R** stops the flutter and silences
 the wind until the next preview.
 
-[windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
-airflow, inflation and heading, and springs for stretch, pitch and the trailing end.
-It reads the rover's motion at each fixed step. Its three bands have no colliders.
+The cloth is the engine's [windsock](../../include/nn3d/windsock.h). It uses a smoothstep
+curve for lift, half-life damping for airflow, inflation and heading, and springs for
+stretch, pitch and the trailing end. [demo.c](demo.c) sets its size and response, the gust
+and the mount, and passes the rover's motion at each fixed step. Its three bands have no
+colliders.
 
 ## Camera sound
 

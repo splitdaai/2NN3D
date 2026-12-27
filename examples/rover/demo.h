@@ -10,11 +10,11 @@
 #include "nn3d/skybox.h"
 #include "nn3d/terrain.h"
 #include "nn3d/wheel.h"
+#include "nn3d/windsock.h"
 
 #include "demo_actions.h"
 #include "course.h"
 #include "pennant.h"
-#include "windsock.h"
 
 typedef enum {
     DEMO_OK = 0,
@@ -107,6 +107,8 @@ typedef struct {
     planar_preset_t planar_preset;
 } demo_host_t;
 
+enum { DEMO_WINDSOCK_BANDS = 3 };
+
 /* The game owns these slots as a group. None is individually removed during play.
  * demo_rebuild discards every index before repopulating both graphs and reattaching the rig.
  * chase selects the follow camera.
@@ -145,7 +147,7 @@ typedef struct {
     pennant_t pennant;
     windsock_t windsock;
     vec3_t mast_tip;
-    nn_ref_t wind_nodes[WINDSOCK_BANDS];
+    nn_ref_t wind_nodes[DEMO_WINDSOCK_BANDS];
     size_t camera_node;
     demo_slot_t player;
     demo_slot_t props[COURSE_MAX_PROPS];

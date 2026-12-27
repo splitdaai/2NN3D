@@ -49,6 +49,7 @@ add_executable(nn3d_core_test
     test_physics.c
     test_terrain.c
     test_wheel.c
+    test_windsock.c
     test_particle.c
     test_mesh.c
     test_world.c

@@ -6,14 +6,12 @@ set(rover_asset_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 # Game-specific checks run without a window.
 if(NN3D_BUILD_TESTS)
     add_executable(rover_course_test test_course.c course.c)
-    add_executable(rover_windsock_test test_windsock.c windsock.c)
     add_executable(rover_preferences_test test_preferences.c preferences.c pause.c course.c
                    login.c)
     target_link_libraries(rover_preferences_test PRIVATE nn3d_preferences_fixture nn3d_dogeos)
     add_executable(rover_login_test test_login.c login.c course.c)
     target_link_libraries(rover_login_test PRIVATE nn3d_dogeos)
-    foreach(check IN ITEMS rover_course_test rover_windsock_test rover_preferences_test
-                           rover_login_test)
+    foreach(check IN ITEMS rover_course_test rover_preferences_test rover_login_test)
         target_link_libraries(${check} PRIVATE nn3d_core)
         target_compile_options(${check} PRIVATE ${NN3D_WARNINGS})
         if(EMSCRIPTEN)
@@ -38,7 +36,6 @@ if(NN3D_BUILD_TESTS)
         "${rover_asset_dir}/meshes/public-truck.glb"
         "${rover_asset_dir}/meshes/fir.glb" "${rover_asset_dir}/meshes/boulder.glb"
         "${rover_asset_dir}/meshes/trail-post.glb")
-    add_test(NAME rover_windsock_test COMMAND rover_windsock_test)
     add_test(NAME rover_preferences_test COMMAND rover_preferences_test
         "${rover_asset_dir}/course.txt")
 endif()
@@ -48,7 +45,7 @@ if(NN3D_HEADLESS)
 endif()
 
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
-               preferences.c selftest.c turf.c windsock.c pennant.c login.c)
+               preferences.c selftest.c turf.c pennant.c login.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d nn3d_dogeos)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
 
