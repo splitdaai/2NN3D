@@ -62,8 +62,7 @@ static void test_planar_content(void)
     render_pass_t pass = {.scene = &scene, .planar = &mirror, .appearance = &view};
     renderer.planar.queue.count = 1;
     draw_entry_t *entry = &renderer.planar.queue.entries[0];
-    *entry = (draw_entry_t){.visible = true};
-    scene.nodes[0].world = mat_identity();
+    *entry = (draw_entry_t){.visible = true, .model = mat_identity()};
     scene.nodes[0].material = scene_material_default();
     uint64_t original = render_planar_content(&renderer, &pass);
     view.image.contrast = 0.5f;
@@ -76,10 +75,10 @@ static void test_planar_content(void)
     entry->mesh.vao = 1;
     test_check(render_planar_content(&renderer, &pass) != original, "replacement mesh in mirror");
     entry->mesh.vao = 0;
-    scene.nodes[0].world = mat_rotate_y(0.2f);
+    entry->model = mat_rotate_y(0.2f);
     test_check(render_planar_content(&renderer, &pass) != original,
                "changing presentation pose without a simulation step updates mirror");
-    scene.nodes[0].world = mat_identity();
+    entry->model = mat_identity();
     scene.nodes[0].material.override_surface = true;
     scene.nodes[0].material.surface = view.surface;
     scene.nodes[0].material.surface.albedo = 0.25f;

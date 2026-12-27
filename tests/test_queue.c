@@ -28,6 +28,19 @@ static bool test_queue_reset(test_queue_fixture_t *fixture);
 /* Check independent histories, caps, thresholds, viewport changes and single meshes. */
 static void test_queue_presets(test_queue_fixture_t *fixture);
 
+/* Load, miss and evict screen-error levels across two independent view histories. */
+static void test_queue_cache(test_queue_fixture_t *fixture);
+
+/* Complete the resident ladder, compare both view histories and evict its two levels. */
+static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,
+                                 draw_view_t view);
+
+/* Check the anchored local plane and camera-independent motion in a reflected view. */
+static void test_queue_wind(test_queue_fixture_t *fixture);
+
+/* Compare a reflection with the direct view's tip, then advance and stop the wind. */
+static void test_queue_reflection(test_queue_fixture_t *fixture, draw_view_t view, vec3_t bent);
+
 /* Select the mesh of the required one-node fixture. Zero identifies a failed collection. */
 static uint32_t test_queue_mesh(test_queue_fixture_t *fixture, draw_view_t view, float depth);
 
@@ -93,6 +106,8 @@ void test_queue_run(void)
     test_queue_full(fixture);
     test_queue_detail(fixture);
     test_queue_presets(fixture);
+    test_queue_cache(fixture);
+    test_queue_wind(fixture);
     test_queue_shadows(fixture);
     test_queue_pose(fixture);
     free(fixture);
@@ -547,6 +562,144 @@ static uint32_t test_queue_mesh(test_queue_fixture_t *fixture, draw_view_t view,
     if (!test_check(status == DRAW_OK, "collect a one-node view") || queue->count != 1)
         return 0;
     return queue->entries[0].mesh.vao;
+}
+
+static void test_queue_cache(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    view.shadows = true;
+    mesh_cache_t cache = {0};
+    mesh_slot_t slots[2] = {0};
+    scene_detail_t detail = {
+        .count = 2, .cache = &cache, .radius_m = 1, .max_error_px = 1,
+        .levels = {{.slot = 0, .error_m = 0.05f}, {.slot = 1, .error_m = 0.1f}}
+    };
+    if (!test_check(mesh_cache_init(&cache, slots, 2, 100) == MESH_OK &&
+                    test_queue_item(scene, 4, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 0, &detail) == SCENE_OK, "cache setup"))
+        return;
+    scene_detail_t bad = detail;
+    bad.levels[1].error_m = bad.levels[0].error_m;
+    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG &&
+               scene->nodes[0].detail == &detail, "reject ambiguous error order");
+    bad = detail;
+    bad.levels[1].slot = cache.count;
+    test_check(scene_set_detail(scene, 0, &bad) == SCENE_ERR_ARG, "reject unbound level");
+    draw_history_t *history = queue->history;
+    test_check(test_queue_mesh(fixture, view, 4) == UINT32_MAX &&
+               history->requested == 0 && history->level == 2 && queue->entries[0].caster,
+               "empty cache keeps colour and caster on the permanent mesh");
+    mesh_t fine = TEST_QUEUE_LEVELS.levels[0].mesh;
+    mesh_t middle = TEST_QUEUE_LEVELS.levels[1].mesh;
+    test_check(mesh_cache_admit(&cache, 1, middle, 40) == MESH_OK &&
+               mesh_cache_admit(&cache, 0, fine, SIZE_MAX) == MESH_ERR_LIMIT &&
+               mesh_cache_admit(&cache, 0, fine, 61) == MESH_ERR_LIMIT &&
+               cache.used_bytes == 40 && test_queue_mesh(fixture, view, 4) == middle.vao &&
+               history->requested == 0 && history->level == 1,
+               "budget and overflow rejection preserve the nearest coarser resident");
+    test_queue_residents(fixture, &cache, view);
+}
+
+static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,
+                                 draw_view_t view)
+{
+    assert(fixture && cache);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_history_t *history = queue->history;
+    mesh_t fine = TEST_QUEUE_LEVELS.levels[0].mesh;
+    mesh_t middle = TEST_QUEUE_LEVELS.levels[1].mesh;
+    /* At depth 6.2 the conservative density is about 19.6 pixels per metre. The
+     * first view still requests fine within the band, a fresh queue wants middle. */
+    test_check(mesh_cache_admit(cache, 0, fine, 60) == MESH_OK && cache->used_bytes == 100 &&
+               test_queue_mesh(fixture, view, 6.2f) == fine.vao &&
+               (uint32_t)queue->entries[0].key.texture_mesh == fine.vao,
+               "residency misses never overwrite hysteresis or the submitted sort key");
+    draw_queue_t *other = calloc(1, sizeof(*other));
+    if (test_check(other != NULL, "allocate second queue")) {
+        test_check(draw_collect(other, scene, view) == DRAW_OK && other->count == 1 &&
+                   other->history[0].requested == 1 && history->requested == 0,
+                   "independent nominal decision at the same density");
+        free(other);
+    }
+    test_check(test_queue_mesh(fixture, view, 7) == middle.vao &&
+               test_queue_mesh(fixture, view, 6) == middle.vao &&
+               test_queue_mesh(fixture, view, 5) == fine.vao, "reverse across the error band");
+    view.height_px = 50;
+    test_check(test_queue_mesh(fixture, view, 5) == UINT32_MAX && history->requested == 2,
+               "smaller render target permits the permanent level");
+    test_check(scene_set_scale(scene, 0, vec_make(3, 1, 1)) == SCENE_OK &&
+               test_queue_mesh(fixture, view, 5) == fine.vao, "bound nonuniform scale");
+    test_check(mesh_cache_evict(cache, 0).vao == fine.vao &&
+               !mesh_is_live(mesh_cache_evict(cache, 0)) &&
+               test_queue_mesh(fixture, view, 5) == middle.vao &&
+               mesh_cache_evict(cache, 1).vao == middle.vao && cache->used_bytes == 0 &&
+               test_queue_mesh(fixture, view, 5) == UINT32_MAX, "evict without stale draws");
+}
+
+static void test_queue_wind(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    scene_detail_t foliage = {.wind_root_m = -1, .wind_response = 1};
+    if (!test_check(test_queue_item(scene, 4, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 0, &foliage) == SCENE_OK &&
+                    scene_set_scale(scene, 0, vec_make(1, 2, 1)) == SCENE_OK,
+                    "authored foliage setup"))
+        return;
+    draw_view_t view = test_queue_view();
+    view.shadows = true;
+    view.wind_dir.x = 1;
+    view.wind_strength_m = 0.25f;
+    view.wind_time_s = 1;
+    if (!test_check(test_queue_mesh(fixture, view, 4) == UINT32_MAX, "draw authored wind"))
+        return;
+    mat4_t first = queue->entries[0].model;
+    mat4_t original = scene->nodes[0].world;
+    vec3_t root = vec_make(0, -1, 0);
+    vec3_t tip = vec_make(0, 1, 0);
+    vec3_t bent = mat_mul_point(first, tip);
+    test_check(queue->entries[0].caster && fabsf(bent.x) > 0.5f &&
+               test_near_vec(mat_mul_point(first, root), mat_mul_point(original, root)) &&
+               test_near(mat_mul_point(first, vec_zero()).x, bent.x / 2),
+               "fixed root, proportional motion and shared caster");
+    test_queue_reflection(fixture, view, bent);
+}
+
+static void test_queue_reflection(test_queue_fixture_t *fixture, draw_view_t view, vec3_t bent)
+{
+    assert(fixture);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    mat4_t original = scene->nodes[0].world;
+    vec3_t root = vec_make(0, -1, 0);
+    vec3_t tip = vec_make(0, 1, 0);
+    view.view = mat_scale(vec_make(1, -1, 1));
+    view.height_px /= 2;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               test_near_vec(mat_mul_point(queue->entries[0].model, tip), bent),
+               "reflected view samples identical world motion");
+    view.wind_time_s = 2;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               mat_mul_point(queue->entries[0].model, tip).x * bent.x < 0 &&
+               test_near_vec(mat_mul_point(queue->entries[0].model, root),
+                             mat_mul_point(original, root)), "motion advances in reflection");
+    view.wind_strength_m = 0;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               !memcmp(&original, &queue->entries[0].model, sizeof(original)) &&
+               !memcmp(&original, &scene->nodes[0].world, sizeof(original)),
+               "calm restores the exact unmodified simulation transform");
+    view.wind_time_s = NAN;
+    test_check(draw_collect(queue, scene, view) == DRAW_ERR_ARG && !queue->count,
+               "reject nonfinite foliage phase without submitting invalid transforms");
 }
 
 static void test_queue_presets(test_queue_fixture_t *fixture)

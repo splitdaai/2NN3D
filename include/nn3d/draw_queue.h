@@ -22,6 +22,7 @@ typedef struct {
     draw_key_t key;
     size_t node;
     mesh_t mesh;
+    mat4_t model; /* Presentation transform including wind, shared by colour and casters. */
     float radius_m; /* Posed local bound across all levels, also used for caster culling. */
     bool visible;
     bool caster;
@@ -31,7 +32,9 @@ typedef struct {
 typedef struct {
     uint64_t generation;
     uint32_t base_vao;
-    size_t level;
+    size_t level; /* Mesh actually submitted after residency fallback. */
+    size_t requested; /* Desired level. Service missing cache slots between frames. */
+    bool screen_error;
     size_t finest;
     /* Store thresholds by value. The old borrowed descriptor may no longer exist. */
     float below_px[SCENE_MAX_LODS - 1];
@@ -59,6 +62,9 @@ typedef struct {
     bool shadows;
     const draw_skin_t *skins; /* Optional, with one palette per animated node. */
     size_t skin_count;
+    vec3_t wind_dir;
+    float wind_strength_m;
+    float wind_time_s;
 } draw_view_t;
 
 /* Exact major radius of a projected sphere in a perspective view with square pixels.
@@ -67,8 +73,9 @@ float draw_radius_px(vec3_t centre, float radius_m, float focal_px);
 
 /* A fresh level uses the nominal thresholds. Subsequent samples use a five-percent band.
  * Pass SCENE_MAX_LODS when there is no prior level. A NULL descriptor selects the base
- * mesh, as does a malformed level range. A cap also applies to an earlier, finer level. */
-size_t draw_level(const scene_detail_t *detail, size_t previous, float radius_px);
+ * mesh, as does a malformed level range. A cap also applies to an earlier, finer level.
+ * Supply projected radius in pixels, or pixels per local metre in screen-error mode. */
+size_t draw_level(const scene_detail_t *detail, size_t previous, float projected);
 
 /* Gather and sort one view into zero-initialized, reusable storage. The scene must remain
  * unchanged through submission. Off-camera casters stay in the list when shadows are on.

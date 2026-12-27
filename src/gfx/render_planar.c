@@ -183,8 +183,10 @@ static uint64_t render_hash_queue(uint64_t hash, const draw_queue_t *queue,
             continue;
         const scene_node_t *node = &pass->scene->nodes[entry->node];
         RENDER_HASH(node->generation);
-        RENDER_HASH(node->world.m);
+        RENDER_HASH(entry->model.m);
         RENDER_HASH(entry->mesh.vao);
+        RENDER_HASH(entry->mesh.index_count);
+        RENDER_HASH(entry->radius_m);
         RENDER_HASH(node->texture.id);
         hash = render_hash_material(hash, &node->material);
         size_t palette = queue->skin_by_slot[entry->node];

@@ -15,6 +15,10 @@ static const uint64_t DRAW_BLEND = UINT64_C(1) << DRAW_LAYER_BIT;
 static const uint32_t DRAW_HASH = UINT32_C(2654435769);
 static const float DRAW_HALF = 0.5f;
 static const float DRAW_BAND = 0.05f;
+/* The main gust has the same phase as the first wave of the instanced grass. */
+static const double DRAW_WIND_X_RAD_M = 1.7;
+static const double DRAW_WIND_Z_RAD_M = 0.8;
+static const double DRAW_WIND_RAD_S = 2.2;
 
 typedef struct {
     mat4_t clip;
@@ -29,7 +33,17 @@ typedef struct {
     vec3_t centre;
     float radius_m;
     float focal_px;
+    mat4_t model;
 } draw_bounds_t;
+
+/* Apply an optional world-space shear about a local root plane to a presentation copy. */
+static bool draw_wind(mat4_t *model, const scene_detail_t *detail, const draw_view_t *view);
+
+/* Project an error at the closest possible depth and largest off-axis angle. */
+static float draw_pixels_per_m(draw_bounds_t bounds, float scale);
+
+/* Compare either projected radius or local pixel density to one authored transition. */
+static float draw_threshold(const scene_detail_t *detail, size_t transition);
 
 /* Index the borrowed palettes in the required queue. Reject mismatched or stale references. */
 static draw_status_t draw_index_skins(draw_queue_t *queue, const scene_t *scene,
@@ -41,6 +55,9 @@ static bool draw_is_skin_valid(const scene_node_t *node, const draw_skin_t *skin
 /* Append at most one draw to the required list. Reject a malformed borrowed descriptor. */
 static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, size_t index,
                                  draw_frame_t *frame);
+
+/* Build the key from the mesh actually submitted, recording the first opaque texture use. */
+static draw_key_t draw_sort_key(draw_frame_t *frame, size_t index, mesh_t mesh, float depth_m);
 
 /* Number opaque textures on first use. A layer with equal depth then depends on the
  * scene instead of the driver's texture allocation order. */
@@ -81,20 +98,27 @@ float draw_radius_px(vec3_t centre, float radius_m, float focal_px)
     return (float)((double)radius_m * focal_px * sqrt(span + radial) / span);
 }
 
-size_t draw_level(const scene_detail_t *detail, size_t previous, float radius_px)
+size_t draw_level(const scene_detail_t *detail, size_t previous, float projected)
 {
     if (!scene_has_valid_lod_range(detail))
         return 0;
     bool known = previous >= detail->finest && previous <= detail->count;
     float band = known ? DRAW_BAND : 0;
     size_t level = known ? previous : detail->finest;
-    while (level < detail->count && radius_px < detail->levels[level].below_px * (1 - band)) {
+    while (level < detail->count && projected < draw_threshold(detail, level) * (1 - band)) {
         ++level;
     }
-    while (level > detail->finest && radius_px > detail->levels[level - 1].below_px * (1 + band)) {
+    while (level > detail->finest && projected > draw_threshold(detail, level - 1) * (1 + band)) {
         --level;
     }
     return level;
+}
+
+static float draw_threshold(const scene_detail_t *detail, size_t transition)
+{
+    assert(detail && transition < detail->count);
+    const scene_lod_t *lod = &detail->levels[transition];
+    return detail->cache ? detail->max_error_px / lod->error_m : lod->below_px;
 }
 
 draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_t view)
@@ -159,7 +183,7 @@ static bool draw_is_skin_valid(const scene_node_t *node, const draw_skin_t *skin
     const scene_detail_t *detail = node->detail;
     if (!detail)
         return true;
-    if (!scene_has_valid_lod_range(detail))
+    if (!scene_has_valid_lod_range(detail) || detail->cache)
         return false;
     for (size_t i = 0; i < detail->count; ++i) {
         mesh_t mesh = detail->levels[i].mesh;
@@ -183,30 +207,72 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
         return DRAW_ERR_ARG;
     size_t palette = queue->skin_by_slot[index];
     const draw_skin_t *skin = palette ? &frame->view.skins[palette - 1] : NULL;
+    mat4_t model = node->world;
+    if (node->detail && node->detail->wind_response > 0 &&
+        !draw_wind(&model, node->detail, &frame->view))
+        return DRAW_ERR_ARG;
     float radius = draw_radius(node, skin);
     bool caster = frame->view.shadows && !blend && !node->material.no_shadow;
-    bool visible = mat_is_sphere_visible(mat_mul(frame->clip, node->world), radius);
+    bool visible = mat_is_sphere_visible(mat_mul(frame->clip, model), radius);
     if (!visible && !caster)
         return DRAW_OK;
     draw_bounds_t bounds = {
-        .centre = mat_mul_point(frame->view.view, mat_translation(node->world)),
-        .radius_m = radius, .focal_px = frame->focal_px
+        .centre = mat_mul_point(frame->view.view, mat_translation(model)),
+        .radius_m = radius, .focal_px = frame->focal_px, .model = model
     };
     mesh_t mesh = node->mesh;
     bool keep = draw_select_mesh(&queue->history[index], &mesh, node, bounds);
     if (!keep)
         return DRAW_OK;
+    draw_key_t key = draw_sort_key(frame, index, mesh, -bounds.centre.z);
+    draw_entry_t entry = {.key = key, .node = index, .mesh = mesh, .radius_m = radius,
+                          .model = model, .visible = visible, .caster = caster};
+    draw_insert(queue, entry);
+    return DRAW_OK;
+}
+
+static draw_key_t draw_sort_key(draw_frame_t *frame, size_t index, mesh_t mesh, float depth_m)
+{
+    assert(frame && index < SCENE_MAX_NODES);
+    const scene_node_t *node = &frame->nodes[index];
+    bool blend = node->material.blend == SCENE_BLENDED;
     draw_key_t key = {
         .layer_program = (blend ? DRAW_BLEND : 0) | frame->view.program,
         .texture_mesh = ((uint64_t)node->texture.id << DRAW_NAME_BITS) | mesh.vao,
-        .depth_m = -bounds.centre.z
+        .depth_m = depth_m
     };
     if (!blend)
         key.texture_order = draw_texture_order(frame, index);
-    draw_entry_t entry = {.key = key, .node = index, .mesh = mesh, .radius_m = radius,
-                          .visible = visible, .caster = caster};
-    draw_insert(queue, entry);
-    return DRAW_OK;
+    return key;
+}
+
+static bool draw_wind(mat4_t *model, const scene_detail_t *detail, const draw_view_t *view)
+{
+    assert(model && detail && view);
+    vec3_t direction = view->wind_dir;
+    if (!isfinite(direction.x) || !isfinite(direction.y) || !isfinite(direction.z) ||
+        !isfinite(view->wind_time_s) || !isfinite(view->wind_strength_m) ||
+        view->wind_strength_m < 0)
+        return false;
+    double length = hypot(direction.x, direction.z);
+    if (length == 0 || view->wind_strength_m == 0)
+        return true;
+    vec3_t origin = mat_translation(*model);
+    vec3_t up = mat_up_axis(*model);
+    vec3_t root = vec_add(origin, vec_scale(up, detail->wind_root_m));
+    double phase = DRAW_WIND_X_RAD_M * root.x + DRAW_WIND_Z_RAD_M * root.z +
+                   DRAW_WIND_RAD_S * view->wind_time_s;
+    double slope = sin(phase) * view->wind_strength_m * detail->wind_response *
+                   vec_length(up) / length;
+    /* Adding d to the Y column and subtracting rootY * d from the translation
+     * leaves every point on the root plane fixed, including after yaw and scaling. */
+    vec3_t delta = vec_make((float)(slope * direction.x), 0, (float)(slope * direction.z));
+    vec3_t shifted = vec_sub(origin, vec_scale(delta, detail->wind_root_m));
+    *model = mat_replace_translation(*model, shifted);
+    model->m[MAT_ORDER] += delta.x;
+    model->m[MAT_ORDER + 2] += delta.z;
+    return isfinite(shifted.x) && isfinite(shifted.z) &&
+           isfinite(model->m[MAT_ORDER]) && isfinite(model->m[MAT_ORDER + 2]);
 }
 
 static uint32_t draw_texture_order(draw_frame_t *frame, size_t index)
@@ -233,6 +299,8 @@ static float draw_radius(const scene_node_t *node, const draw_skin_t *skin)
     assert(node != NULL);
     const scene_detail_t *detail = node->detail;
     float radius = node->mesh.radius_m;
+    if (detail && detail->cache)
+        return fmaxf(radius, detail->radius_m);
     size_t levels = detail ? detail->count : 0;
     assert(levels < SCENE_MAX_LODS);
     for (size_t i = 0; i < levels; ++i) {
@@ -256,17 +324,44 @@ static bool draw_select_mesh(draw_history_t *history, mesh_t *mesh, const scene_
         history->generation = 0;
         return true;
     }
-    float radius = bounds.radius_m * draw_scale(node->world);
+    float scale = draw_scale(bounds.model);
+    float radius = bounds.radius_m * scale;
     float pixels = draw_radius_px(bounds.centre, radius, bounds.focal_px);
     if (pixels < detail->min_radius_px)
         return false;
     size_t previous = draw_previous_level(history, node);
-    size_t level = draw_level(detail, previous, pixels);
-    history->level = level;
-    if (level) {
+    float projected = detail->cache ? draw_pixels_per_m(bounds, scale) : pixels;
+    size_t level = draw_level(detail, previous, projected);
+    history->requested = level;
+    if (detail->cache) {
+        /* The regular drawable remains live even with a zero budget. Never submit a
+         * candidate outside the common bound used for culling and error projection. */
+        for (; level < detail->count; ++level) {
+            mesh_t candidate = mesh_cache_get(detail->cache, detail->levels[level].slot);
+            if (mesh_is_live(candidate) && candidate.radius_m <= detail->radius_m) {
+                *mesh = candidate;
+                break;
+            }
+        }
+    } else if (level) {
         *mesh = detail->levels[level - 1].mesh;
     }
+    history->level = level;
     return true;
+}
+
+static float draw_pixels_per_m(draw_bounds_t bounds, float scale)
+{
+    if (scale == 0)
+        return 0;
+    double radius = (double)bounds.radius_m * scale;
+    double near_m = -(double)bounds.centre.z - radius;
+    if (near_m <= 0)
+        return INFINITY;
+    /* Perspective magnifies transverse error by f/z. Depth errors can also move
+     * the image radially, by at most f * radial / z^2 per metre. */
+    double radial = hypot(bounds.centre.x, bounds.centre.y) + radius;
+    return (float)(scale * (double)bounds.focal_px / near_m * hypot(1, radial / near_m));
 }
 
 static bool draw_is_distant(vec3_t centre, float limit_m)
@@ -297,9 +392,10 @@ static size_t draw_previous_level(draw_history_t *history, const scene_node_t *n
     const scene_detail_t *detail = node->detail;
     assert(detail && detail->count < SCENE_MAX_LODS);
     bool known = history->generation == node->generation && history->base_vao == node->mesh.vao &&
-                 history->finest == detail->finest;
+                 history->finest == detail->finest &&
+                 history->screen_error == (detail->cache != NULL);
     for (size_t i = 0; i < SCENE_MAX_LODS - 1; ++i) {
-        float threshold = i < detail->count ? detail->levels[i].below_px : 0;
+        float threshold = i < detail->count ? draw_threshold(detail, i) : 0;
         if (threshold != history->below_px[i]) {
             known = false;
         }
@@ -308,7 +404,8 @@ static size_t draw_previous_level(draw_history_t *history, const scene_node_t *n
     history->generation = node->generation;
     history->base_vao = node->mesh.vao;
     history->finest = detail->finest;
-    return known ? history->level : SCENE_MAX_LODS;
+    history->screen_error = detail->cache != NULL;
+    return known ? history->requested : SCENE_MAX_LODS;
 }
 
 static void draw_insert(draw_queue_t *queue, draw_entry_t entry)
