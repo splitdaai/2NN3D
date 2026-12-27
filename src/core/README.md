@@ -12,6 +12,18 @@ step applies the frame's whole look, so motion does not depend on the frame rate
 reports the line it covered for course checks. Set `bounded` to rebound inside a
 `physics_volume_t`. Copy `flight_t` to save a checkpoint.
 
+For a course of checkpoints, read [gates](../../include/nn3d/gate.h) from text with
+`gate_read_file`. Each line gives a center and the direction to fly through it:
+
+```
+gate 0 60 -200  0 0 -1   # straight ahead
+gate 40 60 -260  1 0 0   # turn right
+```
+
+Pass each step's line to `gate_advance`. It passes gates in order, even when a fast craft
+jumps over one between steps, and times each crossing within the step. Scores, markers and
+best times stay in the game.
+
 For wheeled motion, keep the movement root upright with yaw only. Its visual body
 must be a direct child. Give both unit scale. Each wheel pivot is a direct child
 of the body. Start the body and pivots with neutral axes and each axle pointing
