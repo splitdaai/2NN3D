@@ -605,7 +605,7 @@ demo_status_t demo_finish_frame(demo_t *demo, float elapsed_s)
     camera_obstacles_t obstacles = { .world = demo->host.physics, .terrain = &demo->terrain };
     DEMO_TRY(demo_from_camera(camera_step_chase(demo->host.camera, demo->host.scene, obstacles,
                                                 elapsed_s)));
-    if (demo->show_grass)
+    if (demo->show_grass || demo->wet_track)
         demo->grass_time_s += elapsed_s;
     demo->shadow_notice_s = fmaxf(0, demo->shadow_notice_s - elapsed_s);
     if (demo->daylight_active)

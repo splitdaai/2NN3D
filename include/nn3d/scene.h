@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "nn3d/appearance.h"
 #include "nn3d/id.h"
 #include "nn3d/mat.h"
 #include "nn3d/mesh.h"
@@ -73,6 +74,9 @@ typedef struct {
     vec3_t emissive; /* Linear colour, independent of light and shadow. */
     float emissive_strength;
     texture_t emissive_map; /* Decoded RGB multiplies the emissive colour. */
+    bool water; /* Apply the view's water tint and ripples on this material only. */
+    bool override_surface; /* Use the response below in place of the view default. */
+    surface_response_t surface;
 } scene_material_t;
 
 enum { SCENE_MAX_LODS = 4 };
@@ -183,12 +187,16 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent);
 /* Stores a non-owning drawable. Marks the node visible. */
 scene_status_t scene_set_drawable(scene_t *scene, size_t node, mesh_t mesh, texture_t texture);
 
+/* True for a valid material, including any enabled surface override. False for NULL. */
+bool scene_is_material_valid(const scene_material_t *material);
+
 /* Opaque white, fully rough GGX dielectric with no data maps, emission or fog. */
 scene_material_t scene_material_default(void);
 
 /* Returns SCENE_ERR_ARG for unknown blend modes, opacity, cutoff, metallic or roughness
  * outside [0, 1], negative or nonfinite colour, fog or emission, nonfinite normal scale,
- * emission exceeding float range, or nonempty map handles without positive dimensions. */
+ * emission exceeding float range, an invalid enabled surface override or nonempty map handles
+ * without positive dimensions. */
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Borrows an immutable table, including across presentation copies. Pass NULL to clear it.

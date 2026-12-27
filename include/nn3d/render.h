@@ -177,7 +177,8 @@ typedef struct {
      * neutral sky and hemisphere lighting. */
     const daylight_t *daylight;
     /* Borrowed for render_draw. Zero count bypasses all local lighting.
-     * Instanced batches receive sun, sky and fog only. */
+     * With appearance.lighting.light_props, non-grass batches select lights per cell.
+     * Otherwise instanced batches receive sun, sky and fog only. */
     light_list_t local_lights;
     const render_batch_t *batches;
     size_t batch_count;
@@ -185,10 +186,13 @@ typedef struct {
      * to draw the mesh in bind pose. */
     const render_skin_t *skins;
     size_t skin_count;
-    /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
-    const planar_surface_t *planar;
     /* Borrowed diffuse and GGX controls for ordinary meshes. NULL disables all three. */
     const indirect_t *indirect;
+    /* Optional borrowed settings for this view. NULL uses appearance_default().
+     * Grass always keeps its own wrapped lighting and ignores surface controls. */
+    const appearance_t *appearance;
+    /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
+    const planar_surface_t *planar;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -261,6 +265,10 @@ typedef struct {
     int32_t occlusion_strength;
     int32_t cutoff;
     int32_t opacity;
+    int32_t response;
+    int32_t weights;
+    int32_t water;
+    int32_t phase;
     int32_t ggx;
     int32_t metallic;
     int32_t roughness;
@@ -293,6 +301,10 @@ typedef struct {
     int32_t fog_density;
     render_receiver_t shadow;
     render_lighting_t lighting;
+    render_mesh_program_t props; /* Built on first request for full prop lighting. */
+    int32_t prop_view_proj;
+    int32_t prop_distance;
+    int32_t prop_coverage;
 } render_instances_t;
 
 typedef vec3_t render_vert_t;
@@ -335,6 +347,7 @@ typedef struct {
     render_post_t output;
     int32_t output_exposure;
     int32_t output_tone;
+    int32_t output_image;
     bool float_supported;
     bool fallback_logged;
     render_mesh_program_t mesh;
@@ -401,13 +414,14 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid lighting, daylight or exposure, an unknown tone curve, bloom strength outside [0, 1],
+ * invalid appearance, lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries, or invalid indirect lighting.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
  * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
+ * RENDER_ERR_SHADER means the optional prop program failed to link on first use.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */

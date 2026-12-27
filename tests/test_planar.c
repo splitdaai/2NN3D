@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "nn3d/planar.h"
+#include "../src/gfx/render_planar.h"
 #include "test.h"
 
 /* Check the cumulative rotation and eye motion limits of an 800 by 600 view. */
@@ -10,6 +11,9 @@ static void test_planar_motion(planar_view_t saved);
 
 /* Change one input at a time without moving the eye. */
 static void test_planar_invalidations(planar_view_t saved);
+
+/* Verify view dependencies using the renderer's real CPU content key. */
+static void test_planar_content(void);
 
 /* Reject malformed inputs even when the saved view is identical. */
 static void test_planar_inputs(planar_view_t saved);
@@ -22,6 +26,7 @@ static void test_planar_presets(void);
 
 void test_planar_run(void)
 {
+    test_planar_content();
     test_planar_world();
     test_planar_presets();
     planar_view_t saved = {
@@ -46,6 +51,39 @@ void test_planar_run(void)
     test_planar_motion(saved);
     test_planar_invalidations(saved);
     test_planar_inputs(saved);
+}
+
+static void test_planar_content(void)
+{
+    static renderer_t renderer;
+    static scene_t scene;
+    appearance_t view = appearance_default();
+    planar_surface_t mirror = {.node = {.slot = 1}};
+    render_pass_t pass = {.scene = &scene, .planar = &mirror, .appearance = &view};
+    renderer.planar.queue.count = 1;
+    draw_entry_t *entry = &renderer.planar.queue.entries[0];
+    *entry = (draw_entry_t){.visible = true};
+    scene.nodes[0].world = mat_identity();
+    scene.nodes[0].material = scene_material_default();
+    uint64_t original = render_planar_content(&renderer, &pass);
+    view.image.contrast = 0.5f;
+    pass.time_s = 42;
+    test_check(render_planar_content(&renderer, &pass) == original,
+               "display contrast and an idle clock reuse the linear mirror");
+    view.lighting.sun = 0.5f;
+    test_check(render_planar_content(&renderer, &pass) != original, "lighting updates mirror");
+    view = appearance_default();
+    entry->mesh.vao = 1;
+    test_check(render_planar_content(&renderer, &pass) != original, "replacement mesh in mirror");
+    entry->mesh.vao = 0;
+    scene.nodes[0].world = mat_rotate_y(0.2f);
+    test_check(render_planar_content(&renderer, &pass) != original,
+               "changing presentation pose without a simulation step updates mirror");
+    scene.nodes[0].world = mat_identity();
+    scene.nodes[0].material.override_surface = true;
+    scene.nodes[0].material.surface = view.surface;
+    scene.nodes[0].material.surface.albedo = 0.25f;
+    test_check(render_planar_content(&renderer, &pass) != original, "new material in mirror");
 }
 
 static void test_planar_motion(planar_view_t saved)

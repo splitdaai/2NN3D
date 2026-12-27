@@ -92,6 +92,12 @@ sun on the crate. Local reflections start with the metal finish enabled. Orbit t
 to follow the cool highlight across the roof or use **M** to compare the matte finish.
 The lamp and crate approximations only affect lighting.
 
+For a wet course, run `./build/examples/rover/rover --wet-track`. The terrain receives
+a blue water tint and moving ripples. The rover keeps its paint response. Lane lamps
+and scattered props start enabled. Toggle **L** to check the light on the ground and
+stones, **G** to hide ground cover, and **M** to inspect the paint under the same light.
+The preset changes presentation only. Omit the flag for the usual dry course.
+
 ## Physical controller checks
 
 Run Rover as above. For Chrome, build from the repository root with Emscripten.

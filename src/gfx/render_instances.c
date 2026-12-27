@@ -7,6 +7,7 @@
 #include "glsl.h"
 #include "mesh_layout.h"
 #include "render_instances.h"
+#include "render_material.h"
 #include "render_metrics.h"
 #include "render_shadow.h"
 #include "render_units.h"
@@ -32,6 +33,8 @@ typedef struct {
     float bend_m;
     bool bound;
     bool multisampled;
+    bool full_material;
+    render_mesh_batch_t props;
 } render_field_t;
 
 /* Resolve all uniform locations once for a linked instance program. */
@@ -46,8 +49,8 @@ static render_status_t render_check_batch(const render_batch_t *batch);
 /* Configures an attribute that advances once per instance. */
 static void render_divisor(GLuint slot, size_t offset);
 
-/* Configure shared state once, after locating the first visible cell. */
-static void render_batch_view(renderer_t *renderer, render_field_t *field);
+/* Bind the receiver on the first visible cell and on transitions to or from grass. */
+static void render_batch_view(renderer_t *renderer, render_field_t *field, bool full_material);
 
 /* Select the visible part of a batch. Empty batches leave all GL state alone. */
 static void render_batch(renderer_t *renderer, render_field_t *field,
@@ -55,7 +58,11 @@ static void render_batch(renderer_t *renderer, render_field_t *field,
 
 /* Bind the borrowed batch's texture, mesh attributes and material for this view. */
 static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
-                                  bool multisampled);
+                                  const render_field_t *field);
+
+/* Use a separate light selection for each visible cell with local emitters. */
+static void render_lit_cells(renderer_t *renderer, render_field_t *field,
+                             const render_batch_t *batch, size_t start);
 
 /* Merge adjacent visible spans starting at a known visible cell. */
 static void render_batch_cells(renderer_t *renderer, const scatter_view_t *view,
@@ -87,10 +94,26 @@ render_status_t render_instances_init(render_instances_t *state)
     return RENDER_OK;
 }
 
+render_status_t render_props_init(render_instances_t *state)
+{
+    assert(state);
+    if (state->props.shader.program)
+        return RENDER_OK;
+    shader_t *shader = &state->props.shader;
+    if (shader_build(shader, GLSL_INSTANCE_VERT, GLSL_LOCAL_FRAG) != SHADER_OK)
+        return RENDER_ERR_SHADER;
+    render_cache_mesh(&state->props);
+    state->prop_view_proj = shader_uniform(*shader, "u_view_proj");
+    state->prop_distance = shader_uniform(*shader, "u_distance");
+    state->prop_coverage = shader_uniform(*shader, "u_coverage");
+    return RENDER_OK;
+}
+
 void render_instances_deinit(render_instances_t *state)
 {
     if (state == NULL)
         return;
+    shader_deinit(&state->props.shader);
     shader_deinit(&state->shader);
     glDeleteVertexArrays(1, &state->vao);
     glDeleteBuffers(1, &state->vbo);
@@ -113,6 +136,9 @@ render_status_t render_instances_validate(const render_pass_t *pass)
         const render_batch_t *batch = &pass->batches[i];
         if (batch->count == 0 && batch->cell_count == 0)
             continue;
+        if (pass->appearance && pass->appearance->lighting.light_props && !batch->grass &&
+            !scene_is_material_valid(&batch->material))
+            return RENDER_ERR_ARG;
         render_status_t status = render_check_batch(batch);
         if (status != RENDER_OK)
             return status;
@@ -129,7 +155,8 @@ void render_instances_draw(renderer_t *renderer, const render_pass_t *pass, mat4
     vec3_t wind = vec_scale(direction, env->wind_strength_m);
     render_field_t field = {
         .pass = pass, .day = day, .view = {.view_proj = view_proj, .eye = day->eye},
-        .wind = wind, .bend_m = vec_length(wind)
+        .wind = wind, .bend_m = vec_length(wind),
+        .props = {.pass = pass, .mesh = &renderer->instances.props, .uploaded = SIZE_MAX}
     };
     for (size_t i = 0; i < pass->batch_count; i++)
         render_batch(renderer, &field, &pass->batches[i]);
@@ -199,20 +226,30 @@ static void render_divisor(GLuint slot, size_t offset)
     glVertexAttribDivisor(slot, 1);
 }
 
-static void render_batch_view(renderer_t *renderer, render_field_t *field)
+static void render_batch_view(renderer_t *renderer, render_field_t *field, bool full_material)
 {
-    assert(renderer && field && !field->bound);
-    GLint samples = 0;
-    glGetIntegerv(GL_SAMPLES, &samples);
-    field->multisampled = samples > 1;
-    field->bound = true;
+    assert(renderer && field);
     const render_instances_t *state = &renderer->instances;
-    render_bind_program(renderer, state->shader);
-    glBindVertexArray(state->vao);
+    if (!field->bound) {
+        GLint samples = 0;
+        glGetIntegerv(GL_SAMPLES, &samples);
+        field->multisampled = samples > 1;
+        field->bound = true;
+        glBindVertexArray(state->vao);
+    }
+    field->full_material = full_material;
     const render_pass_t *pass = field->pass;
     const render_env_t *env = &pass->env;
-    vec3_t wind = field->wind;
     mat4_t clip = field->view.view_proj;
+    if (full_material) {
+        render_bind_surfaces(renderer, &field->props, field->day);
+        glUniformMatrix4fv(state->prop_view_proj, 1, GL_FALSE, clip.m);
+        if (env->shadow.strength > 0)
+            glUniformMatrix4fv(state->props.shadow.clip, 1, GL_FALSE, renderer->shadow_clip.m);
+        return;
+    }
+    render_bind_program(renderer, state->shader);
+    vec3_t wind = field->wind;
     glUniform3f(state->wind, wind.x, 0, wind.z);
     glUniform1f(state->time, env->wind_time_s);
     glUniformMatrix4fv(state->view_proj, 1, GL_FALSE, clip.m);
@@ -235,20 +272,24 @@ static void render_batch(renderer_t *renderer, render_field_t *field, const rend
         start++;
     if (start == batch->cell_count)
         return;
-    if (!field->bound)
-        render_batch_view(renderer, field);
-    render_batch_material(renderer, batch, field->multisampled);
-    render_batch_cells(renderer, view, batch, start);
+    bool full = !batch->grass && field->pass->appearance->lighting.light_props;
+    if (!field->bound || field->full_material != full)
+        render_batch_view(renderer, field, full);
+    render_batch_material(renderer, batch, field);
+    if (full && field->pass->local_lights.count)
+        render_lit_cells(renderer, field, batch, start);
+    else
+        render_batch_cells(renderer, view, batch, start);
 }
 
 static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
-                                  bool multisampled)
+                                  const render_field_t *field)
 {
-    assert(renderer && batch);
+    assert(renderer && batch && field);
     const render_instances_t *state = &renderer->instances;
     scene_material_t mat = batch->material;
     bool cutout = mat.blend == SCENE_CUTOUT;
-    bool coverage = cutout && multisampled;
+    bool coverage = cutout && field->multisampled;
     if (coverage)
         glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     else
@@ -257,17 +298,39 @@ static void render_batch_material(renderer_t *renderer, const render_batch_t *ba
         glDisable(GL_CULL_FACE);
     else
         glEnable(GL_CULL_FACE);
-    glUniform1i(state->grass, batch->grass);
-    glUniform1i(state->coverage, coverage);
-    glUniform1f(state->distance, batch->max_distance_m);
-    glUniform1f(state->cutoff, cutout ? mat.cutoff : 0);
-    glUniform1f(state->fog_density, mat.fog_per_m);
-    glUniform3f(state->tint, mat.tint.x, mat.tint.y, mat.tint.z);
+    if (field->full_material) {
+        glUniform1i(state->prop_coverage, coverage);
+        glUniform1f(state->prop_distance, batch->max_distance_m);
+        render_apply_material(renderer, &field->props, &mat);
+        glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
+    } else {
+        glUniform1i(state->grass, batch->grass);
+        glUniform1i(state->coverage, coverage);
+        glUniform1f(state->distance, batch->max_distance_m);
+        glUniform1f(state->cutoff, cutout ? mat.cutoff : 0);
+        glUniform1f(state->fog_density, mat.fog_per_m);
+        glUniform3f(state->tint, mat.tint.x, mat.tint.y, mat.tint.z);
+    }
     render_bind_texture(renderer, GL_TEXTURE_2D, batch->texture.id);
     glBindBuffer(GL_ARRAY_BUFFER, batch->mesh.vbo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, batch->mesh.ebo);
     mesh_bind_attribs();
     glBindBuffer(GL_ARRAY_BUFFER, state->vbo);
+}
+
+static void render_lit_cells(renderer_t *renderer, render_field_t *field,
+                             const render_batch_t *batch, size_t start)
+{
+    assert(renderer && field && batch && start < batch->cell_count);
+    for (size_t i = start; i < batch->cell_count; i++) {
+        instance_cell_t cell = batch->cells[i];
+        if (i != start && !scatter_is_visible(&field->view, cell))
+            continue;
+        renderer->stats.cells_visible++;
+        float radius = cell.radius_m + cell.max_scale * batch->mesh.radius_m;
+        render_upload_lights(&field->props, mat_translate(cell.centre), radius);
+        render_run(renderer, batch, cell.first, cell.count);
+    }
 }
 
 static void render_batch_cells(renderer_t *renderer, const scatter_view_t *view,
