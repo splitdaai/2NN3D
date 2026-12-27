@@ -65,7 +65,7 @@ jobs:
           cmake -S . -B build-headless -DNN3D_HEADLESS=ON
           cmake --build build-headless --parallel
           ctest --test-dir build-headless --output-on-failure
-      - name: Compile the full engine and rover
+      - name: Compile the full engine and both examples
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
@@ -122,17 +122,22 @@ jobs:
           import xml.etree.ElementTree as ET
 
           suite = ET.parse("build-web/results.xml")
-          for name in ("nn3d_core_test", "nn3d_replay_test", "nn3d_dogeos_test", "rover_login_test"):
+          for name in ("nn3d_core_test", "nn3d_replay_test", "nn3d_dogeos_test", "rover_login_test",
+                       "spaceship_pilot_test", "spaceship_course_test", "spaceship_windsock_test",
+                       "spaceship_session_test"):
               test = suite.find(f"./testcase[@name='{name}']")
               if test is None or test.get("status") != "run" or test.find("skipped") is not None:
                   raise SystemExit(f"Required WebAssembly test did not run: {name}")
           PY
 
-      - name: Build the default Rover browser package
+      - name: Build both default browser packages
         run: |
           source ./emsdk/emsdk_env.sh
           emcmake cmake -S . -B build-web-full -DCMAKE_BUILD_TYPE=Release -DNN3D_HEADLESS=OFF
-          cmake --build build-web-full --target rover --parallel
+          cmake --build build-web-full --target spaceship rover --parallel
+          for ext in wasm js html data; do
+            test -s "build-web-full/examples/spaceship/spaceship.$ext"
+          done
           test -s build-web-full/examples/rover/rover.wasm
           test -s build-web-full/examples/rover/rover.js
           test -s build-web-full/examples/rover/rover.html
