@@ -536,7 +536,8 @@ distance in metres and the server's running count of repeated inputs.
 
 The host sends a 312-byte guide of compressed steering vectors and rotations
 on a dedicated reliable channel. Inputs and typed pose snapshots use a separate
-route. The deterministic handshake cookies are for this isolated simulation only.
+route. The engine's [client session](../../include/nn3d/client.h) runs the connection, retries
+and byte budget for each driver. The deterministic handshake cookies are for this isolated simulation only.
 
 Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
 a display or an offscreen GL driver to exercise both views and draw the HUD.
