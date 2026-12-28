@@ -6,7 +6,7 @@
 
 enum {
     COURSE_MAX_PROPS = 24,
-    COURSE_MAX_BINDINGS = 32
+    COURSE_MAX_BINDINGS = 48
 };
 
 typedef enum {

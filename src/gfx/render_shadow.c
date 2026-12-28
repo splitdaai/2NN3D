@@ -273,7 +273,7 @@ static void render_shadow_submit(renderer_t *renderer, render_caster_state_t *st
     const scene_t *scene = pass->scene;
     assert(scene != NULL && entry->node < scene->count && entry->caster);
     const scene_node_t *node = &scene->nodes[entry->node];
-    mat4_t clip = mat_mul(state->light, node->world);
+    mat4_t clip = mat_mul(state->light, entry->model);
     if (state->fitted && !mat_is_sphere_visible_near_clamped(clip, entry->radius_m))
         return;
     bool cutout = node->material.blend == SCENE_CUTOUT;

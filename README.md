@@ -17,6 +17,10 @@ result to nearby players.
 - **Messages.** Use the [packet layer](include/nn3d/packet.h) to track acknowledgements and
   retry reliable messages. For frequent updates such as player positions, a newer update
   can replace one that was lost.
+- **Client sessions.** A [client session](include/nn3d/client.h) handles connection setup,
+  keepalives, acknowledgements, retries and the byte budget. Games read its status, new
+  datagrams and completed reliable messages. The server's end of the reliable route uses
+  the same [delivery API](include/nn3d/delivery.h).
 - **World state.** Choose which entities and fields each player receives with the
   [replication API](include/nn3d/replica.h). The [snapshot codec](include/nn3d/snapshot.h)
   can send just the changes since the last snapshot that player acknowledged.
@@ -68,9 +72,11 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | --- | --- |
 | `include/nn3d/` | Public headers, one per module |
 | `src/core/` | Simulation, scene graph, physics, input, replay, OBJ and glTF loading, [asset packs](#loading-an-asset-pack), [JSON worlds](docs/world-loader.md), packet handling, replication and prediction. |
+| [`src/dogeos/`](src/dogeos/README.md) | Optional game sign-in event handling |
 | `src/net/` | Native UDP and WebSocket transport, browser WebSocket client |
 | `src/platform/` | SDL3: window, host services, process entry point |
 | `src/gfx/` | OpenGL: meshes, textures, shaders, skybox, renderer |
+| [`services/dogeos/`](services/dogeos/README.md) | Optional DogeOS sign-in service that games can share |
 | `tests/` | Simulation and networking tests, GPU harness |
 | `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |
@@ -78,6 +84,12 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 Choose the CMake targets your game needs.
 
 - `nn3d_core` provides the simulation, asset loaders, multiplayer protocol, and loopback simulator.
+- `nn3d_dogeos` tracks [sign-in attempts](src/dogeos/README.md) reported by a game host.
+  Try [Rover’s offline sign-in](examples/rover/README.md#offline-dogeos-sign-in).
+- `nn3d_dogeos_web` connects an Emscripten game to the shared
+  [wallet panel and desktop approval page](services/dogeos/web/README.md).
+- `nn3d_dogeos_desktop` handles [native sign-in](src/dogeos/README.md#desktop-host)
+  through that approval page. Enable it with `NN3D_DOGEOS_DESKTOP`.
 - `nn3d_net` adds network connections and links `nn3d_core`.
 - `nn3d` adds windowing, audio, and rendering to `nn3d_core`.
 - `nn3d_main` provides the client entry point and calls the game's four callbacks.
@@ -290,6 +302,46 @@ For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics c
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
 in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the
 [Rover example](examples/rover/turf.c) and its [preview](examples/rover/README.md#grass-preview).
+
+### Streamed detail and authored foliage
+
+For an upright scene mesh, set `scene_detail_t.wind_root_m` to the local Y of the base
+and `wind_response` to a positive gain. The same wind inputs shear the drawable in
+world XZ in proportion to height above the base. Author the mesh above that plane.
+The queue uses the bent pose for frustum culling, shading and shadows. Distance and
+detail thresholds use the rest pose so gusts cannot change levels. Views sampled at
+the same time agree on motion. The scene, children, collision and replay stay unchanged.
+Use `grass_upload_cards` to upload a denser tuft with a chosen number of leaf cards.
+For a decoration outside simulation, call `scene_present_root` after each interpolation
+with the same initially empty reference. Then set the drawable, material and detail.
+
+To make higher detail optional, keep the **coarsest** rigid mesh on the node and attach
+a [detail table](include/nn3d/scene.h) with a [mesh cache](include/nn3d/mesh_cache.h).
+Call `scene_set_drawable` before `scene_set_detail` so the common bound can be validated.
+Without a cache the original projected-radius thresholds and finest base mesh still apply.
+Here is a three-level example with `cache` already initialized.
+
+```c
+scene_detail_t detail = {
+    .cache = &cache, .count = 2, .max_error_px = 2, .radius_m = 1.5f,
+    .levels = {{.slot = 0, .error_m = 0.02f}, {.slot = 1, .error_m = 0.08f}}
+};
+```
+
+Slot 0 holds the finest mesh. Slot 1 holds a mesh within 2 cm of it. The permanent
+drawable is within 8 cm. Supply the maximum local radius across all levels, including
+missing ones. Each view estimates pixel error at the nearest depth of that sphere,
+including scale and off-axis projection. It uses the existing five-percent hysteresis
+band and falls back to the next coarser resident when a request cannot be met.
+
+After drawing, call `render_requested_level(renderer, node_ref)` for the finest level
+requested by either the main view or a mirror collected that frame. It returns
+`SCENE_MAX_LODS` when neither requested a level. For a missing level, load its mesh
+and pass its slot and payload size to `mesh_cache_admit`.
+The caller owns scheduling, byte estimates, eviction order and device cleanup. The
+budget covers admitted payloads only. On `MESH_ERR_LIMIT`, free the new upload or evict
+another with `mesh_cache_evict` and release its handle before retrying. Keep permanent
+meshes, upload scratch space and driver overhead in the game's own memory budget.
 
 ## Recording and replaying input
 

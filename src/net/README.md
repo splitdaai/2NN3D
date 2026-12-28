@@ -27,6 +27,36 @@ on the browser client. Players behind the same proxy or NAT share one source IP.
 listener's `max_peers_per_address` to the number of players it should admit from that IP,
 up to `NET_MAX_PEERS`. Zero selects the default of four.
 
+## Joining a server
+
+[`nn3d/client.h`](../../include/nn3d/client.h) runs the client half of a
+[`nn3d/server.h`](../../include/nn3d/server.h) session on any carrier. Link just `nn3d_core`
+for the session code. Each tick, call `client_advance` with a monotonic clock, then pass every
+event from `net_poll` to `client_receive`.
+
+```c
+client_status_t status = client_advance(&client, now_ms);
+if (status == CLIENT_ENDED)
+    return reconnect(client_phase(&client)); /* Closed, timed out, lost or failed. */
+while (net_poll(net, &event) == NET_OK) {
+    (void)client_receive(&client, &datagram, &event);
+    if (datagram.size)
+        apply_snapshot(&datagram);
+}
+while (client_take(&client, &message) == CLIENT_OK)
+    load_level(message.bytes, message.size);
+```
+
+`client_send` carries inputs that a newer one can replace. `client_queue` carries messages of
+up to 64 KiB that must arrive in order. To send these from the server, start one
+[`delivery_t`](../../include/nn3d/delivery.h) per player on `SERVER_JOIN` with the route
+`CLIENT_RELIABLE`. Pass datagrams on that route to `delivery_read` and send what
+`delivery_write` returns each tick.
+
+To reconnect, open a new endpoint and call `client_init` with a fresh unpredictable nonce.
+Reliable messages from the old session do not carry over. The session has no encryption or
+player authentication.
+
 ## Simulating a link
 
 Linking just `nn3d_core` provides `net_loop_create` and the same send, poll and disconnect calls.

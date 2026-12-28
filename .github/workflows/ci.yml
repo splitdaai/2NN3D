@@ -9,6 +9,22 @@ permissions:
   contents: read
 
 jobs:
+  dogeos-auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: services/dogeos
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+
   source:
     runs-on: ubuntu-latest
     steps:
@@ -65,6 +81,12 @@ jobs:
           name: renderer-difference
           path: build/llvmpipe-diff.ppm
           if-no-files-found: ignore
+      - name: Test optional desktop sign-in over loopback HTTPS
+        run: |
+          apt-get install -y --no-install-recommends libcurl4-openssl-dev libjson-c-dev openssl
+          cmake -S . -B build -DNN3D_DOGEOS_DESKTOP=ON
+          cmake --build build --parallel --target rover nn3d_dogeos_desktop_test
+          ctest --test-dir build -R '^nn3d_dogeos_desktop_test$' --output-on-failure --no-tests=error
       - name: Fuzz core parsers with Clang
         run: |
           apt-get install -y --no-install-recommends clang libclang-rt-dev
@@ -99,14 +121,15 @@ jobs:
         run: |
           source ./emsdk/emsdk_env.sh
           python3 examples/rover/tools/test_assets.py --web
-      - name: Run the Node suite and require both core and replay results
+      - name: Run the Node suite and require core, replay and sign-in results
         run: |
           ctest --test-dir build-web --verbose --timeout 60 --no-tests=error --output-junit results.xml
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
 
           suite = ET.parse("build-web/results.xml")
-          for name in ("nn3d_core_test", "nn3d_replay_test"):
+          for name in ("nn3d_core_test", "nn3d_replay_test", "nn3d_dogeos_test",
+                       "nn3d_dogeos_web_test", "rover_login_test"):
               test = suite.find(f"./testcase[@name='{name}']")
               if test is None or test.get("status") != "run" or test.find("skipped") is not None:
                   raise SystemExit(f"Required WebAssembly test did not run: {name}")
@@ -121,3 +144,21 @@ jobs:
           test -s build-web-full/examples/rover/rover.js
           test -s build-web-full/examples/rover/rover.html
           test -s build-web-full/examples/rover/rover.data
+
+      - name: Build the optional DogeOS game host
+        run: |
+          source ./emsdk/emsdk_env.sh
+          emcmake cmake -S . -B build-web-full -DNN3D_ROVER_DOGEOS_WEB=ON
+          cmake --build build-web-full --target rover --parallel
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Test wallet sign-in and desktop approval in Chromium
+        working-directory: services/dogeos/web
+        env:
+          GAME_SCRIPT: ../../../build-web-full/examples/rover/rover.js
+        run: |
+          npm ci --prefix .. --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium --no-shell
+          npm test

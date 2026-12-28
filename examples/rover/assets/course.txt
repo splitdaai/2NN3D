@@ -37,6 +37,14 @@ edge toggle pad-north
 edge reset pad-right-shoulder
 edge pause tab
 edge pause pad-start
+edge login-advance 1
+edge login-advance pad-right
+edge login-decline 2
+edge login-decline pad-left
+edge login-cancel 3
+edge login-cancel pad-down
+edge login-expire 4
+edge login-expire pad-up
 edge grass g
 edge queue y
 edge debug f1

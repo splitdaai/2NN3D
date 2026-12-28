@@ -2,6 +2,7 @@
 if (typeof window !== 'undefined') {
     const query = new URLSearchParams(window.location.search);
     const args = [...(Module['arguments'] || [])];
+    if (query.get('dogeos') === 'offline') args.push('--dogeos-offline');
     if (query.get('multiplayer') === '1') args.push('--multiplayer');
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');

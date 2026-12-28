@@ -45,6 +45,19 @@ static const float DEMO_SHADOW_NOTICE_S = 2.0f;
 static const float DEMO_PENNANT_X_M = 2.4f;
 static const float DEMO_PENNANT_Z_M = 13.5f;
 static const char DEMO_MARKER_MODEL[] = "meshes/marker.glb";
+
+/* The roof windsock's cloth and its F2 gust, which blows toward the rover's left. */
+static const windsock_cfg_t DEMO_WINDSOCK = {
+    .bands = DEMO_WINDSOCK_BANDS, .width_m = {0.22f, 0.17f, 0.12f},
+    .length_m = 0.18f, .stretch_m = 0.09f, .flat = 0.45f,
+    .full_mps = 6, .turn_min_mps = 0.15f,
+    .hang_rad = 1.18f, .lift_rad = 1.04f, .climb_rad_per_mps = 0.08f,
+    .filter_s = 0.045f, .turn_s = 0.06f, .fill_s = 0.12f,
+    .trail = {.frequency_hz = 2.6f, .damping_ratio = 0.82f},
+    .lift = {.frequency_hz = 3.2f, .damping_ratio = 0.74f},
+    .stretch = {.frequency_hz = 2.4f, .damping_ratio = 0.65f},
+    .gust_mps = {.x = -5}, .gust_s = 2.4f
+};
 static const demo_filter_preset_t DEMO_FILTERS[DEMO_FILTER_COUNT] = {
     [DEMO_FILTER_OFF] = {0},
     [DEMO_FILTER_MSAA] = {
@@ -645,7 +658,7 @@ demo_status_t demo_reset(demo_t *demo)
         if (wheel_rig_reset(demo->host.scene, &demo->terrain, &demo->rig, demo->wheels) != WHEEL_OK)
             return DEMO_ERR_SCENE;
     }
-    demo->windsock = (windsock_t){0};
+    windsock_reset(&demo->windsock);
     DEMO_TRY(demo_sync_windsock(demo));
     for (size_t idx = 0; idx < demo->course.prop_count; idx++)
         DEMO_TRY(demo_still(demo, &demo->props[idx]));
@@ -1197,6 +1210,8 @@ static demo_status_t demo_add_mast(demo_t *demo, size_t roof)
 static demo_status_t demo_add_windsock(demo_t *demo, size_t roof)
 {
     assert(demo != NULL);
+    if (windsock_init(&demo->windsock, &DEMO_WINDSOCK) != WINDSOCK_OK)
+        return DEMO_ERR_SCENE;
     scene_t *scene = demo->host.scene;
     demo_look_t look = {
         .scale = vec_make(1, 1, 1),
@@ -1204,7 +1219,7 @@ static demo_status_t demo_add_windsock(demo_t *demo, size_t roof)
         .texture = demo->rock_tex
     };
     /* Siblings share the rover frame without inheriting the pole's nonuniform scale. */
-    for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
+    for (size_t i = 0; i < DEMO_WINDSOCK_BANDS; i++) {
         size_t node = NN_NONE;
         DEMO_TRY(demo_add_drawn(demo, &node, roof, look));
         scene_material_t cloth = {
@@ -1219,22 +1234,21 @@ static demo_status_t demo_add_windsock(demo_t *demo, size_t roof)
 static demo_status_t demo_step_windsock(demo_t *demo, vec3_t velocity, float dt_s)
 {
     assert(demo != NULL && dt_s > 0);
-    /* The air is still in world space. Project its relative velocity onto the rover axes. */
+    /* The air is still in world space, so all of the airflow comes from driving. */
     mat4_t world = mat_identity();
     DEMO_TRY(demo_from_scene(scene_world(demo->host.scene, &world, demo->player.node)));
-    vec3_t wind = vec_make(-vec_dot(velocity, mat_right(world)),
-                           -vec_dot(velocity, mat_up_axis(world)),
-                            vec_dot(velocity, mat_forward(world)));
-    demo->windsock = windsock_step(demo->windsock, wind, dt_s);
+    vec3_t wind = windsock_airflow(world, velocity, vec_zero());
+    if (windsock_step(&demo->windsock, wind, dt_s) != WINDSOCK_OK)
+        return DEMO_ERR_SCENE;
     return demo_sync_windsock(demo);
 }
 
 static demo_status_t demo_sync_windsock(demo_t *demo)
 {
     assert(demo != NULL);
-    windsock_pose_t pose = windsock_pose(demo->windsock, demo->mast_tip);
+    windsock_pose_t pose = windsock_pose(&demo->windsock, demo->mast_tip);
     scene_t *scene = demo->host.scene;
-    for (size_t i = 0; i < WINDSOCK_BANDS; i++) {
+    for (size_t i = 0; i < DEMO_WINDSOCK_BANDS; i++) {
         size_t node = NN_NONE;
         DEMO_TRY(demo_from_scene(scene_resolve_ref(scene, &node, demo->wind_nodes[i])));
         windsock_transform_t band = pose.bands[i];
@@ -1339,7 +1353,7 @@ static demo_status_t demo_apply_edges(demo_t *demo)
         pennant_status_t flag = pennant_gust(&demo->pennant);
         if (flag != PENNANT_OK)
             return DEMO_ERR_SCENE;
-        demo->windsock = windsock_gust(demo->windsock);
+        windsock_gust(&demo->windsock);
         demo->shadow_notice_s = 0;
         return demo_wind_cue(demo);
     }
@@ -1499,7 +1513,7 @@ static demo_status_t demo_follow_cloth(demo_t *demo)
     assert(demo && demo->gust);
     assert(demo->host.scene != NULL);
     size_t node = NN_NONE;
-    nn_ref_t tail = demo->wind_nodes[WINDSOCK_BANDS - 1];
+    nn_ref_t tail = demo->wind_nodes[DEMO_WINDSOCK_BANDS - 1];
     DEMO_TRY(demo_from_scene(scene_resolve_ref(demo->host.scene, &node, tail)));
     mixer_source_t source = {0};
     DEMO_TRY(demo_audio_source(demo, &source, node));

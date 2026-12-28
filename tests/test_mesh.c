@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "nn3d/mesh.h"
+#include "nn3d/mesh_cache.h"
 #include "nn3d/path.h"
 #include "test.h"
 
@@ -97,6 +98,12 @@ static void test_mesh_degenerate_uv(mesh_cpu_t *cpu);
 /* Failures must leave the caller's tangent buffer alone. */
 static void test_mesh_tangent_errors(void);
 
+/* Check cache storage boundaries and preserve resident meshes on failed admissions. */
+static void test_mesh_cache(void);
+
+/* Invalid payloads leave an empty cache uncharged. */
+static void test_mesh_payloads(mesh_cache_t *cache, mesh_t mesh);
+
 void test_mesh_run(const char *dir)
 {
     mesh_vertex_t vertices[] = {{.px = 1}, {.py = -3, .pz = 4}};
@@ -113,6 +120,56 @@ void test_mesh_run(const char *dir)
     test_mesh_buffer_limits();
     test_mesh_tangents();
     test_mesh_tangent_errors();
+    test_mesh_cache();
+}
+
+static void test_mesh_cache(void)
+{
+    mesh_t mesh = {.vao = 1, .index_count = 3, .radius_m = 1};
+    mesh_slot_t stale = {.mesh = mesh, .bytes = 1};
+    mesh_slot_t slots[] = {stale, stale, {.mesh = mesh}}; /* Sentinel beyond the two slots. */
+    mesh_cache_t cache = {0};
+    test_check(mesh_cache_init(NULL, slots, 2, 8) == MESH_ERR_ARG, "missing cache");
+    test_check(mesh_cache_init(&cache, NULL, 2, 8) == MESH_ERR_ARG, "missing slots");
+    test_check(mesh_cache_init(&cache, slots, 0, 8) == MESH_ERR_ARG, "zero slots");
+    test_check(mesh_cache_init(&cache, slots, SIZE_MAX, 8) == MESH_ERR_ARG, "slot size overflow");
+    if (!test_check(mesh_cache_init(&cache, slots, 2, 8) == MESH_OK, "mesh cache init"))
+        return;
+    test_check(!mesh_is_live(mesh_cache_get(&cache, 0)) && !mesh_is_live(mesh_cache_get(&cache, 1))
+               && !slots[0].bytes && !slots[1].bytes && !cache.used_bytes, "clear old slots");
+    test_check(!mesh_is_live(mesh_cache_get(&cache, cache.count)), "read past last slot");
+    test_mesh_payloads(&cache, mesh);
+    if (!test_check(mesh_cache_admit(&cache, 0, mesh, 4) == MESH_OK, "admit first mesh"))
+        return;
+    mesh_t other = {.vao = 2, .index_count = 6, .radius_m = 2};
+    test_check(mesh_cache_admit(&cache, 0, other, 1) == MESH_ERR_ARG &&
+               mesh_cache_get(&cache, 0).vao == mesh.vao && slots[0].bytes == 4 &&
+               cache.used_bytes == 4, "occupied slot keeps its mesh and charge");
+    cache.budget_bytes = 3;
+    test_check(mesh_cache_admit(&cache, 1, other, 1) == MESH_ERR_LIMIT &&
+               !mesh_is_live(mesh_cache_get(&cache, 1)) && cache.used_bytes == 4 &&
+               mesh_cache_get(&cache, 0).vao == mesh.vao, "shrinking the budget cannot wrap");
+}
+
+static void test_mesh_payloads(mesh_cache_t *cache, mesh_t mesh)
+{
+    test_check(mesh_cache_admit(cache, cache->count, mesh, 1) == MESH_ERR_ARG,
+               "admit past last slot");
+    test_check(mesh_cache_admit(cache, 0, mesh, 0) == MESH_ERR_ARG, "zero payload");
+    test_check(mesh_cache_admit(cache, 0, mesh_empty(), 1) == MESH_ERR_ARG, "empty mesh");
+    mesh_t bad = mesh;
+    bad.vao = 0;
+    test_check(mesh_cache_admit(cache, 0, bad, 1) == MESH_ERR_ARG, "missing mesh handle");
+    bad = mesh;
+    bad.index_count = 0;
+    test_check(mesh_cache_admit(cache, 0, bad, 1) == MESH_ERR_ARG, "missing mesh indices");
+    bad = mesh;
+    bad.radius_m = NAN;
+    test_check(mesh_cache_admit(cache, 0, bad, 1) == MESH_ERR_ARG, "NaN mesh radius");
+    bad.radius_m = -1;
+    test_check(mesh_cache_admit(cache, 0, bad, 1) == MESH_ERR_ARG, "negative mesh radius");
+    test_check(!cache->used_bytes && !mesh_is_live(mesh_cache_get(cache, 0)),
+               "invalid payloads add no mesh or charge");
 }
 
 static mesh_status_t test_mesh_parse(mesh_cpu_t *out_cpu, const char *dir, const char *file,

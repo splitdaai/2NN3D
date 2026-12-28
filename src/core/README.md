@@ -5,6 +5,14 @@ for image decoding and cgltf for parsing `.gltf` and `.glb` files.
 The core tests run without a window. Nothing here includes SDL or OpenGL. Mesh and texture
 handles are plain numbers here. `src/gfx` gives them meaning.
 
+For a flying craft, give [`flight_cfg_t`](../../include/nn3d/flight.h) the action
+ids, rates and starting pose. Each frame, pass `flight_read` to `flight_latch`, then call
+`flight_step` once for every fixed step. A boost tap fires once even if its frame ran
+no steps. Holding boost drives every step. The first step applies the accumulated look
+angles and banking follows the look rate through the frame's remaining steps. Each step
+reports the line it covered for course checks. Set `bounded` to rebound inside a
+`physics_volume_t`. Copy `flight_t` to save a checkpoint.
+
 For wheeled motion, keep the movement root upright with yaw only. Its visual body
 must be a direct child. Give both unit scale. Each wheel pivot is a direct child
 of the body. Start the body and pivots with neutral axes and each axle pointing
@@ -20,3 +28,9 @@ fits to the same terrain triangles as physics. Set `airborne` while unsupported 
 the visual body follows the root and wheels return to neutral travel. After restoring
 the root and its own interpolation history, use `wheel_rig_reset` with the restored
 motion to refit the body and wheels at both endpoints without changing other nodes.
+
+A [windsock](../../include/nn3d/windsock.h) hangs from any moving node. Describe its bands
+and response in `windsock_cfg_t`. Each fixed step, turn the mount's world velocity and the
+wind into local airflow with `windsock_airflow` and pass it to `windsock_step`. Then place
+one child of the mount per band from `windsock_pose`. The game draws the bands and chooses
+when to start a gust. The cloth never changes the motion of its mount.

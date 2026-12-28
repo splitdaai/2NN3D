@@ -1,0 +1,7 @@
+{
+  "id": "rover",
+  "name": "Rover",
+  "chainId": 6281971,
+  "webPath": "/rover.html",
+  "pairPath": "/pair"
+}

@@ -41,6 +41,8 @@ Each boundary exists so a specific later change stays cheap.
 - `src/platform` is the only code that includes SDL, so an SDL upgrade touches one directory.
 - `src/gfx` is the only code that includes OpenGL, and only through `src/gfx/gl.h`. Required rendering uses calls shared by GL 3.3 core and ES 3.0. Optional features may use an extension after checking support, and rendering must still work when it is unavailable. GLSL sources carry no `#version` line; `shader_build` prepends the dialect.
 - The engine never includes or names anything under `examples/`. Tuning, key bindings, asset paths, colours, and scene layout belong to the game and reach the engine as configuration structs, so a second game can live in another repository. `grep -ril 'rover\|demo\|crate' src include` prints nothing.
+- An example adds only assets, data and the code that connects them to the engine. Any other behaviour it needs is a general engine feature that it configures, so the next game gets it without copying code. A gap found in an example needs an accepted engine issue and its own PR with headless tests before the example uses the feature.
+- `services/` holds optional network services that games share, such as DogeOS sign-in in `services/dogeos`. They stay out of the C build. An example supplies only its settings, as in `examples/rover/dogeos.json`.
 - A game does not write a main loop. It defines the four functions in `include/nn3d/game.h` and links `nn3d_main`, because in a browser the page owns the loop and calls back once per frame.
 
 ## Frame

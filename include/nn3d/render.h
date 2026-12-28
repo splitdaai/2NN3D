@@ -202,6 +202,7 @@ typedef struct {
     planar_view_t captured;
     mat4_t clip;
     uint64_t captures;
+    bool collected; /* The current draw used this view, even on a capture cache hit. */
 } render_planar_t;
 
 /* Private uniform locations for one program that samples the shadow atlas. */
@@ -340,6 +341,7 @@ typedef struct {
     render_msaa_t msaa;
     render_post_t fxaa;
     draw_queue_t queue;
+    size_t request_slots; /* Valid history span of this frame's scene. */
     render_planar_t planar;
     render_instances_t instances;
     render_target_t scene_target;
@@ -426,6 +428,11 @@ void render_post_deinit(render_post_t *post);
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
+
+/* Finest (lowest) level requested for this reference across the views collected by the
+ * last render_draw, before residency fallback. SCENE_MAX_LODS means no request, including
+ * a failed draw, a stale reference or NULL renderer. Service requests between draws. */
+size_t render_requested_level(const renderer_t *renderer, nn_ref_t node);
 
 /* Draws an opaque rectangle over a completed scene pass. view describes its drawable. */
 render_status_t render_draw_hud_rect(renderer_t *renderer, hud_view_t view, hud_rect_t rect,

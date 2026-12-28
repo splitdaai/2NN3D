@@ -236,9 +236,11 @@ free flight and circle the rover to hear it move between the speakers. Fly beyon
 24 m and back to hear it fade out and return. **R** stops the flutter and silences
 the wind until the next preview.
 
-[windsock.c](windsock.c) uses a smoothstep curve for lift, half-life damping for
-airflow, inflation and heading, and springs for stretch, pitch and the trailing end.
-It reads the rover's motion at each fixed step. Its three bands have no colliders.
+The cloth is the engine's [windsock](../../include/nn3d/windsock.h). It uses a smoothstep
+curve for lift, half-life damping for airflow, inflation and heading, and springs for
+stretch, pitch and the trailing end. [demo.c](demo.c) sets its size and response, the gust
+and the mount, and passes the rover's motion at each fixed step. Its three bands have no
+colliders.
 
 ## Camera sound
 
@@ -338,6 +340,54 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
 
+## DogeOS sign-in
+
+For wallet verification, use the shared [DogeOS sign-in service](../../services/dogeos/README.md)
+with [Rover's configuration](dogeos.json). From the service directory, set the TLS and origin
+variables described there and run `npm start -- ../../examples/rover/dogeos.json`.
+Rover uses Chikyū (chain 6281971), the game page at `/rover.html` and desktop approval at `/pair`.
+
+Build the [optional browser host](../../services/dogeos/web/README.md#build) for interactive
+solo play. Press Esc to release the mouse and choose **Sign in**. The HUD distinguishes
+a linked wallet from a verified player. Choose **Return to game**, then click the canvas
+to resume mouse look.
+
+### Desktop DogeOS sign-in
+
+Install the [desktop dependencies](../../src/dogeos/README.md#desktop-host). Use CMake
+3.19 or newer. Set the origin to the same trusted HTTPS site serving the browser host
+and the sign-in service. The default is `https://localhost:8443`.
+
+```sh
+cmake -S . -B build-desktop -DNN3D_DOGEOS_DESKTOP=ON \
+  -DNN3D_ROVER_DOGEOS_ORIGIN=https://play.example.org
+cmake --build build-desktop --target rover
+./build-desktop/examples/rover/rover
+```
+
+In solo play press **1** to sign in. Enter the HUD code in the browser. If the browser
+doesn't open, visit `/pair` on the configured site, such as `https://play.example.org/pair`.
+Check the game, account and code before signing and approving. Press **3** to cancel
+or **1** to log out after sign-in. Closing the browser leaves the game running.
+An expired or failed attempt can be retried with **1**. The corresponding gamepad
+buttons are right and down on the face of the controller.
+
+### Offline DogeOS sign-in
+
+Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.
+In interactive solo play, the lower HUD shows a simulated [sign-in](../../src/dogeos/README.md).
+The code, wallet and player are local fixtures. No wallet, account or network is required.
+
+The sign-in prompt sits above the driving and course bearing prompt. Use the following
+`course.txt` bindings to try the flow. The pause menu takes priority while open.
+
+| Action | Key | D-pad | Effect |
+| --- | --- | --- | --- |
+| `login-advance` | **1** | Right | Show code, pair, sign in as PILOT7, then log out. Press again to retry. |
+| `login-decline` | **2** | Left | Decline sign-in while linked. |
+| `login-cancel` | **3** | Down | Cancel while pairing or linked. |
+| `login-expire` | **4** | Up | Expire an attempt or signed-in session. |
+
 ## Chase camera motion
 
 Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.
@@ -401,6 +451,13 @@ stay clear. Walk close to see the grass tips bend in the wind while the opaque s
 still. In free flight (**C**), back away to see both shrink and disappear by 24 metres.
 Press **G** again to hide them. The HUD totals submitted instances and visible cells
 across both batches. The **Y** preview takes precedence while both previews are active.
+
+Look just ahead and to the right of the starting point for a taller yellow-green reed
+on a grass sample. Its base stays planted as the tip sways. The first view uses the
+ordinary tuft. Moving closer requests a denser set of leaf cards for the next frame.
+Back away in free flight to release the extra mesh when its projected error falls below
+the 18-pixel threshold and hysteresis band. The optional cards have a 3 KiB budget.
+The reed uses only a presentation slot and is skipped on a full scene or barren course.
 
 ## Daylight
 
@@ -521,7 +578,8 @@ distance in metres and the server's running count of repeated inputs.
 
 The host sends a 312-byte guide of compressed steering vectors and rotations
 on a dedicated reliable channel. Inputs and typed pose snapshots use a separate
-route. The deterministic handshake cookies are for this isolated simulation only.
+route. The engine's [client session](../../include/nn3d/client.h) runs the connection, retries
+and byte budget for each driver. The deterministic handshake cookies are for this isolated simulation only.
 
 Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
 a display or an offscreen GL driver to exercise both views and draw the HUD.

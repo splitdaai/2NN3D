@@ -17,6 +17,7 @@ endif()
 
 option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
 option(NN3D_HEADLESS "Build the SDL-free core and networking libraries" OFF)
+option(NN3D_DOGEOS_DESKTOP "Enable the native DogeOS sign-in adapter" OFF)
 option(NN3D_BUILD_TESTS "Build the engine tests" ${NN3D_TOP_LEVEL})
 option(NN3D_BUILD_FUZZERS "Build native Clang libFuzzer targets with ASan and UBSan" OFF)
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
@@ -43,9 +44,11 @@ add_library(nn3d_core STATIC
     src/core/net.c
     src/core/net_loop.c
     src/core/server.c
+    src/core/client.c
     src/core/packet.c
     src/core/packet_codec.c
     src/core/fragment.c
+    src/core/delivery.c
     src/core/handshake.c
     src/core/prediction.c
     src/core/snapshot.c
@@ -60,6 +63,7 @@ add_library(nn3d_core STATIC
     src/core/appearance.c
     src/core/daylight.c
     src/core/ease.c
+    src/core/windsock.c
     src/core/light.c
     src/core/indirect.c
     src/core/planar.c
@@ -86,6 +90,7 @@ add_library(nn3d_core STATIC
     src/core/scatter.c
     src/core/shadow.c
     src/core/mesh.c
+    src/core/mesh_cache.c
     src/core/gltf.c
     src/core/gltf_validate.c
     src/core/gltf_scene.c
@@ -103,6 +108,7 @@ add_library(nn3d_core STATIC
     src/core/control.c
     src/core/control_vehicle.c
     src/core/control_replay.c
+    src/core/flight.c
     src/core/hud.c
     src/core/menu.c
 )
@@ -113,6 +119,38 @@ target_compile_definitions(nn3d_core PUBLIC
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
     NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m PRIVATE nn3d_cgltf)
+
+# Games opt in by linking this target. No SDK runtime is needed by the C interface.
+add_library(nn3d_dogeos STATIC EXCLUDE_FROM_ALL src/dogeos/dogeos.c)
+target_include_directories(nn3d_dogeos PRIVATE src/core)
+target_link_libraries(nn3d_dogeos PUBLIC nn3d_core)
+target_compile_options(nn3d_dogeos PRIVATE ${NN3D_WARNINGS})
+
+if(EMSCRIPTEN)
+    add_library(nn3d_dogeos_web STATIC EXCLUDE_FROM_ALL src/dogeos/web.c)
+    target_link_libraries(nn3d_dogeos_web PUBLIC nn3d_dogeos)
+    target_compile_options(nn3d_dogeos_web PRIVATE ${NN3D_WARNINGS})
+    set(dogeos_library "${CMAKE_CURRENT_SOURCE_DIR}/src/dogeos/web.js")
+    target_link_options(nn3d_dogeos_web INTERFACE "--js-library=${dogeos_library}")
+    set_property(TARGET nn3d_dogeos_web APPEND PROPERTY INTERFACE_LINK_DEPENDS "${dogeos_library}")
+endif()
+
+if(NN3D_DOGEOS_DESKTOP)
+    if(EMSCRIPTEN OR NN3D_HEADLESS)
+        message(FATAL_ERROR "NN3D_DOGEOS_DESKTOP requires a native SDL build")
+    endif()
+    find_package(SDL3 REQUIRED CONFIG)
+    find_package(CURL 7.85 REQUIRED)
+    find_package(json-c REQUIRED CONFIG)
+    add_library(nn3d_dogeos_desktop STATIC EXCLUDE_FROM_ALL
+        src/dogeos/desktop.c
+        src/net/dogeos_https.c
+        src/platform/dogeos_desktop.c)
+    target_include_directories(nn3d_dogeos_desktop PRIVATE src/dogeos src/net)
+    target_link_libraries(nn3d_dogeos_desktop PUBLIC nn3d_dogeos
+        PRIVATE SDL3::SDL3 CURL::libcurl json-c::json-c)
+    target_compile_options(nn3d_dogeos_desktop PRIVATE ${NN3D_WARNINGS})
+endif()
 
 add_subdirectory(src/net)
 

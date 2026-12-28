@@ -6,6 +6,7 @@
 
 #include "nn3d/color.h"
 #include "nn3d/grass.h"
+#include "nn3d/mesh_gpu.h"
 #include "turf.h"
 
 enum {
@@ -16,6 +17,8 @@ enum {
     TURF_CELLS = TURF_CELL_COLUMNS * TURF_CELL_COLUMNS,
     TURF_GRASS_SIDE = 16,
     TURF_STONE_SIDE = 4,
+    TURF_REED_FACES = 12,
+    TURF_REED_BUDGET = 3072,
     TURF_ITEMS = TURF_CELLS * (TURF_GRASS_SIDE * TURF_GRASS_SIDE +
                                TURF_STONE_SIDE * TURF_STONE_SIDE)
 };
@@ -24,6 +27,11 @@ static const float TURF_SPAWN_M = 2;
 static const float TURF_HALF = 0.5f;
 static const float TURF_DISTANCE_M = 24;
 static const float TURF_WIND_M = 0.3f;
+static const float TURF_REED_RADIUS_M = 1.12f;
+static const float TURF_REED_ERROR_M = 0.26f;
+static const float TURF_REED_ERROR_PX = 18;
+static const vec3_t TURF_REED_OFFSET = {.x = 2, .z = -3};
+static const vec3_t TURF_REED_TINT = {.x = 0.68f, .y = 0.85f, .z = 0.22f};
 static const scatter_kind_t TURF_KIND[TURF_KINDS] = {
     [TURF_STONE] = {
         .seed = 173, .cell_side = TURF_STONE_SIDE, .density_m2 = 0.25f, .min_gap_m = 0.5f,
@@ -40,6 +48,12 @@ static const scatter_kind_t TURF_KIND[TURF_KINDS] = {
 /* Both batches borrow disjoint spans of the sample and cell tables. */
 struct turf {
     grass_t tuft;
+    nn_ref_t reed;
+    vec3_t position;
+    scene_detail_t detail;
+    mesh_cache_t cache;
+    mesh_slot_t fine;
+    bool upload_failed;
     render_batch_t batches[TURF_KINDS];
     instance_t items[TURF_ITEMS];
     instance_cell_t cells[TURF_CELLS * TURF_KINDS];
@@ -60,6 +74,15 @@ static void turf_exclusions(scatter_exclusion_t *avoid, const course_t *course);
 
 /* Cap the sample density on large courses to stay inside the per-kind cell budget. */
 static float turf_density(const terrain_t *terrain, scatter_kind_t kind);
+
+/* Place the taller reed on an accepted grass sample near the starting point. */
+static bool turf_reed_init(turf_t *turf, const demo_t *demo);
+
+/* Return the nearest accepted sample in the horizontal plane of a nonempty batch. */
+static vec3_t turf_nearest(const render_batch_t *grass, vec3_t target);
+
+/* Upload the additional leaf cards only on demand. Keep the built-in tuft on failure. */
+static bool turf_reed_load(turf_t *turf);
 
 turf_status_t turf_create(turf_t **out, const demo_t *demo)
 {
@@ -84,6 +107,10 @@ turf_status_t turf_create(turf_t **out, const demo_t *demo)
         return TURF_ERR_UPLOAD;
     }
     turf_bind_materials(turf, demo);
+    if (!turf_reed_init(turf, demo)) {
+        turf_destroy(turf);
+        return TURF_ERR_ARG;
+    }
     *out = turf;
     return TURF_OK;
 }
@@ -100,12 +127,86 @@ void turf_apply(turf_t *turf, render_pass_t *pass, float elapsed_s, float fog_pe
     pass->batch_count = TURF_KINDS;
 }
 
+bool turf_present(turf_t *turf, scene_t *scene, const renderer_t *previous)
+{
+    assert(turf && scene && previous);
+    const render_batch_t *grass = &turf->batches[TURF_GRASS];
+    if (!grass->count)
+        return true;
+    scene_status_t added = scene_present_root(scene, &turf->reed, turf->position);
+    if (added != SCENE_OK)
+        return added == SCENE_ERR_FULL;
+
+    bool wanted = render_requested_level(previous, turf->reed) == 0;
+    if (wanted && !mesh_is_live(turf->fine.mesh) && !turf->upload_failed)
+        turf->upload_failed = !turf_reed_load(turf);
+    if (!wanted && mesh_is_live(turf->fine.mesh)) {
+        mesh_t old = mesh_cache_evict(&turf->cache, 0);
+        mesh_deinit(&old);
+    }
+    scene_material_t leaves = grass->material;
+    leaves.tint = TURF_REED_TINT;
+    size_t root = turf->reed.slot;
+    return scene_set_drawable(scene, root, grass->mesh, grass->texture) == SCENE_OK &&
+           scene_set_material(scene, root, leaves) == SCENE_OK &&
+           scene_set_detail(scene, root, &turf->detail) == SCENE_OK;
+}
+
 void turf_destroy(turf_t *turf)
 {
     if (turf == NULL)
         return;
+    mesh_t fine = mesh_cache_evict(&turf->cache, 0);
+    mesh_deinit(&fine);
     grass_deinit(&turf->tuft);
     free(turf);
+}
+
+static vec3_t turf_nearest(const render_batch_t *grass, vec3_t target)
+{
+    assert(grass && grass->count && grass->instances);
+    vec3_t position = grass->instances[0].position;
+    float best = INFINITY;
+    for (size_t i = 0; i < grass->count; ++i) {
+        vec3_t point = grass->instances[i].position;
+        vec3_t gap = vec_sub(point, target);
+        float distance = gap.x * gap.x + gap.z * gap.z;
+        if (distance < best) {
+            position = point;
+            best = distance;
+        }
+    }
+    return position;
+}
+
+static bool turf_reed_init(turf_t *turf, const demo_t *demo)
+{
+    assert(turf && demo);
+    const render_batch_t *grass = &turf->batches[TURF_GRASS];
+    if (!grass->count)
+        return true;
+    vec3_t target = vec_add(vec_make(demo->course.player_x, 0, demo->course.player_z),
+                            TURF_REED_OFFSET);
+    turf->position = turf_nearest(grass, target);
+    turf->detail = (scene_detail_t){
+        .cache = &turf->cache, .count = 1, .levels = {{.slot = 0, .error_m = TURF_REED_ERROR_M}},
+        .max_error_px = TURF_REED_ERROR_PX, .radius_m = TURF_REED_RADIUS_M,
+        .wind_response = 1, .max_distance_m = TURF_DISTANCE_M
+    };
+    return mesh_cache_init(&turf->cache, &turf->fine, 1, TURF_REED_BUDGET) == MESH_OK;
+}
+
+static bool turf_reed_load(turf_t *turf)
+{
+    assert(turf && !mesh_is_live(turf->fine.mesh));
+    mesh_t mesh = {0};
+    size_t bytes = 0;
+    if (grass_upload_cards(&mesh, &bytes, TURF_REED_FACES) != RENDER_OK)
+        return false;
+    if (mesh_cache_admit(&turf->cache, 0, mesh, bytes) == MESH_OK)
+        return true;
+    mesh_deinit(&mesh);
+    return false;
 }
 
 static turf_status_t turf_fill(turf_t *turf, const demo_t *demo)

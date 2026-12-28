@@ -7,7 +7,8 @@
 
 static const float TEST_EPS = 0.02f;
 
-/* Exercise motion and placement on heightfields, using dir for image fixtures. */
+/* Exercise motion and placement on heightfields, then cloth on a moving mount. dir holds
+ * image fixtures. */
 static void test_ground(const char *dir);
 
 static int test_failed = 0;
@@ -18,7 +19,7 @@ static void test_assets(const char *dir);
 /* Exercise the renderer's headless calculations using the shared failure count. */
 static void test_rendering(void);
 
-/* Exercise movement and rollback against the same simulated body. */
+/* Exercise movement and rollback against the same simulated body, then free flight. */
 static void test_controllers(const char *dir);
 
 bool test_check(bool ok, const char *name)
@@ -76,6 +77,7 @@ static void test_ground(const char *dir)
     test_physics_run();
     test_terrain_run(dir);
     test_wheel_run();
+    test_windsock_run();
 }
 
 /* Deviation: the C runtime requires int main. argv[1] is the directory
@@ -142,4 +144,5 @@ static void test_controllers(const char *dir)
     test_control_run(dir);
     test_vehicle_run();
     test_control_replay_run();
+    test_flight_run();
 }

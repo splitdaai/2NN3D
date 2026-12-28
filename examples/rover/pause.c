@@ -106,6 +106,9 @@ static bool pause_layout_init(pause_layout_t *out, const window_t *window, hud_v
 static bool pause_fit_panel(pause_layout_t *layout);
 /* Move the menu pointer with the same relative mouse used to look around. */
 static void pause_pointer(rover_t *rover, menu_frame_t *frame, hud_rect_t rows);
+/* Paint one prompt above the lower safe edge. Invalid drawing gives ROVER_ERR_DRAW. */
+static rover_status_t pause_draw_prompt_row(rover_t *rover, hud_view_t view,
+                                            const hud_layout_t *layout, bool login);
 /* Write a live prompt to required caller storage. A short buffer gives ROVER_ERR_DRAW. */
 static rover_status_t pause_format_prompt(const rover_t *rover, char *out, size_t capacity);
 /* Write a bearing suffix to required storage. Missing scene state gives ROVER_ERR_DRAW. */
@@ -189,21 +192,33 @@ rover_status_t rover_draw_prompt(rover_t *rover, hud_view_t view)
     hud_status_t status = hud_layout_init(&layout, view, pause_layout_config(rover->window));
     if (status != HUD_OK)
         return ROVER_OK;
+    ROVER_TRY(pause_draw_prompt_row(rover, view, &layout, false));
+    return pause_draw_prompt_row(rover, view, &layout, true);
+}
+
+static rover_status_t pause_draw_prompt_row(rover_t *rover, hud_view_t view,
+                                            const hud_layout_t *layout, bool login)
+{
+    assert(rover != NULL);
+    assert(layout && layout->scale > 0);
     char prompt[HUD_MAX_CHARS + 1] = {0};
-    rover_status_t formatted = pause_format_prompt(rover, prompt, sizeof(prompt));
-    if (formatted != ROVER_OK)
+    rover_status_t formatted = login ?
+        rover_login_prompt(prompt, sizeof(prompt), &rover->login, &rover->input.map) :
+        pause_format_prompt(rover, prompt, sizeof(prompt));
+    if (formatted != ROVER_OK || !prompt[0])
         return formatted;
-    float pixel = hud_pixel_size(&layout, PAUSE_FONT);
+    float pixel = hud_pixel_size(layout, PAUSE_FONT);
     float inset = PAUSE_INSET * pixel;
     float width = (float)strlen(prompt) * (float)HUD_ADVANCE * pixel + inset + inset;
     float height = (float)HUD_ROWS * pixel + inset + inset;
-    float margin = PAUSE_MARGIN * layout.scale;
-    if (width + margin > layout.safe.width || height + margin > layout.safe.height)
+    float margin = PAUSE_MARGIN * layout->scale;
+    float bottom = login ? margin + height + inset : margin;
+    if (width + margin > layout->safe.width || height + bottom > layout->safe.height)
         return ROVER_OK;
-    hud_rect_t box = {.x = PAUSE_MARGIN, .y = PAUSE_MARGIN,
-                      .width = width / layout.scale, .height = height / layout.scale};
+    hud_rect_t box = {.x = PAUSE_MARGIN, .y = bottom / layout->scale,
+                      .width = width / layout->scale, .height = height / layout->scale};
     hud_rect_t panel = {0};
-    status = hud_anchor(&panel, &layout, HUD_BOTTOM_LEFT, box);
+    hud_status_t status = hud_anchor(&panel, layout, HUD_BOTTOM_LEFT, box);
     if (status != HUD_OK)
         return ROVER_ERR_DRAW;
     renderer_t *renderer = &rover->renderer;

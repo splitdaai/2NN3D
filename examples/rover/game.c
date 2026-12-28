@@ -44,6 +44,7 @@ static const char GAME_CLASSIC_FLAG[] = "--vehicle=classic";
 static const char GAME_CLASSIC_SHORT[] = "--classic";
 static const char GAME_TRUCK_TEST_FLAG[] = "--truck-test";
 static const char GAME_REWIND_FLAG[] = "--rewind";
+static const char GAME_LOGIN_FLAG[] = "--dogeos-offline";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
 static const char GAME_PLANAR_FLAG[] = "--planar";
 static const char GAME_PLANAR_PREFIX[] = "--planar=";
@@ -104,6 +105,7 @@ typedef struct {
     bool grayscale;
     rover_indirect_t indirect;
     bool multiplayer;
+    bool offline_login;
     bool preview;
     bool lean;
     bool run;
@@ -145,6 +147,9 @@ static size_t game_parse_hold(const char *value);
 
 /* Report invalid tour indices or mutually exclusive startup modes. */
 static game_status_t game_validate_args(game_args_t args);
+
+/* Reject incompatible quality presets or scripted quality checks. */
+static game_status_t game_validate_quality(game_args_t args);
 
 /* Apply a valid quality mode to the controller and the native window pacer. */
 static game_status_t game_setup_quality(rover_t *rover, game_quality_t mode);
@@ -304,6 +309,8 @@ static void game_parse_flag(game_args_t *args, const char *arg)
         args->self_test = true;
     } else if (strcmp(arg, GAME_MULTIPLAYER_FLAG) == 0) {
         args->multiplayer = true;
+    } else if (strcmp(arg, GAME_LOGIN_FLAG) == 0) {
+        args->offline_login = true;
     } else if (strcmp(arg, GAME_REWIND_FLAG) == 0) {
         args->rewind = true;
     } else if (strcmp(arg, GAME_MOTION_FLAG) == 0) {
@@ -401,31 +408,19 @@ static game_status_t game_validate_args(game_args_t args)
         fprintf(stderr, "rover: multiplayer and rewind require --vehicle=classic\n");
         return GAME_ERR;
     }
-    if (args.quality == GAME_QUALITY_INVALID) {
-        fprintf(stderr, "rover: choose one quality preset: auto120, auto60, low or high\n");
-        return GAME_ERR;
-    }
-    if (args.quality != GAME_QUALITY_HIGH && (args.run || args.rewind)) {
-        fprintf(stderr, "rover: the LOD and rewind runs use high quality\n");
-        return GAME_ERR;
-    }
-    bool adaptive_check = args.self_test && args.quality == GAME_QUALITY_AUTO60 &&
-                          !args.multiplayer && !args.frame_path && !args.grayscale;
-    if (args.quality_check && !adaptive_check) {
-        fprintf(stderr, "rover: --quality-check requires a solo --self-test --quality=auto60\n");
-        return GAME_ERR;
-    }
-    if (args.self_test && !args.quality_check && args.quality != GAME_QUALITY_HIGH &&
-        (args.quality != GAME_QUALITY_LOW || args.multiplayer)) {
-        fprintf(stderr, "rover: --self-test supports high quality and solo low quality\n");
-        return GAME_ERR;
-    }
+    game_status_t quality = game_validate_quality(args);
+    if (quality != GAME_OK)
+        return quality;
     if (args.hold != NN_NONE && args.hold >= PERF_FRAME_CAPACITY) {
         fprintf(stderr, "rover: invalid LOD frame index\n");
         return GAME_ERR;
     }
     if (args.run && (args.multiplayer || args.self_test || args.rewind)) {
         fprintf(stderr, "rover: run the LOD tour separately from other modes\n");
+        return GAME_ERR;
+    }
+    if (args.offline_login && (args.run || args.self_test || args.rewind || args.multiplayer)) {
+        fprintf(stderr, "rover: --dogeos-offline requires interactive solo play\n");
         return GAME_ERR;
     }
     if (args.rewind && args.multiplayer) {
@@ -446,6 +441,30 @@ static game_status_t game_finish_startup(game_t *game)
     return status;
 }
 
+static game_status_t game_validate_quality(game_args_t args)
+{
+    if (args.quality == GAME_QUALITY_INVALID) {
+        fprintf(stderr, "rover: choose one quality preset: auto120, auto60, low or high\n");
+        return GAME_ERR;
+    }
+    if (args.quality != GAME_QUALITY_HIGH && (args.run || args.rewind)) {
+        fprintf(stderr, "rover: the LOD and rewind runs use high quality\n");
+        return GAME_ERR;
+    }
+    bool adaptive_check = args.self_test && args.quality == GAME_QUALITY_AUTO60 &&
+                          !args.multiplayer && !args.frame_path && !args.grayscale;
+    if (args.quality_check && !adaptive_check) {
+        fprintf(stderr, "rover: --quality-check requires a solo --self-test --quality=auto60\n");
+        return GAME_ERR;
+    }
+    if (args.self_test && !args.quality_check && args.quality != GAME_QUALITY_HIGH &&
+        (args.quality != GAME_QUALITY_LOW || args.multiplayer)) {
+        fprintf(stderr, "rover: --self-test supports high quality and solo low quality\n");
+        return GAME_ERR;
+    }
+    return GAME_OK;
+}
+
 static game_status_t game_setup_quality(rover_t *rover, game_quality_t mode)
 {
     assert(rover && mode < GAME_QUALITY_INVALID);
@@ -463,6 +482,12 @@ static game_status_t game_start(game_t *game)
         status = rover_enable_multiplayer(&game->rover);
     else if (game->args.rewind)
         status = rollback_create(&game->rollback, &game->rover);
+    else if (game->args.offline_login)
+        status = rover_login_init(&game->rover.login);
+#if defined(NN3D_ROVER_DOGEOS_WEB) || defined(NN3D_ROVER_DOGEOS_DESKTOP)
+    else if (!game->args.run && !game->args.self_test && !runner_requested())
+        status = rover_login_bind(&game->rover.login);
+#endif
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
     rover_indirect_t indirect = game->args.indirect;

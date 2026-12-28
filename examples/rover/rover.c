@@ -391,6 +391,7 @@ void rover_deinit(rover_t *rover)
 {
     if (rover == NULL || rover->window == NULL)
         return;
+    rover_login_deinit(&rover->login);
     turf_destroy(rover->turf);
     rover->turf = NULL;
     convoy_destroy(rover->convoy);
@@ -421,7 +422,10 @@ rover_status_t rover_frame(rover_t *rover, bool *out_quit)
     float elapsed_s = rover_elapsed_s(rover);
     if (!rover->convoy)
         ROVER_TRY(rover_pause_step(rover, &rebound, elapsed_s));
-    if (!paused && !rover->pause.open)
+    bool playing = !paused && !rover->pause.open;
+    if (playing || rover->login.live)
+        ROVER_TRY(rover_login_step(&rover->login, playing ? in : NULL));
+    if (playing)
         ROVER_TRY(rover_simulate(rover, elapsed_s));
     rover_update_settings(rover, chase, demo_is_chasing(&rover->demo), rebound);
     ROVER_TRY(rover_draw(rover, demo_shows_colliders(&rover->demo)));
@@ -569,6 +573,8 @@ static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass)
     const scene_node_t *ground = &rover->presentation.nodes[demo->terrain_node];
     float fog = demo->daylight_active ? ground->material.fog_per_m : 0;
     turf_apply(rover->turf, pass, demo->grass_time_s, fog);
+    if (!turf_present(rover->turf, &rover->presentation, &rover->renderer))
+        return ROVER_ERR_DRAW;
     return ROVER_OK;
 }
 

@@ -1,0 +1,229 @@
+import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createWallet } from './wallet.mjs';
+
+const MINUTE = 60_000;
+const CHALLENGE = 2 * MINUTE;
+const PAIRING = 5 * MINUTE;
+const SESSION = 60 * MINUTE;
+const INTERVAL = 5; // Seconds between polls.
+const CAPACITY = 4096;
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export class Failure extends Error {
+  constructor(status, reason, retryAfter) {
+    super(reason);
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+function secret() {
+  return randomBytes(32).toString('base64url');
+}
+
+function key(token) {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function displayCode() {
+  const group = () => Array.from({ length: 5 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
+  return group() + '-' + group();
+}
+
+function requireMatch(state, type) {
+  if (state?.type !== type) throw new Failure(401, 'unauthorized');
+}
+
+// One process owns all transitions. Never cross an await between checking and consuming a grant.
+export function createService(site, game, clock = Date.now) {
+  const { account, challenge, player, provesWallet } = createWallet(site, game);
+  const tickets = new Map(); // Hashed cookie or session token -> challenge, approval or session.
+  const devices = new Map(); // Hashed private code -> pairing.
+  const displays = new Map(); // Public code -> same pairing, for browser lookup only.
+
+  function removePair(pair) {
+    devices.delete(pair.id);
+    displays.delete(pair.code);
+    tickets.delete(pair.browser);
+  }
+
+  function revoke(id) {
+    const state = tickets.get(id);
+    if (state?.pair) state.pair.status = 'denied';
+    tickets.delete(id);
+  }
+
+  function sweep(now) {
+    for (const pair of devices.values()) {
+      if (now >= pair.expiresAt) removePair(pair);
+    }
+    for (const [id, state] of tickets) {
+      if (now < state.expiresAt) continue;
+      if (state.pair) removePair(state.pair);
+      else tickets.delete(id);
+    }
+  }
+
+  function start(now) {
+    if (devices.size >= CAPACITY) throw new Failure(503, 'busy');
+    const deviceCode = secret();
+    let code = displayCode();
+    while (displays.has(code)) code = displayCode();
+    const expiresAt = now + PAIRING;
+    const pair = {
+      id: key(deviceCode), code, status: 'open', expiresAt, nextPoll: now + INTERVAL * 1000,
+    };
+    devices.set(pair.id, pair);
+    displays.set(code, pair);
+    return { data: { deviceCode, code, expiresAt, interval: INTERVAL } };
+  }
+
+  function begin(id, body, now) {
+    const address = account(body);
+    if (!address) throw new Failure(400, 'invalid_account');
+    const pair = displays.get(body.code);
+    if (Object.hasOwn(body, 'code') && pair?.status !== 'open') {
+      throw new Failure(410, 'invalid_pair');
+    }
+    if (tickets.size >= CAPACITY) throw new Failure(503, 'busy');
+    const expiresAt = Math.min(now + CHALLENGE, pair?.expiresAt ?? Infinity);
+    const proof = challenge(address, pair?.code, now, expiresAt);
+    const cookie = secret();
+    const browser = key(cookie);
+    revoke(id);
+    if (pair) {
+      pair.status = 'claimed';
+      pair.browser = browser;
+    }
+    tickets.set(browser, { type: 'challenge', ...proof, pair, expiresAt });
+    return { data: { message: proof.message, expiresAt }, cookie };
+  }
+
+  function issue(address, type, now) {
+    if (tickets.size >= CAPACITY) throw new Failure(503, 'busy');
+    const token = secret();
+    const expiresAt = now + SESSION;
+    tickets.set(key(token), { type, address, expiresAt });
+    const data = { ...player(address), expiresAt };
+    return type === 'web' ? { data, cookie: token } : { data: { ...data, token } };
+  }
+
+  async function verify(id, state, body, now) {
+    requireMatch(state, 'challenge');
+    const valid = await provesWallet(state, body, now);
+    // Logout, cancellation, expiry or a second verification may have won while awaiting viem.
+    const finished = clock();
+    if (tickets.get(id) !== state || finished >= state.expiresAt) {
+      throw new Failure(401, 'unauthorized');
+    }
+    if (!valid) {
+      revoke(id);
+      throw new Failure(401, 'invalid_proof');
+    }
+    const { pair, fields: { address }, expiresAt } = state;
+    tickets.delete(id);
+    if (!pair) return issue(address, 'web', finished);
+
+    // Signing for desktop grants neither a web session nor permission to redeem.
+    tickets.set(id, { type: 'review', address, pair, expiresAt });
+    return { data: { code: pair.code, address, chainId: state.fields.chainId, expiresAt } };
+  }
+
+  function decide(id, state, body, approve) {
+    if (approve) requireMatch(state, 'review');
+    const pair = state?.pair;
+    if (!pair || pair.code !== body.code) throw new Failure(410, 'invalid_pair');
+    if (approve && account(body) !== state.address) {
+      revoke(id);
+      throw new Failure(401, 'account_changed');
+    }
+    tickets.delete(id);
+    if (approve) pair.address = state.address;
+    pair.status = approve ? 'approved' : 'denied';
+    return { data: { status: pair.status }, cookie: null };
+  }
+
+  function redeem(pair, now) {
+    if (!pair) throw new Failure(410, 'invalid_pair');
+    if (now < pair.nextPoll) {
+      throw new Failure(429, 'slow_down', Math.ceil((pair.nextPoll - now) / 1000));
+    }
+    pair.nextPoll = now + INTERVAL * 1000;
+    if (pair.status === 'open' || pair.status === 'claimed') {
+      return { status: 202, data: { status: 'pending' }, retryAfter: INTERVAL };
+    }
+    if (pair.status === 'denied') {
+      removePair(pair);
+      throw new Failure(403, 'denied');
+    }
+    if (pair.status !== 'approved') throw new Failure(410, 'invalid_pair');
+    const result = issue(pair.address, 'desktop', now);
+    removePair(pair);
+    return result;
+  }
+
+  // Revocation must work even when the address budget is full. Known pairings already
+  // have an independent poll interval. Unknown tokens still cost an address attempt.
+  function exemptFromAddressLimit(path, token) {
+    if (!token) return false;
+    const id = key(token);
+    if (path === '/auth/desktop/redeem' || path === '/auth/desktop/cancel') {
+      const pair = devices.get(id);
+      return pair !== undefined && clock() < pair.expiresAt;
+    }
+    const state = tickets.get(id);
+    if (!state || clock() >= state.expiresAt) return false;
+    if (path === '/auth/logout') return state.type !== 'desktop';
+    if (path === '/auth/desktop/logout') return state.type === 'desktop';
+    return path === '/auth/deny' && state.pair !== undefined;
+  }
+
+  function dispatch(path, token, body) {
+    const now = clock();
+    sweep(now);
+    const id = token ? key(token) : null;
+    const state = tickets.get(id);
+    const pair = devices.get(id);
+    if (state?.type === 'desktop' && !path.startsWith('/auth/desktop/')) {
+      throw new Failure(401, 'unauthorized');
+    }
+    switch (path) {
+      case '/auth/challenge':
+        return begin(id, body, now);
+      case '/auth/verify':
+        return verify(id, state, body, now);
+      case '/auth/approve':
+      case '/auth/deny':
+        return decide(id, state, body, path === '/auth/approve');
+      case '/auth/session':
+        requireMatch(state, 'web');
+        if (account(body) !== state.address) {
+          revoke(id);
+          throw new Failure(401, 'account_changed');
+        }
+        return { data: { ...player(state.address), expiresAt: state.expiresAt } };
+      case '/auth/logout':
+        revoke(id);
+        return { data: {}, cookie: null };
+      case '/auth/desktop/start':
+        return start(now);
+      case '/auth/desktop/redeem':
+        return redeem(pair, now);
+      case '/auth/desktop/cancel':
+        if (!pair) throw new Failure(410, 'invalid_pair');
+        removePair(pair);
+        return { data: {} };
+      case '/auth/desktop/session':
+        requireMatch(state, 'desktop');
+        return { data: { ...player(state.address), expiresAt: state.expiresAt } };
+      case '/auth/desktop/logout':
+        requireMatch(state, 'desktop');
+        revoke(id);
+        return { data: {} };
+      default:
+        throw new Failure(404, 'not_found');
+    }
+  }
+
+  return { dispatch, exemptFromAddressLimit };
+}

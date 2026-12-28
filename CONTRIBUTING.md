@@ -7,6 +7,12 @@ For a vulnerability, follow the [private reporting instructions](SECURITY.md).
 - Use the [write-legible-c skill] for all C code, including headers and tests.
 - Implement every engine feature in the [Rover demo](examples/rover/README.md) so contributors
   can run it and see the feature in action.
+- Keep examples to assets, data and the code that connects them to the engine. Any other
+  behaviour an example needs is a general engine feature that the example configures. When an
+  example shows a gap, open an issue for the engine feature. Once a maintainer accepts it, add
+  the feature in its own pull request with headless tests, then use it in the example.
+- Put a network service that games can share in its own folder under `services/`, as with
+  [DogeOS sign-in](services/dogeos/README.md). An example supplies only its settings.
 - Test engine behaviour in the engine suite. Avoid duplicating those checks in the demo.
   Add a demo test only when it is essential to verify behaviour specific to the application.
 
