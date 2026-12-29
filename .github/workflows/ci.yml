@@ -120,6 +120,17 @@ jobs:
           "$EMSDK_NODE" --version
           emcmake cmake -S . -B build-web -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build-web --parallel
+      - name: Check renderer comparisons without private game assets
+        working-directory: tests/benchmark
+        run: |
+          source "$GITHUB_WORKSPACE/emsdk/emsdk_env.sh"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          npm run build
+          python3 -m venv "$RUNNER_TEMP/benchmark"
+          source "$RUNNER_TEMP/benchmark/bin/activate"
+          python -m pip install --only-binary=:all: Pillow==12.2.0 playwright==1.62.0
+          python -B -m unittest discover
       - name: Rebuild the thin browser preload and split terrain pack
         run: |
           source ./emsdk/emsdk_env.sh

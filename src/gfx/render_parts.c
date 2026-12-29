@@ -54,6 +54,8 @@ render_status_t render_parts_append(render_parts_t *parts, const mesh_cpu_t *mes
     if (mesh->vertex_count > parts->capacity - parts->vertices ||
         mesh->index_count > (size_t)parts->mesh.index_count - parts->indices)
         return RENDER_ERR_LIMIT;
+    if (!render_positions_valid(mesh))
+        return RENDER_ERR_ARG;
     size_t section = mesh->vertex_count * MESH_SECTION_BYTES;
     size_t bytes = mesh->index_count * sizeof(uint32_t);
     uint32_t *scratch = malloc(bytes > section ? bytes : section);
@@ -95,6 +97,7 @@ render_status_t render_parts_finish(render_parts_t *parts, render_resident_t *ou
         render_resident_deinit(out);
         return RENDER_ERR_GL;
     }
+    out->owns_mesh = true;
     out->part_tints = parts->tints;
     *parts = (render_parts_t){0};
     return RENDER_OK;

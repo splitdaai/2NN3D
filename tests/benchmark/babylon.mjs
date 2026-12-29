@@ -12,7 +12,8 @@ import { Color4 } from '@babylonjs/core/Maths/math.color.pure.js'
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.pure.js'
 import { Mesh } from '@babylonjs/core/Meshes/mesh.pure.js'
 import { Scene } from '@babylonjs/core/scene.pure.js'
-import { vertex, fragment } from './build/shaders.mjs'
+import { prepareFaces } from './faces.mjs'
+import { vertex, fragment, faceVertex, faceFragment } from './build/shaders.mjs'
 import { renderBatches } from './rigid.mjs'
 
 export async function setup(canvas, gl, workload) {
@@ -25,9 +26,10 @@ export async function setup(canvas, gl, workload) {
     scene.activeCamera = new Camera('view', Vector3.Zero(), scene)
 
     // Keep the GLSL ES 3.00 sources intact. Babylon uses the position semantic for bounds.
+    const { batches, faceted } = prepareFaces(workload.batches, faceVertex)
     const material = new ShaderMaterial('instances', scene, {
-        vertexSource: '#version 300 es\n#define a_position position\n' + vertex,
-        fragmentSource: '#version 300 es\n' + fragment,
+        vertexSource: '#version 300 es\n#define a_position position\n' + (faceted ? faceVertex : vertex),
+        fragmentSource: '#version 300 es\n' + (faceted ? faceFragment : fragment),
     }, {
         attributes: ['position', 'a_normal', 'a_root_yaw', 'a_scale_tint'],
         uniforms: [],
@@ -46,7 +48,7 @@ export async function setup(canvas, gl, workload) {
     material.setVector3('u_eye', eye)
 
     const updates = []
-    for (const batch of renderBatches(workload.batches)) {
+    for (const batch of renderBatches(batches)) {
         const mesh = new Mesh('batch', scene)
         mesh.material = material
         mesh.alwaysSelectAsActiveMesh = true

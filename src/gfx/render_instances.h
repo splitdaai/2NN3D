@@ -9,6 +9,9 @@ enum {
     INSTANCE_COMPONENTS = 4
 };
 
+/* Check that all vertices fit the finite origin-centred bound required by the draw pass. */
+bool render_positions_valid(const mesh_cpu_t *source);
+
 /* Allocate private bindings after validating the source layout. */
 render_status_t render_resident_upload(render_resident_t *resident, mesh_t mesh,
                                         const instance_t *items, size_t count);

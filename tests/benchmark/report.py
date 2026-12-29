@@ -208,6 +208,10 @@ def report(folder):
         shaders += " All three group adjacent truck and terrain parts by pose."
     elif orbit and build.get("rigid") == "separate":
         shaders += " All four submit the original parts separately."
+    if not orbit and build.get("faceIndices") == "shared":
+        shaders += " All three share eligible flat-face indices."
+    elif not orbit and build.get("faceIndices") == "renderer":
+        shaders += " Only the C renderer reuses eligible flat-face indices."
     versions = build["versions"]
     buttons = "".join(f'<button data-scene="{s}">{SCENES[s][0]}</button>' for s in scenes)
     sizes = [[label, *(f'{sum(p[k] for p in build["bundles"][e])/1024:.1f}'

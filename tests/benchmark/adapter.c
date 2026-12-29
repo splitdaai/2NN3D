@@ -71,8 +71,6 @@ static int bench_store(const bench_counts_t *counts, instance_t *instances)
 #ifndef BENCH_STREAM
     if (counts->dynamic)
         streams[i] = instances;
-    if (!resident[i].vao && render_resident_init(&resident[i], batch) != RENDER_OK)
-        return 0;
     batch->resident = &resident[i];
     batch->instances = NULL;
 #endif
@@ -86,8 +84,17 @@ int bench_add(const bench_counts_t *counts, mesh_vertex_t *vertices, uint32_t *i
 {
     size_t i = pass.batch_count;
     mesh_cpu_t cpu = {vertices, indices, counts->vertices, counts->indices};
-    if (i >= BENCH_BATCHES || mesh_upload(&batches[i].mesh, &cpu) != MESH_OK)
+    if (i >= BENCH_BATCHES)
         return 0;
+#ifdef BENCH_STREAM
+    if (mesh_upload(&batches[i].mesh, &cpu) != MESH_OK)
+        return 0;
+#else
+    size_t count = counts->instances;
+    if (render_resident_init_mesh(&resident[i], &cpu, instances, count) != RENDER_OK)
+        return 0;
+    batches[i].mesh = resident[i].mesh;
+#endif
     return bench_store(counts, instances);
 }
 
@@ -155,6 +162,9 @@ int bench_draw(const float *clip, const float *eye, const uint32_t *ranges)
         return 0;
     render_instances_draw(&renderer, &pass, vp, &view);
 #ifndef BENCH_STREAM
+    /* A shader fallback is correct in a game but must not be timed as the requested path. */
+    if (renderer.instances.tried_faces)
+        return renderer.instances.faces.shader.program && resident[0].using_faces;
     if (!renderer.instances.plain.shader.program)
         return 0;
 #endif

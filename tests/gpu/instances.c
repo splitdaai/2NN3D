@@ -1,6 +1,8 @@
 /* instances.c: isolated image checks for a single instance under controlled lighting. */
 
 #include <assert.h>
+#include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +65,13 @@ static bool gpu_parts_upload(render_resident_t *resident, render_batch_t pieces[
 static bool gpu_parts_match(game_t *game, render_pass_t pass, render_batch_t pieces[2],
                             render_resident_t *resident);
 
+/* Compare the uploaded indices with their original streaming draw across surface changes. */
+static bool gpu_compare_corners(game_t *game, render_pass_t pass, render_batch_t batch,
+                                render_resident_t *resident);
+
+/* Exercise two coincident corners with different face normals and a smooth counterexample. */
+static gpu_status_t gpu_shared_corners(gpu_instance_t *test, game_t *game);
+
 /* Compare sequential and indexed draws, including white and textured transitions. */
 static gpu_status_t gpu_instance_plain(gpu_instance_t *test, game_t *game);
 
@@ -117,6 +126,8 @@ gpu_status_t gpu_check_instances(game_t *game)
         status = gpu_instance_parts(test, game);
     if (status == GPU_OK)
         status = gpu_instance_plain(test, game);
+    if (status == GPU_OK)
+        status = gpu_shared_corners(test, game);
     if (status == GPU_OK)
         status = gpu_instance_plain_edits(test, game);
     if (status == GPU_OK)
@@ -234,6 +245,9 @@ static bool gpu_parts_upload(render_resident_t *resident, render_batch_t pieces[
     bool ok = render_parts_init(&parts, 8, 6) == RENDER_OK &&
               render_parts_append(&parts, &first, red) == RENDER_ERR_ARG;
     indices[0][2] = 2;
+    vertices[0].pz = NAN;
+    ok = ok && render_parts_append(&parts, &first, red) == RENDER_ERR_ARG;
+    vertices[0].pz = 0;
     ok = ok && render_parts_append(&parts, &first, red) == RENDER_OK &&
          render_parts_finish(&parts, resident, root) == RENDER_ERR_ARG &&
          render_parts_append(&parts, &last, blue) == RENDER_OK &&
@@ -307,6 +321,69 @@ static gpu_status_t gpu_instance_parts(gpu_instance_t *test, game_t *game)
     render_resident_deinit(&resident);
     ok = ok && !resident.mesh.vao && !resident.part_tints;
     printf("%s rigid parts retain both tints before and after movement\n", ok ? "PASS" : "FAIL");
+    return ok ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static bool gpu_compare_corners(game_t *game, render_pass_t pass, render_batch_t batch,
+                                render_resident_t *resident)
+{
+    pass.batches = &batch;
+    pass.env.ambient = 0.25f;
+    pass.env.sun_intensity = 0.75f;
+    batch.mesh = resident->mesh;
+    if (gpu_instance_capture(game, &pass) != GPU_OK)
+        return false;
+    game->baseline = game->candidate;
+    batch.instances = NULL;
+    batch.resident = resident;
+    if (gpu_instance_capture(game, &pass) != GPU_OK ||
+        memcmp(&game->candidate, &game->baseline, sizeof(game->baseline)))
+        return false;
+#ifdef __EMSCRIPTEN__
+    if (resident->faceted && !resident->face_ebo)
+        return false;
+#endif
+    bool optimized = resident->face_ebo && batch.texture.solid_white;
+    return resident->using_faces == optimized && game->renderer.stats.instances_drawn == 2;
+}
+
+static gpu_status_t gpu_shared_corners(gpu_instance_t *test, game_t *game)
+{
+    mesh_vertex_t vertices[] = {
+        {.px = 1, .nz = 1}, {.px = -1, .nz = 1}, {.px = 1, .py = 1, .nz = 1},
+        {.px = -1, .nx = 1}, {.px = 1, .py = 1, .nx = 1}, {.px = -1, .py = 1, .nx = 1}
+    };
+    uint32_t indices[] = {1, 0, 2, 3, 4, 6};
+    mesh_cpu_t mesh = {vertices, indices, 6, 6};
+    instance_t items[] = {test->item, test->item};
+    items[0].position.x = -1;
+    items[1].position.x = 1;
+    instance_cell_t cell = test->cell;
+    cell.count = 2;
+    cell.radius_m = 1;
+    render_batch_t batch = test->batch;
+    batch.cells = &cell;
+    batch.instances = items;
+    batch.count = 2;
+    render_resident_t storage = {0};
+    bool ok = render_resident_init_mesh(&storage, &mesh, items, 2) == RENDER_ERR_ARG;
+    indices[5] = 5;
+    vertices[0].pz = FLT_MAX;
+    ok = ok && render_resident_init_mesh(&storage, &mesh, items, 2) == RENDER_ERR_ARG;
+    vertices[0].pz = 0;
+    ok = ok && render_resident_init_mesh(&storage, &mesh, items, 2) == RENDER_OK &&
+         storage.faceted && storage.owns_mesh;
+    for (size_t i = 0; ok && i < 3; i++) {
+        batch.texture = i == 1 ? test->batch.texture : game->white;
+        ok = gpu_compare_corners(game, test->pass, batch, &storage);
+    }
+    render_resident_deinit(&storage);
+    vertices[4].nz = 1;
+    ok = ok && render_resident_init_mesh(&storage, &mesh, items, 2) == RENDER_OK &&
+         !storage.faceted && !storage.face_ebo &&
+         gpu_compare_corners(game, test->pass, batch, &storage);
+    render_resident_deinit(&storage);
+    printf("%s faceted, textured and smooth corners match\n", ok ? "PASS" : "FAIL");
     return ok ? GPU_OK : GPU_ERR_PICTURE;
 }
 

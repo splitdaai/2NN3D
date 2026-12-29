@@ -46,6 +46,12 @@ static void render_attach_instances(void);
 /* Resolve all uniform locations once for a linked instance program. */
 static void render_cache_instances(render_instance_program_t *state);
 
+#ifdef __EMSCRIPTEN__
+/* Try each optional program once. Failure keeps the next, less specialised path available. */
+static bool render_try_program(render_instance_program_t *program, bool *tried,
+                               const char *vert, const char *frag);
+#endif
+
 /* Choose the general shader unless the entire pass can skip discard and shadow lookups. */
 static const render_instance_program_t *render_choose_instances(render_instances_t *state,
                                                                 const render_pass_t *pass);
@@ -107,6 +113,18 @@ render_status_t render_resident_init(render_resident_t *resident, const render_b
     return render_resident_upload(resident, batch->mesh, batch->instances, batch->count);
 }
 
+bool render_positions_valid(const mesh_cpu_t *source)
+{
+    assert(source && source->vertices);
+    for (size_t i = 0; i < source->vertex_count; i++) {
+        const mesh_vertex_t *v = &source->vertices[i];
+        float squared = v->px * v->px + v->py * v->py + v->pz * v->pz;
+        if (!isfinite(squared))
+            return false;
+    }
+    return true;
+}
+
 bool render_is_part_pose(instance_t pose)
 {
     return pose.scale == 1 && pose.tint.x == 1 && pose.tint.y == 1 && pose.tint.z == 1 &&
@@ -163,10 +181,12 @@ void render_resident_deinit(render_resident_t *resident)
 {
     if (!resident)
         return;
-    if (resident->part_tints) {
+    if (resident->part_tints)
         glDeleteBuffers(1, &resident->part_tints);
+    if (resident->face_ebo)
+        glDeleteBuffers(1, &resident->face_ebo);
+    if (resident->owns_mesh)
         mesh_deinit(&resident->mesh);
-    }
     glDeleteVertexArrays(1, &resident->vao);
     glDeleteBuffers(1, &resident->vbo);
     *resident = (render_resident_t){0};
@@ -214,6 +234,7 @@ void render_instances_deinit(render_instances_t *state)
     if (state == NULL)
         return;
     shader_deinit(&state->props.shader);
+    shader_deinit(&state->faces.shader);
     shader_deinit(&state->plain.shader);
     shader_deinit(&state->solid.shader);
     shader_deinit(&state->general.shader);
@@ -305,6 +326,19 @@ static void render_cache_instances(render_instance_program_t *state)
     render_shadow_cache(&state->shadow, state->shader);
 }
 
+#ifdef __EMSCRIPTEN__
+static bool render_try_program(render_instance_program_t *program, bool *tried,
+                               const char *vert, const char *frag)
+{
+    if (!*tried) {
+        *tried = true;
+        if (shader_build(&program->shader, vert, frag) == SHADER_OK)
+            render_cache_instances(program);
+    }
+    return program->shader.program != 0;
+}
+#endif
+
 static const render_instance_program_t *render_choose_instances(render_instances_t *state,
                                                                 const render_pass_t *pass)
 {
@@ -318,30 +352,28 @@ static const render_instance_program_t *render_choose_instances(render_instances
     if (!pass->batch_count || pass->daylight || pass->planar || pass->env.shadow.strength > 0 ||
         pass->appearance->lighting.light_props)
         return &state->general;
-    bool plain = true;
+    bool plain = true, faceted = true, shared = false;
     for (size_t i = 0; i < pass->batch_count; ++i) {
         const render_batch_t *batch = pass->batches + i;
-        if (batch->count && (batch->grass || batch->material.blend != SCENE_OPAQUE))
+        if (!batch->count)
+            continue;
+        if (batch->grass || batch->material.blend != SCENE_OPAQUE)
             return &state->general;
-        if (batch->count && !batch->texture.solid_white)
-            plain = false;
+        plain &= batch->texture.solid_white;
+        faceted &= batch->resident && batch->resident->faceted;
+        shared |= batch->resident && batch->resident->face_ebo;
     }
-    if (plain && !state->tried_plain) {
-        state->tried_plain = true;
-        shader_t *shader = &state->plain.shader;
-        const char *frag = GLSL_INSTANCE_PLAIN_FRAG;
-        if (shader_build(shader, GLSL_INSTANCE_VERT, frag) == SHADER_OK)
-            render_cache_instances(&state->plain);
-    }
-    if (plain && state->plain.shader.program)
+    if (plain && faceted && shared &&
+        render_try_program(&state->faces, &state->tried_faces,
+                           GLSL_INSTANCE_FACE_VERT, GLSL_INSTANCE_FACE_FRAG))
+        return &state->faces;
+    if (plain && render_try_program(&state->plain, &state->tried_plain,
+                                    GLSL_INSTANCE_VERT, GLSL_INSTANCE_PLAIN_FRAG))
         return &state->plain;
-    if (!state->tried_solid) {
-        state->tried_solid = true;
-        shader_t *shader = &state->solid.shader;
-        if (shader_build(shader, GLSL_INSTANCE_VERT, GLSL_INSTANCE_SOLID_FRAG) == SHADER_OK)
-            render_cache_instances(&state->solid);
-    }
-    return state->solid.shader.program ? &state->solid : &state->general;
+    if (render_try_program(&state->solid, &state->tried_solid,
+                           GLSL_INSTANCE_VERT, GLSL_INSTANCE_SOLID_FRAG))
+        return &state->solid;
+    return &state->general;
 #endif
 }
 
@@ -435,7 +467,7 @@ static void render_batch_view(renderer_t *renderer, render_field_t *field, bool 
     const render_instance_program_t *program = field->program;
     render_bind_program(renderer, program->shader);
     glUniformMatrix4fv(program->view_proj, 1, GL_FALSE, clip.m);
-    if (program == &state->plain)
+    if (program == &state->plain || program == &state->faces)
         return;
     render_bind_lighting(&program->lighting, pass, field->day);
     if (program == &state->general) {
@@ -486,20 +518,28 @@ static void render_bind_batch(render_field_t *field, const render_instances_t *s
                               const render_batch_t *batch)
 {
     assert(field && state && batch);
-    const render_resident_t *resident = batch->resident;
+    render_resident_t *resident = batch->resident;
     GLuint vao = resident ? resident->vao : state->vao;
     if (field->vao != vao) {
         glBindVertexArray(vao);
         field->vao = vao;
     }
-    if (!resident)
+    if (!resident) {
         render_attach_mesh(batch->mesh, state->vbo);
+        return;
+    }
+    bool faces = field->program == &state->faces;
+    if (resident->face_ebo && faces != resident->using_faces)
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, faces ? resident->face_ebo : batch->mesh.ebo);
+    resident->using_faces = faces;
 }
 
 static void render_plain_material(render_instances_t *state, const render_batch_t *batch,
                                   const render_field_t *field)
 {
-    assert(state && batch && field && field->program == &state->plain);
+    assert(state && batch && field);
+    const render_instance_program_t *program = field->program;
+    assert(program == &state->plain || program == &state->faces);
     const render_env_t *env = &field->pass->env;
     render_plain_inputs_t inputs = {
         .light_dir = env->light_dir, .sun = vec_scale(env->sun_color, env->sun_intensity),
@@ -509,15 +549,15 @@ static void render_plain_material(render_instances_t *state, const render_batch_
     /* The vertex shader reads the eye only for distance fading. */
     if (inputs.distance_m > 0)
         inputs.eye = field->day->eye;
-    if (state->plain_cached && !memcmp(&inputs, &state->plain_inputs, sizeof(inputs)))
+    if (state->cached_program == program->shader.program &&
+        !memcmp(&inputs, &state->plain_inputs, sizeof(inputs)))
         return;
-    const render_instance_program_t *program = &state->plain;
     render_bind_lighting(&program->lighting, field->pass, field->day);
     glUniform1f(program->distance, inputs.distance_m);
     glUniform1f(program->fog_density, inputs.fog_per_m);
     glUniform3f(program->tint, inputs.tint.x, inputs.tint.y, inputs.tint.z);
     state->plain_inputs = inputs;
-    state->plain_cached = true;
+    state->cached_program = program->shader.program;
 }
 
 static void render_batch_material(renderer_t *renderer, const render_batch_t *batch,
@@ -536,7 +576,7 @@ static void render_batch_material(renderer_t *renderer, const render_batch_t *ba
         glDisable(GL_CULL_FACE);
     else
         glEnable(GL_CULL_FACE);
-    if (field->program == &state->plain) {
+    if (field->program == &state->plain || field->program == &state->faces) {
         render_plain_material(&renderer->instances, batch, field);
         return;
     }
@@ -611,7 +651,7 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
         render_set_base(first);
         resident->first = first;
     }
-    if (batch->mesh.sequential)
+    if (batch->mesh.sequential && (!resident || !resident->using_faces))
         glDrawArraysInstanced(GL_TRIANGLES, 0, batch->mesh.index_count, (GLsizei)count);
     else
         glDrawElementsInstanced(GL_TRIANGLES, batch->mesh.index_count, GL_UNSIGNED_INT, NULL,

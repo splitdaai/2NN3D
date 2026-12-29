@@ -92,7 +92,7 @@ typedef struct {
 } render_parts_t;
 
 /* Caller-owned GPU copy of one batch's instance records. A normal resident borrows the
- * mesh. A parts resident owns the joined mesh and its immutable per-vertex tint buffer.
+ * mesh. Mesh and parts uploads own their buffers, including optional alternate indices.
  * Do not copy live owners or modify their fields. */
 typedef struct {
     mesh_t mesh;
@@ -101,6 +101,10 @@ typedef struct {
     uint32_t vao;
     uint32_t vbo;
     uint32_t part_tints;
+    uint32_t face_ebo;
+    bool owns_mesh;
+    bool faceted;
+    bool using_faces;
 } render_resident_t;
 
 /* Borrowed for render_draw only. Cells must be nonempty ascending disjoint spans.
@@ -386,9 +390,11 @@ typedef struct {
     render_instance_program_t general;
     render_instance_program_t solid;
     render_instance_program_t plain;
+    render_instance_program_t faces;
+    bool tried_faces;
     bool tried_solid;
     bool tried_plain;
-    bool plain_cached;
+    uint32_t cached_program;
     render_plain_inputs_t plain_inputs;
     render_mesh_program_t props; /* Built on first request for full prop lighting. */
     int32_t prop_view_proj;
@@ -508,6 +514,15 @@ typedef struct {
  * for oversized data, or RENDER_ERR_GL on device failure. */
 render_status_t render_resident_init(render_resident_t *resident, const render_batch_t *batch);
 
+/* Upload a CPU mesh and instance records into a zeroed owner. Use out->mesh and
+ * out as the resident of a batch with the same count. Inputs are borrowed only during
+ * upload. Small repeated meshes with constant normals per triangle can share positions
+ * on the simple WebGL path. Textures and smooth normals keep the original indices.
+ * Release with render_resident_deinit. Returns RENDER_ERR_ARG for invalid spans or
+ * indices, RENDER_ERR_LIMIT for excessive counts, RENDER_ERR_GL on device failure. */
+render_status_t render_resident_init_mesh(render_resident_t *out, const mesh_cpu_t *source,
+                                         const instance_t *items, size_t count);
+
 /* Reserve a zeroed builder for exact vertex and index totals. Append in triangle order.
  * All parts share local space, visibility, material, light selection and motion. A mesh is
  * borrowed only during append. Return RENDER_ERR_ARG for invalid data, RENDER_ERR_LIMIT
@@ -527,7 +542,8 @@ void render_parts_deinit(render_parts_t *parts);
 /* Submit a contiguous replacement between draws with the original GL context current.
  * first and count are measured in instance records. Items are borrowed for this
  * call only. Keep cell bounds conservative after movement and advance any planar surface
- * revision. RENDER_ERR_ARG means NULL, a released owner, an empty or out-of-bounds range.
+ * revision. RENDER_ERR_ARG means NULL, a released owner, an empty or out-of-bounds range,
+ * or an invalid root for an assembly.
  * RENDER_OK reports submission without waiting for the GPU. */
 render_status_t render_resident_update(render_resident_t *resident, size_t first,
                                         const instance_t *items, size_t count);

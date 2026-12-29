@@ -436,6 +436,15 @@ Use `render_resident_update(&storage, first, items, count)` between draws for co
 edits. Maintain conservative cell bounds and advance the planar revision after edits.
 Call `render_resident_deinit(&storage)` before freeing the mesh with its context current.
 
+When the CPU mesh is available at setup, use
+`render_resident_init_mesh(&storage, &cpu, items, count)` to let the resident own
+both uploads. Use `storage.mesh` as the batch mesh and release only the resident.
+The opaque white WebGL pass can reuse coincident positions on small repeated
+meshes when all three normals of each triangle agree exactly. This keeps the
+last corner for the face normal. Smooth, textured, grass, shadowed and fully lit
+passes use the original geometry. The [benchmarks](tests/benchmark/README.md)
+exercise both paths.
+
 ### One pose for several tinted meshes
 
 Use `render_parts_t` for adjacent rigid parts with one material, visibility bound,

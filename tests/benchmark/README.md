@@ -50,6 +50,20 @@ The original adapter comparison remains available with `--original` at build
 time. It includes the texture lookup in Three.js and Babylon.js and is
 ineligible for strict scoring. The older `--shared-white` flag still works.
 
+### Index sharing
+
+The opaque WebGL path can reuse vertex transforms across faces on small repeated
+meshes. Both JS adapters test the same normal and position conditions and use
+the same shader as the C renderer. The default JS draws use the source indices,
+while the C resident may reuse identical positions for the first two corners
+of each triangle. Its final corner supplies the original face normal. The
+triangle order and quantity stay the same. Smooth meshes retain their indices.
+
+Build with `--shared-indices` to apply the same index optimization to both JS
+adapters. Run the five controls again in a fresh directory. Compare that run
+separately to distinguish mesh preparation from submission overhead. Check
+`faceIndices` in the manifest. Neither mode changes the Copper Wash poses.
+
 ### Synthetic controls
 
 For controls alone, install dependencies and run the build above without
