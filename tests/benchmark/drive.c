@@ -1,9 +1,18 @@
-/* Native full-renderer replay. Usage: orbit_drive drive.orb empty-output-directory */
+/* Full-renderer replay. Native usage: orbit_drive drive.orb empty-output-directory */
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #include "nn3d/color.h"
 #include "nn3d/game.h"
@@ -46,6 +55,7 @@ struct game {
     float frames[FRAMES][FRAME_FLOATS];
     timing_t times[FRAMES];
     const char *directory;
+    bool stream;
 };
 
 static const window_cfg_t WINDOW = {.title = "Orbit", .width_px = WIDTH, .height_px = HEIGHT};
@@ -116,6 +126,9 @@ static bool drive_render(game_t *game, size_t frame);
 /* Rerender one untimed checkpoint, writing upright RGB rows. */
 static bool drive_capture(game_t *game, size_t frame, uint8_t *rgba);
 
+/* Repeat the route outside the timed interval and pipe raw RGBA frames to the verifier. */
+static bool drive_stream(game_t *game, uint8_t *pixels);
+
 /* Write the timings once the entire run and all screenshots have succeeded. */
 static bool drive_report(const game_t *game);
 
@@ -151,8 +164,8 @@ static bool drive_face(const char *path, size_t face)
         uint8_t row[FACE * RGB];
         for (int x = 0; x < FACE; ++x) {
             /* The texture decoder inverts the file's row order on upload. */
-            float u = (2 * (float)x + 1) / FACE - 1;
-            float v = (2 * (float)y + 1) / FACE - 1;
+            float u = (2 * (float)x + 1) / (float)FACE - 1;
+            float v = (2 * (float)y + 1) / (float)FACE - 1;
             vec3_t rays[] = {
                 {1, v, -u}, {-1, v, u}, {u, 1, -v}, {u, -1, v}, {u, v, 1}, {-u, v, -1}
             };
@@ -428,6 +441,20 @@ static bool drive_capture(game_t *game, size_t frame, uint8_t *rgba)
     return fclose(file) == 0 && ok;
 }
 
+static bool drive_stream(game_t *game, uint8_t *pixels)
+{
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+        return false;
+#endif
+    for (size_t i = 0; i < FRAMES; i++) {
+        if (!drive_render(game, i) || render_read_rgba(pixels, WIDTH, HEIGHT) != RENDER_OK ||
+            !render_device_is_ok() || fwrite(pixels, WIDTH * HEIGHT * RGBA, 1, stdout) != 1)
+            return false;
+    }
+    return fflush(stdout) == 0;
+}
+
 static bool drive_report(const game_t *game)
 {
     char path[PATH_BYTES];
@@ -467,8 +494,9 @@ static bool drive_sample(game_t *game, size_t frame)
 game_status_t game_create(game_t **out, int argc, char **argv)
 {
     *out = NULL;
-    if (argc != 3) {
-        fprintf(stderr, "Usage: orbit_drive FILE OUTDIR\n");
+    bool stream = argc == 4 && strcmp(argv[3], "--stream-rgba") == 0;
+    if (argc != 3 && !stream) {
+        fprintf(stderr, "Usage: orbit_drive FILE OUTDIR [--stream-rgba]\n");
         return GAME_ERR;
     }
     game_t *g = *out = calloc(1, sizeof(*g));
@@ -496,7 +524,9 @@ game_status_t game_create(game_t **out, int argc, char **argv)
         return GAME_ERR;
     }
     g->directory = argv[2];
-    printf("Renderer %s, %d x %d\n", render_device_name(), WIDTH, HEIGHT);
+    g->stream = stream;
+    fprintf(stream ? stderr : stdout, "Renderer %s, %d x %d\n",
+            render_device_name(), WIDTH, HEIGHT);
     return GAME_OK;
 }
 
@@ -520,10 +550,13 @@ game_status_t game_frame(game_t *game)
     bool ok = pixels != NULL;
     for (size_t i = 0; i < sizeof(CAPTURES) / sizeof(*CAPTURES) && ok; ++i)
         ok = drive_capture(game, CAPTURES[i], pixels);
+    if (ok && game->stream)
+        ok = drive_stream(game, pixels);
     free(pixels);
     if (!ok || !drive_report(game))
         return GAME_ERR;
-    printf("Wrote %d frames, %dx scene MSAA\n", FRAMES, game->renderer.scene_samples);
+    fprintf(game->stream ? stderr : stdout, "Wrote %d frames, %dx scene MSAA\n",
+            FRAMES, game->renderer.scene_samples);
     return GAME_DONE;
 }
 
@@ -546,3 +579,39 @@ void game_destroy(game_t *game)
     }
     free(game);
 }
+
+#ifdef __EMSCRIPTEN__
+/* The browser owns requestAnimationFrame and the timer queries. Use the native fixture
+ * and the same draw function, without a blocking read after each timed submission. */
+EMSCRIPTEN_KEEPALIVE game_t *drive_open(void)
+{
+    char *argv[] = {"orbit_drive", "/orbit.bin", "/tmp", NULL};
+    game_t *game = NULL;
+    if (game_create(&game, 3, argv) == GAME_OK)
+        return game;
+    game_destroy(game);
+    return NULL;
+}
+
+EMSCRIPTEN_KEEPALIVE int32_t drive_frame(game_t *game, size_t frame)
+{
+    if (!game || frame >= FRAMES || !drive_render(game, frame))
+        return 0;
+    return game->renderer.scene_samples;
+}
+
+EMSCRIPTEN_KEEPALIVE bool drive_floating(const game_t *game)
+{
+    return game && game->renderer.scene_target.floating;
+}
+
+EMSCRIPTEN_KEEPALIVE double drive_draws(const game_t *game)
+{
+    return game ? (double)game->renderer.stats.draw_calls : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE double drive_triangles(const game_t *game)
+{
+    return game ? (double)game->renderer.stats.triangles : 0;
+}
+#endif

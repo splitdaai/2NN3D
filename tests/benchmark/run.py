@@ -33,8 +33,8 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 @contextmanager
-def server():
-    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=BUILD)) as http:
+def server(directory=BUILD):
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=directory)) as http:
         thread = Thread(target=http.serve_forever, daemon=True)
         thread.start()
         try:

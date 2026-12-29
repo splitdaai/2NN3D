@@ -53,13 +53,17 @@ static bool gpu_preparation(renderer_t *r)
 {
     if (!r->mesh.shader.program || !r->line.program || !r->output.shader.program ||
         r->lit_mesh.shader.program || r->day.program || r->sky.program || r->instances.vao ||
-        r->cutout_shadow.program || r->fxaa.shader.program)
+        r->masked_mesh.shader.program || r->cutout_shadow.program || r->fxaa.shader.program)
         return false;
     render_pass_t features = {.env = {.shadow = {.strength = 1}}};
     if (render_prepare(r, NULL) != RENDER_ERR_ARG || render_prepare(r, &features) != RENDER_OK ||
-        !r->cutout_shadow.program || r->lit_mesh.shader.program || r->instances.vao)
+        !r->masked_mesh.shader.program || !r->cutout_shadow.program ||
+        r->lit_mesh.shader.program || r->instances.vao)
         return false;
     uint32_t shadow = r->cutout_shadow.program;
+    uint32_t masked = r->masked_mesh.shader.program;
+    if (render_prepare(r, &features) != RENDER_OK || r->masked_mesh.shader.program != masked)
+        return false;
     features.local_lights.count = 1;
     features.fxaa = true;
     if (render_prepare(r, &features) != RENDER_OK || !r->lit_mesh.shader.program ||

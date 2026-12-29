@@ -1,6 +1,7 @@
 /* render_shadow.c: one depth target, one or several orthographic passes for a directional light. */
 
 #include <assert.h>
+#include <string.h>
 
 #include "gl.h"
 #include "nn3d/mesh_gpu.h"
@@ -25,6 +26,8 @@ static const float RENDER_SHADOW_DEPTH_UNITS = 4.0f;
 typedef struct {
     render_bindings_t bindings;
     mat4_t light;
+    const draw_entry_t *rigid;
+    mat4_t clip;
     uint32_t program;
     bool fitted;
 } render_caster_state_t;
@@ -293,6 +296,7 @@ static void render_shadow_draw_tile(renderer_t *renderer, render_caster_state_t 
                                     const render_pass_t *pass)
 {
     assert(renderer != NULL && state != NULL && pass != NULL);
+    state->rigid = NULL; /* The projection changes at each cascade boundary. */
     for (size_t i = 0; i < renderer->queue.count; i++) {
         const draw_entry_t *entry = &renderer->queue.entries[i];
         if (entry->caster) {
@@ -308,12 +312,20 @@ static void render_shadow_submit(renderer_t *renderer, render_caster_state_t *st
     const scene_t *scene = pass->scene;
     assert(scene != NULL && entry->node < scene->count && entry->caster);
     const scene_node_t *node = &scene->nodes[entry->node];
-    mat4_t clip = mat_mul(state->light, entry->model);
+    bool same = state->rigid &&
+        !memcmp(state->rigid->model.m, entry->model.m, sizeof(entry->model.m));
+    mat4_t clip = same ? state->clip : mat_mul(state->light, entry->model);
     if (!render_shadow_visible(clip, entry->radius_m, state->fitted))
         return;
     bool cutout = node->material.blend == SCENE_CUTOUT;
-    render_shadow_select_program(renderer, state, cutout);
     const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
+    if (same && !cutout && !skin) {
+        render_submit(renderer, &state->bindings, entry->mesh, texture_empty());
+        return;
+    }
+    state->rigid = cutout || skin ? NULL : entry;
+    state->clip = clip;
+    render_shadow_select_program(renderer, state, cutout);
     if (cutout) {
         render_bind_skin(renderer->cutout_skinned, renderer->cutout_skin, skin);
         glUniform1f(renderer->cutout_threshold, node->material.cutoff);
