@@ -390,6 +390,24 @@ python3 -m http.server 8000 --directory build-web/tests/gpu
 
 Open [the harness](http://localhost:8000/nn3d_gpu_test.html) in Chrome. The page and the developer console report each check and the final verdict. The golden comparison is advisory on WebGL unless you open the page with `?strict=1`. Record the browser result in a PR that changes rendering.
 
+## Mesh streaming
+
+`nn3d_core_test` checks packed OBJ reads and shared visibility requests.
+The native `nn3d_gpu_test` exercises worker shutdown, stale generations, mirror-only
+requests, hard residency limits, retry after a small upload allowance, and recovery
+from an oversized OBJ. It uses a real context for upload and eviction.
+
+[Serve the streaming Rover package](../examples/rover/README.md#streamed-mesh-preview)
+and use Python Playwright with Chromium installed, or set `CHROMIUM` to its executable.
+
+```sh
+python3 tests/gpu/mesh_stream.py http://127.0.0.1:8765/rover.html
+```
+
+The browser check cancels a stalled request and decodes the next one on the same
+worker. It then observes WebGL draw counts for the full page and for the fallback
+after returning HTTP 404 for the finest mesh.
+
 ## Headless preferences
 
 Run `ctest --test-dir build -R preferences --output-on-failure` without a window.

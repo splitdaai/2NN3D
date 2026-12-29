@@ -14,7 +14,8 @@ typedef enum {
     MESH_ERR_ALLOC = -3,
     MESH_ERR_LIMIT = -4,
     MESH_ERR_PARSE = -5,
-    MESH_ERR_GL = -6
+    MESH_ERR_GL = -6,
+    MESH_ERR_WORKER = -7
 } mesh_status_t;
 
 /* Non-owning GPU handle. This header only names it, so headless code can

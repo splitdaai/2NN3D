@@ -41,6 +41,10 @@ if(EMSCRIPTEN)
     target_link_options(nn3d_gpu_test PRIVATE -sSTACK_OVERFLOW_CHECK=2 "--shell-file=${shell}"
         "--preload-file=${CMAKE_CURRENT_BINARY_DIR}/assets@/assets")
 else()
+    target_sources(nn3d_gpu_test PRIVATE stream.c)
+    string(REPEAT "x" 400 long_line)
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:nn3d_gpu_test>/overlong.obj"
+        CONTENT "${long_line}\n")
     nn3d_stage_assets(nn3d_gpu_test nn3d_gpu_assets
         "${block}" "${triangle}" "${mapped}" "${toy}" "${strip}")
     add_test(NAME nn3d_gpu_test COMMAND nn3d_gpu_test)

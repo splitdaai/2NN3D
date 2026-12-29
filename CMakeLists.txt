@@ -93,6 +93,7 @@ add_library(nn3d_core STATIC
     src/core/shadow.c
     src/core/mesh.c
     src/core/mesh_cache.c
+    src/core/mesh_pages.c
     src/core/gltf.c
     src/core/gltf_validate.c
     src/core/gltf_scene.c
@@ -253,6 +254,7 @@ add_library(nn3d STATIC
     src/platform/host.c
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
+    src/gfx/mesh_stream.c
     src/gfx/gltf_gpu.c
     src/gfx/grass.c
     src/gfx/glsl_instances.c
@@ -269,6 +271,16 @@ add_library(nn3d STATIC
     src/gfx/render_shadow.c
     src/gfx/render_hud.c
 )
+if(EMSCRIPTEN)
+    target_sources(nn3d PRIVATE src/platform/mesh_worker_web.c)
+    add_executable(nn3d_mesh_worker EXCLUDE_FROM_ALL src/platform/mesh_decode.c)
+    target_link_libraries(nn3d_mesh_worker PRIVATE nn3d_core)
+    target_compile_options(nn3d_mesh_worker PRIVATE ${NN3D_WARNINGS})
+    target_link_options(nn3d_mesh_worker PRIVATE -sENVIRONMENT=worker -sSINGLE_FILE=1
+        -sWASM_ASYNC_COMPILATION=0 -sALLOW_MEMORY_GROWTH=1 -sFORCE_FILESYSTEM=1 -sEXIT_RUNTIME=0)
+else()
+    target_sources(nn3d PRIVATE src/platform/mesh_worker.c)
+endif()
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)
 

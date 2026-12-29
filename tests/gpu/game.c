@@ -84,6 +84,13 @@ static game_status_t gpu_regression_checks(game_t *game)
                   field == GPU_OK && instances == GPU_OK && planar == GPU_OK;
     if (planar != GPU_OK)
         fprintf(stderr, "FAIL planar reflection (status %d)\n", planar);
+#ifndef __EMSCRIPTEN__
+    gpu_status_t stream = gpu_check_stream();
+    if (stream != GPU_OK) {
+        fprintf(stderr, "FAIL mesh streaming (status %d)\n", stream);
+        checks = false;
+    }
+#endif
     if (game->write_golden && !checks) {
         fprintf(stderr, "FAIL refusing to record a scene with failed renderer checks\n");
         return GAME_ERR;

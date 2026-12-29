@@ -113,6 +113,26 @@ if(EMSCRIPTEN)
         target_compile_definitions(rover PRIVATE NN3D_ROVER_THIN)
         target_link_options(rover PRIVATE "--exclude-file=*crate-fine.obj")
     endif()
+    option(NN3D_ROVER_STREAM "Load crate pages on demand from a Web Worker" OFF)
+    if(NN3D_ROVER_STREAM)
+        if(NN3D_ROVER_THIN)
+            message(FATAL_ERROR "Choose either streamed or thin crate detail")
+        endif()
+        target_compile_definitions(rover PRIVATE NN3D_ROVER_STREAM)
+        target_link_options(rover PRIVATE "--exclude-file=*crate-fine.obj"
+                                          "--exclude-file=*crate-trim.obj")
+        add_dependencies(rover nn3d_mesh_worker)
+        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:nn3d_mesh_worker>")
+        add_custom_command(TARGET rover POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:nn3d_mesh_worker>" "$<TARGET_FILE_DIR:rover>"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:rover>/assets/meshes"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${rover_asset_dir}/meshes/crate-fine.obj"
+                "${rover_asset_dir}/meshes/crate-trim.obj"
+                "$<TARGET_FILE_DIR:rover>/assets/meshes"
+            VERBATIM)
+    endif()
     option(NN3D_ROVER_SPLIT_ASSETS "Serve the terrain shard beside the Rover web preload" OFF)
     if(NN3D_ROVER_SPLIT_ASSETS)
         set(terrain_pack "${rover_asset_dir}/textures/terrain.pack")

@@ -201,6 +201,11 @@ gpu_status_t gpu_check_switches(game_t *game);
 /* Verifies albedo binding counts, compositing, depth rejection and shared caster LOD. */
 gpu_status_t gpu_check_queue(game_t *game);
 
+#ifndef __EMSCRIPTEN__
+/* Check worker ownership, cancellation and admission on the current GL context. */
+gpu_status_t gpu_check_stream(void);
+#endif
+
 /* Measures instanced grass and checks placement, wind, culling and shadow reception. */
 gpu_status_t gpu_check_field(game_t *game);
 

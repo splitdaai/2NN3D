@@ -353,6 +353,47 @@ budget covers admitted payloads only. On `MESH_ERR_LIMIT`, free the new upload o
 another with `mesh_cache_evict` and release its handle before retrying. Keep permanent
 meshes, upload scratch space and driver overhead in the game's own memory budget.
 
+### Loading visible pages in the background
+
+[mesh_stream.h](include/nn3d/mesh_stream.h) can own the cache and schedule its uploads.
+One source corresponds to one slot. Supply a loose OBJ path or an asset pack path and
+entry key. Choose a residency budget that fits both a promoted page and any coarser
+resident meshes still needed by this frame. Keep the coarsest drawable permanently
+available outside that budget.
+
+```c
+const mesh_source_t sources[] = {
+    {.path = "assets/arch.obj"},
+    {.path = "assets/near.pack", .key = "arch-trim.obj"}
+};
+mesh_stream_t *pages = NULL;
+mesh_status_t status = mesh_stream_create(&pages, sources, 2, 128 * 1024);
+if (status == MESH_OK)
+    detail.cache = mesh_stream_cache(pages);
+```
+
+On success attach the detail table to your presentation nodes. After each successful
+`render_draw`, call `mesh_stream_step(pages, renderer, presentation, 32 * 1024)`
+on the context thread. This example allows up to 32 KiB of vertex and index data
+per frame. The returned frame reports uploaded and evicted bytes, pending work,
+discarded results and errors. An allowance of zero pauses new reads and uploads.
+The budgets exclude file bytes, decoder scratch, the permanent mesh and driver overhead.
+
+Each stream handles one read or decode at a time, preferring lower slot numbers.
+Requests combine the main and reflected views. A coarser resident stays drawable
+during promotion. Unused pages are evicted between draws. Files that fail to decode
+are skipped until demand drops and returns. Pages too large for the current allowance
+wait until both budgets can fit them, then load again. If demand disappears, a web
+fetch is aborted and late results on either platform are discarded before upload.
+Call `mesh_stream_destroy` on the original context before destroying it. This joins
+the native thread, so an active file read may finish during shutdown.
+
+For Emscripten, build the optional `nn3d_mesh_worker` target and serve
+`nn3d_mesh_worker.js` beside the main script. Worker URLs are same-origin and
+relative to that script's directory. Each request downloads a whole OBJ or pack,
+bounded by the pack file limit. Choose small independent shards. See the
+[Rover example](examples/rover/README.md#streamed-mesh-preview) for packaging.
+
 ## Recording and replaying input
 
 Use [replay.h](include/nn3d/replay.h) to record the input consumed by fixed simulation steps. Call
