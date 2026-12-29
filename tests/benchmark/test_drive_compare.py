@@ -63,6 +63,29 @@ class DriveTests(unittest.TestCase):
         self.assertEqual(ref["mismatch_pixels"], 0)
         self.assertEqual(len(ref["errors"]), 2)
 
+    def test_batching_checks_each_frame_and_rejects_unchanged_draws(self):
+        def check():
+            with redirect_stdout(StringIO()):
+                code = drive.main(["--reference", str(self.base), "--out", str(self.out),
+                                   "--check-batching", f"joined={self.variant}"])
+            return code, json.loads(self.out.read_text())["variants"]["joined"]
+
+        self.assertEqual(check()[0], 1)  # Both binaries used the reference path.
+        before = self.rows[:1] + [f"{i},1,.25,{10+i%2},{100+i%2}" for i in range(640)]
+        after = self.rows[:1] + [f"{i},1,.25,{9+i%2},{100+i%2}" for i in range(640)]
+        (self.base / "timings.csv").write_text("\n".join(before))
+        csv = self.variant / "timings.csv"
+        csv.write_text("\n".join(after))
+        self.assertEqual(check()[0], 0)
+        # Swapping work between two positions preserves both min/max and the full distribution.
+        after[44] = "43,1,.25,9,100"
+        after[45] = "44,1,.25,10,101"
+        csv.write_text("\n".join(after))
+        code, result = check()
+        self.assertEqual(code, 1)
+        self.assertIn("first at 43", result["errors"][0])
+        self.assertIn("first at 44", result["errors"][1])
+
     def test_invalid_timings(self):
         file = self.variant / "timings.csv"
         for rows in (self.rows[:-1], self.rows + [self.rows[-1]],

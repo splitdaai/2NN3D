@@ -54,7 +54,7 @@ static gpu_status_t gpu_instance_scene(gpu_instance_t *test);
 /* Upload a one-sided quad with a constant alpha below the grass cutoff. */
 static gpu_status_t gpu_instance_quad(gpu_instance_t *test);
 
-/* Draw a rigid pair, move it and check that its resident owns the joined mesh. */
+/* Exercise both the resident upload and the scene drawable in a fresh view. */
 static gpu_status_t gpu_instance_parts(gpu_instance_t *test, game_t *game);
 
 /* Upload the same two triangles as independent meshes and as a two-colour assembly. */
@@ -321,7 +321,7 @@ static gpu_status_t gpu_instance_parts(gpu_instance_t *test, game_t *game)
     render_resident_deinit(&resident);
     ok = ok && !resident.mesh.vao && !resident.part_tints;
     printf("%s rigid parts retain both tints before and after movement\n", ok ? "PASS" : "FAIL");
-    return ok ? GPU_OK : GPU_ERR_PICTURE;
+    return ok ? gpu_check_tints(game, &test->scene, test->pass) : GPU_ERR_PICTURE;
 }
 
 static bool gpu_compare_corners(game_t *game, render_pass_t pass, render_batch_t batch,

@@ -29,6 +29,7 @@ typedef struct {
     uint32_t skin_vbo; /* Optional four-influence stream, separate from rigid vertices. */
     size_t joint_count;
     bool sequential; /* The element stream is exactly 0, 1, ... index_count-1. */
+    bool part_tints; /* This scene VAO supplies a constant RGB per rigid part. */
     uint32_t split_vertices; /* Nonzero when UVs and tangents follow all positions and normals. */
 } mesh_t;
 

@@ -415,7 +415,7 @@ static render_status_t render_check_batch(const render_batch_t *batch)
         return RENDER_ERR_LIMIT;
     mesh_t mesh = batch->mesh;
     scene_material_t mat = batch->material;
-    if (!render_has_source(batch) || batch->cells == NULL || batch->cell_count == 0 ||
+    if (mesh.part_tints || !render_has_source(batch) || !batch->cells || !batch->cell_count ||
         batch->cell_count > batch->count || !mesh_is_live(mesh) || !mesh.vbo || !mesh.ebo ||
         mesh.index_count <= 0 || !isfinite(mesh.radius_m) || mesh.radius_m < 0 ||
         !batch->texture.id || !isfinite(batch->max_distance_m) || batch->max_distance_m < 0 ||
