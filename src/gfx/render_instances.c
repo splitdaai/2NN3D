@@ -328,7 +328,7 @@ static void render_lit_cells(renderer_t *renderer, render_field_t *field,
             continue;
         renderer->stats.cells_visible++;
         float radius = cell.radius_m + cell.max_scale * batch->mesh.radius_m;
-        render_upload_lights(&field->props, mat_translate(cell.centre), radius);
+        render_upload_lights(renderer, &field->props, mat_translate(cell.centre), radius);
         render_run(renderer, batch, cell.first, cell.count);
     }
 }

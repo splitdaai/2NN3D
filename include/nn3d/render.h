@@ -354,6 +354,7 @@ typedef struct {
     bool fallback_logged;
     render_mesh_program_t mesh;
     render_mesh_program_t lit_mesh;
+    light_clusters_t light_clusters;
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;

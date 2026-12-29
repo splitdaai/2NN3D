@@ -406,6 +406,16 @@ selects the lights closest to the mesh origin whose ranges overlap the draw queu
 bounding sphere. That sphere covers all levels of detail and includes the posed skin bounds.
 Equal distances keep list order. If more lights overlap a mesh, its selection can change
 abruptly as it moves. Large terrain meshes use their origin for the whole surface.
+With 32 to 256 local lights, the renderer builds a world-space cluster index once per
+draw, shared by the main and mirror views and lit prop cells. Three sets of 16 slice
+masks reject distant emitters before the exact sphere test. These masks occupy 3 KiB
+in the renderer and require no heap allocations. Shorter and larger lists use the
+same linear selection as before, without truncating the list. After a successful
+draw, compare `renderer.light_clusters.candidates` with
+`renderer.light_clusters.queries * pass.local_lights.count` to measure the reduction
+in sphere tests. Large overlapping ranges can still select the whole list.
+See the [gate light example](examples/spaceship/README.md#run-from-this-checkout).
+
 By default, instanced batches receive sun, sky and fog only.
 Consecutive meshes in one view with the same ordered selection share a single
 uniform upload. A zero count skips light selection and uses a program without a

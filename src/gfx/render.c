@@ -374,7 +374,10 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     if (!measure && renderer->timer.pending)
         renderer->timer.discard_pending = true;
     bool timing = measure && render_timer_begin(renderer);
+    light_clusters_build(&renderer->light_clusters, pass->local_lights);
     render_status_t status = render_view(renderer, pass);
+    renderer->light_clusters.list = (light_list_t){0};
+    renderer->light_clusters.indexed = false;
     if (status != RENDER_OK)
         renderer->request_slots = 0;
     if (timing)
@@ -1343,14 +1346,15 @@ static vec3_t render_spot_axis(vec3_t direction)
     return vec_make((float)(x / length), (float)(y / length), (float)(z / length));
 }
 
-void render_upload_lights(render_mesh_batch_t *batch, mat4_t world, float radius_m)
+void render_upload_lights(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t world,
+                          float radius_m)
 {
     assert(batch && batch->mesh && batch->pass);
     const render_pass_t *pass = batch->pass;
     light_list_t list = pass->local_lights;
     assert(list.count != 0 && list.lights != NULL);
     size_t indices[LIGHTS_PER_DRAW] = {0};
-    size_t count = light_select(indices, list, world, radius_m);
+    size_t count = light_clusters_select(indices, &renderer->light_clusters, world, radius_m);
     size_t bytes = count * sizeof(indices[0]);
     const render_mesh_program_t *mesh = batch->mesh;
     if (count == batch->uploaded && memcmp(indices, batch->indices, bytes) == 0)
@@ -1390,7 +1394,7 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     render_mat4(mesh->model, entry->model);
     render_mat4(mesh->mvp, mvp);
     if (pass->local_lights.count != 0)
-        render_upload_lights(batch, entry->model, entry->radius_m);
+        render_upload_lights(renderer, batch, entry->model, entry->radius_m);
     if (pass->env.shadow.strength > 0)
         render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
     render_mat3(mesh->normal, normal);

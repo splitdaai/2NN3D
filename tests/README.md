@@ -18,7 +18,10 @@ The switch scene keeps its sunlight, fog and shadows within one code when an out
 light selects the local program. A tinted receiver checks the predicted sum at full capacity.
 Two adjacent receivers each need one different emitter, which checks for stale uniforms
 when the count stays constant. The headless suite checks the distance window, cone
-interpolation and per-mesh selection separately.
+interpolation and per-mesh selection separately. A 256-light moving field compares
+8,192 clustered selections to the linear scan, including the order of the selected
+indices. Separate cases cover tangencies, outliers and linear fallbacks. The GPU test
+compares every pixel with and without clustering before and after moving an emitter.
 
 The indirect lighting check reads back a red baked field, green live sunlight bounced
 onto a backlit plane and a blue reflection in front of another proxy. It checks the
@@ -313,8 +316,8 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
 - The native audio check plays the camera cue through SDL's dummy driver.
-- Five native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, two pilots switching seats on a loopback link, and delayed
+- Six native window checks cover the visible hull and HUD, scripted flight and reset,
+  grayscale rendering, clustered gate lights, two pilots switching seats and delayed
   reconciliation with historical queries. Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the
