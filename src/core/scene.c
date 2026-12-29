@@ -4,6 +4,7 @@
 #include <float.h>
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "generation.h"
 #include "scene_material.h"
@@ -19,8 +20,22 @@
             return scene_try_s_;              \
     } while (0)
 
-/* Presents one slot after its parent, marking a vacant slot without copying stale fields. */
-static void scene_present_slot(scene_t *view, size_t idx, const scene_node_t *source, float alpha);
+_Static_assert(SCENE_MAX_NODES <= UINT32_MAX, "scene slots must fit the traversal index");
+
+/* Record a local change for propagation through the parent-first sequence. */
+static void scene_changed(scene_t *scene, size_t idx);
+
+/* Append a live node to the dense traversal. A root refers to itself. */
+static void scene_index(scene_t *scene, size_t idx);
+
+/* Build a separate graph, optionally inheriting clean matrices from the simulation. */
+static scene_status_t scene_present(const scene_t *scene, scene_t *out, float alpha, bool reuse);
+
+/* Propagate a change from this node or its parent. Returns true if world was rebuilt. */
+static bool scene_refresh(scene_t *scene, size_t idx);
+
+/* True if interpolation moved the local pose away from its simulation endpoint. */
+static bool scene_pose_changed(const scene_node_t *node, const scene_node_t *source);
 
 /* Check the blend mode and its factors for both the colour and shadow passes. */
 static bool scene_is_blend_valid(const scene_material_t *material);
@@ -61,14 +76,14 @@ static scene_status_t scene_validate_cache(const scene_detail_t *detail);
 /* Zeroes a new node and records its parent. */
 static void scene_clear_node(scene_node_t *node, size_t parent);
 
-/* Rebuilds one node's local matrix, then its world matrix. */
-static void scene_compose(scene_t *scene, size_t idx);
+/* Reuse the local matrix for inherited changes. */
+static void scene_compose(scene_t *scene, size_t idx, bool local);
 
 /* Writes the local translation. */
 static void scene_write_position(scene_t *scene, size_t node, vec3_t position);
 
-/* Writes the local euler. */
-static void scene_write_euler(scene_t *scene, size_t node, vec3_t euler_rad);
+/* Writes a normalized local quaternion. */
+static void scene_write_rotation(scene_t *scene, size_t node, quat_t rotation);
 
 /* Writes the local scale. */
 static void scene_write_scale(scene_t *scene, size_t node, vec3_t scale);
@@ -78,6 +93,10 @@ scene_status_t scene_init(scene_t *scene)
     if (scene == NULL)
         return SCENE_ERR_ARG;
     scene->count = 0;
+    scene->origin = (scene_point_t){0};
+    scene->transforms.count = 0;
+    scene->transforms.pending = false;
+    scene->transforms.reorder = false;
     return SCENE_OK;
 }
 
@@ -99,6 +118,8 @@ scene_status_t scene_add(scene_t *scene, size_t *out_node, size_t parent)
         return SCENE_ERR_GENERATIONS;
     scene_clear_node(&scene->nodes[slot], parent);
     scene->nodes[slot].generation = generation;
+    scene->transforms.reorder = true;
+    scene_changed(scene, slot);
     *out_node = slot;
     if (slot == scene->count)
         scene->count++;
@@ -137,6 +158,8 @@ scene_status_t scene_remove(scene_t *scene, size_t node)
             return SCENE_ERR_CHILDREN;
     }
     scene->nodes[node].occupied = false;
+    scene->transforms.reorder = true;
+    scene->transforms.pending = true;
     scene_trim_slots(scene);
     return SCENE_OK;
 }
@@ -151,7 +174,7 @@ scene_status_t scene_set_position(scene_t *scene, size_t node, vec3_t position)
 scene_status_t scene_set_euler(scene_t *scene, size_t node, vec3_t euler_rad)
 {
     SCENE_TRY(scene_validate(scene, node));
-    scene_write_euler(scene, node, euler_rad);
+    scene_write_rotation(scene, node, quat_from_euler(euler_rad));
     return SCENE_OK;
 }
 
@@ -169,7 +192,7 @@ scene_status_t scene_set_rotation(scene_t *scene, size_t node, quat_t rotation)
     quat_status_t status = quat_normalize(&rotation, rotation);
     if (status != QUAT_OK)
         return SCENE_ERR_ARG;
-    scene->nodes[node].rotation = rotation;
+    scene_write_rotation(scene, node, rotation);
     return SCENE_OK;
 }
 
@@ -200,8 +223,10 @@ scene_status_t scene_set_pose(scene_t *scene, size_t node, scene_pose_t pose)
 {
     SCENE_TRY(scene_validate(scene, node));
     assert(pose == SCENE_POSE_TRS || pose == SCENE_POSE_MANUAL);
-    if (scene->nodes[node].pose != pose)
+    if (scene->nodes[node].pose != pose) {
+        scene_changed(scene, node);
         scene->nodes[node].previous.valid = false;
+    }
     scene->nodes[node].pose = pose;
     return SCENE_OK;
 }
@@ -209,6 +234,9 @@ scene_status_t scene_set_pose(scene_t *scene, size_t node, scene_pose_t pose)
 scene_status_t scene_set_local(scene_t *scene, size_t node, mat4_t local)
 {
     SCENE_TRY(scene_validate(scene, node));
+    if (scene->nodes[node].pose != SCENE_POSE_MANUAL ||
+        memcmp(&scene->nodes[node].local, &local, sizeof(local)))
+        scene_changed(scene, node);
     scene->nodes[node].local = local;
     scene->nodes[node].previous.valid = false;
     scene->nodes[node].pose = SCENE_POSE_MANUAL;
@@ -220,8 +248,11 @@ scene_status_t scene_set_parent(scene_t *scene, size_t node, size_t parent)
     SCENE_TRY(scene_validate(scene, node));
     if (!scene_parent_ok(scene, node, parent))
         return SCENE_ERR_PARENT;
-    if (scene->nodes[node].parent != parent)
+    if (scene->nodes[node].parent != parent) {
+        scene_changed(scene, node);
+        scene->transforms.reorder = true;
         scene->nodes[node].previous.valid = false;
+    }
     scene->nodes[node].parent = parent;
     return SCENE_OK;
 }
@@ -286,10 +317,38 @@ void scene_update(scene_t *scene)
 {
     assert(scene != NULL);
     assert(scene->count <= (size_t)SCENE_MAX_NODES);
+    scene->transforms.count = 0;
     for (size_t idx = 0; idx < scene->count; idx++) {
-        if (scene->nodes[idx].occupied)
-            scene_compose(scene, idx);
+        if (scene->nodes[idx].occupied) {
+            scene_index(scene, idx);
+            scene_compose(scene, idx, true);
+            scene->transforms.changed[idx] = false;
+        }
     }
+    scene->transforms.pending = false;
+    scene->transforms.reorder = false;
+}
+
+size_t scene_update_changed(scene_t *scene)
+{
+    assert(scene && scene->count <= SCENE_MAX_NODES);
+    scene_transforms_t *cache = &scene->transforms;
+    if (!cache->pending)
+        return 0;
+    if (cache->reorder) {
+        cache->count = 0;
+        for (size_t idx = 0; idx < scene->count; ++idx) {
+            if (scene->nodes[idx].occupied)
+                scene_index(scene, idx);
+        }
+        cache->reorder = false;
+    }
+    size_t rebuilt = 0;
+    for (size_t i = 0; i < cache->count; ++i)
+        rebuilt += scene_refresh(scene, cache->slots[i]);
+    memset(cache->changed, 0, scene->count * sizeof(cache->changed[0]));
+    cache->pending = false;
+    return rebuilt;
 }
 
 scene_status_t scene_snapshot(scene_t *scene)
@@ -307,13 +366,12 @@ scene_status_t scene_snapshot(scene_t *scene)
 
 scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha)
 {
-    if (scene == NULL || out == NULL || scene == out || !(alpha >= 0 && alpha <= 1))
-        return SCENE_ERR_ARG;
-    /* A parent always precedes its children, so each world matrix is ready on first use. */
-    out->count = scene->count;
-    for (size_t idx = 0; idx < out->count; idx++)
-        scene_present_slot(out, idx, &scene->nodes[idx], alpha);
-    return SCENE_OK;
+    return scene_present(scene, out, alpha, false);
+}
+
+scene_status_t scene_interpolate_changed(const scene_t *scene, scene_t *out, float alpha)
+{
+    return scene_present(scene, out, alpha, true);
 }
 
 scene_status_t scene_present_root(scene_t *view, nn_ref_t *root, vec3_t position)
@@ -336,7 +394,10 @@ scene_status_t scene_present_root(scene_t *view, nn_ref_t *root, vec3_t position
     node->generation = generation;
     node->position = position;
     view->count++;
-    scene_compose(view, slot);
+    scene_compose(view, slot, true);
+    view->transforms.changed[slot] = false;
+    if (!view->transforms.reorder)
+        scene_index(view, slot);
     *root = (nn_ref_t){.slot = slot, .generation = generation};
     return SCENE_OK;
 }
@@ -442,42 +503,99 @@ static void scene_trim_slots(scene_t *scene)
 static void scene_write_position(scene_t *scene, size_t node, vec3_t position)
 {
     assert(node < scene->count);
+    if (memcmp(&scene->nodes[node].position, &position, sizeof(position)))
+        scene_changed(scene, node);
     scene->nodes[node].position = position;
 }
 
-static void scene_write_euler(scene_t *scene, size_t node, vec3_t euler_rad)
+static void scene_write_rotation(scene_t *scene, size_t node, quat_t rotation)
 {
     assert(node < scene->count);
-    scene->nodes[node].rotation = quat_from_euler(euler_rad);
+    if (memcmp(&scene->nodes[node].rotation, &rotation, sizeof(rotation)))
+        scene_changed(scene, node);
+    scene->nodes[node].rotation = rotation;
 }
 
 static void scene_write_scale(scene_t *scene, size_t node, vec3_t scale)
 {
     assert(node < scene->count);
+    if (memcmp(&scene->nodes[node].scale, &scale, sizeof(scale)))
+        scene_changed(scene, node);
     scene->nodes[node].scale = scale;
 }
 
-static void scene_present_slot(scene_t *view, size_t idx, const scene_node_t *source, float alpha)
+static void scene_changed(scene_t *scene, size_t idx)
 {
-    assert(view != NULL && idx < view->count);
-    assert(source != NULL && alpha >= 0 && alpha <= 1);
-    scene_node_t *node = &view->nodes[idx];
-    if (!source->occupied) {
-        node->occupied = false;
-        return;
-    }
-    *node = *source;
-    if (node->previous.valid)
-        scene_blend_node(node, alpha);
-    scene_compose(view, idx);
+    assert(scene && idx < SCENE_MAX_NODES);
+    scene->transforms.changed[idx] = true;
+    scene->transforms.pending = true;
 }
 
-static void scene_compose(scene_t *scene, size_t idx)
+static void scene_index(scene_t *scene, size_t idx)
+{
+    assert(scene && idx < scene->count && scene->nodes[idx].occupied);
+    scene_transforms_t *cache = &scene->transforms;
+    size_t parent = scene->nodes[idx].parent;
+    assert(parent == NN_NONE || parent < idx);
+    cache->slots[cache->count++] = (uint32_t)idx;
+    cache->parent[idx] = (uint32_t)(parent == NN_NONE ? idx : parent);
+}
+
+static scene_status_t scene_present(const scene_t *scene, scene_t *out, float alpha, bool reuse)
+{
+    if (scene == NULL || out == NULL || scene == out || !(alpha >= 0 && alpha <= 1))
+        return SCENE_ERR_ARG;
+    out->count = scene->count;
+    out->origin = scene->origin;
+    scene_transforms_t *cache = &out->transforms;
+    cache->count = 0;
+    cache->pending = false;
+    cache->reorder = false;
+    for (size_t idx = 0; idx < out->count; idx++) {
+        const scene_node_t *source = &scene->nodes[idx];
+        if (!source->occupied) {
+            out->nodes[idx].occupied = false;
+            continue;
+        }
+        scene_node_t *node = &out->nodes[idx];
+        *node = *source;
+        scene_index(out, idx);
+        if (node->previous.valid)
+            scene_blend_node(node, alpha);
+        cache->changed[idx] = !reuse || scene->transforms.changed[idx] ||
+                              (node->previous.valid && scene_pose_changed(node, source));
+        scene_refresh(out, idx);
+    }
+    memset(cache->changed, 0, out->count * sizeof(cache->changed[0]));
+    return SCENE_OK;
+}
+
+static bool scene_refresh(scene_t *scene, size_t idx)
+{
+    assert(scene && idx < scene->count);
+    scene_transforms_t *cache = &scene->transforms;
+    bool local = cache->changed[idx];
+    if (!local && !cache->changed[cache->parent[idx]])
+        return false;
+    scene_compose(scene, idx, local);
+    cache->changed[idx] = true;
+    return true;
+}
+
+static bool scene_pose_changed(const scene_node_t *node, const scene_node_t *source)
+{
+    assert(node && source);
+    return memcmp(&node->position, &source->position, sizeof(node->position)) ||
+           memcmp(&node->rotation, &source->rotation, sizeof(node->rotation)) ||
+           memcmp(&node->scale, &source->scale, sizeof(node->scale));
+}
+
+static void scene_compose(scene_t *scene, size_t idx, bool local)
 {
     assert(scene != NULL);
     assert(idx < scene->count);
     scene_node_t *node = &scene->nodes[idx];
-    if (node->pose == SCENE_POSE_TRS)
+    if (local && node->pose == SCENE_POSE_TRS)
         node->local = quat_matrix_trs(node->position, node->rotation, node->scale);
     if (nn_is_none(node->parent)) {
         node->world = node->local;

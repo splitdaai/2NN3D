@@ -11,6 +11,12 @@ verify the software limit.
 
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
+The renderer check starts a second renderer with three programs and prepares shadows,
+local lighting and FXAA separately. It checks for reused links and no render target
+allocation. Bad material, mesh and shader edits must leave the original red ridge
+byte-identical. A valid post effect turns the ridge blue. Swapping the geometry and material
+then replaces it with a smaller green block.
+
 The local light test views the front face of the block as a white plane. It samples the
 point light's range, the inner and outer spot cone and the overlap of two colours before
 checking that a zero count restores the sunlit bytes even with a retained light list.
@@ -18,7 +24,10 @@ The switch scene keeps its sunlight, fog and shadows within one code when an out
 light selects the local program. A tinted receiver checks the predicted sum at full capacity.
 Two adjacent receivers each need one different emitter, which checks for stale uniforms
 when the count stays constant. The headless suite checks the distance window, cone
-interpolation and per-mesh selection separately.
+interpolation and per-mesh selection separately. A 256-light moving field compares
+8,192 clustered selections to the linear scan, including the order of the selected
+indices. Separate cases cover tangencies, outliers and linear fallbacks. The GPU test
+compares every pixel with and without clustering before and after moving an emitter.
 
 The indirect lighting check reads back a red baked field, green live sunlight bounced
 onto a backlit plane and a blue reflection in front of another proxy. It checks the
@@ -53,6 +62,12 @@ The texture stays white at all filter settings, so the check reads the parameter
 including a request beyond the reported limit and a reset. Both accessors must preserve
 another texture's binding and reject cubemaps.
 
+The temporal test moves the camera six pixels across a lit edge and checks reuse
+at its new position. It doubles the geometry depth at fixed projected size to check
+history rejection, samples partial coverage on a subpixel edge, and verifies fresh
+frames after a cut, camera replacement, failed draw and resize. A 75% scene passes
+through FXAA and post-processing at full output size. A 50% scene returns to MSAA.
+
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
 samples may be rounded up to four. A format with no shared count bypasses multisampling.
@@ -69,6 +84,14 @@ moves the bar into view must produce a colour draw and a caster per slice. The s
 must darken the white floor in both the opaque and cutout passes. Removing the palette
 restores rigid culling on the next frame.
 Short, oversized, stale and duplicate skin bindings must fail before drawing.
+
+The [crowd fixture](gpu/crowd.c) compares 48 individually skinned bars with one
+instanced draw. The reference interpolates palettes on the CPU. Six frames cover
+integer poses, fractional offsets, reverse playback and the loop seam. The RGBA
+images must match byte for byte with identical triangle counts. The fixture also
+checks malformed inputs, hiding and restoring actors and a stationary mirror
+that must refresh when an actor behind the camera bends or moves.
+
 The [CC0 SimpleSkin strip](assets/SimpleSkin/README.md) then plays for 60 fixed ticks
 from the original glTF buffers. Its silhouette and shadow must both move.
 
@@ -86,17 +109,30 @@ The GPU checks expect two albedo binds for 20 alternating draws. Blends at diffe
 depths produce identical pixels in either insertion order. At equal depth they follow
 scene order even when texture names descend. An opaque quad hides the layer behind it.
 Both passes submit the same cutout triangle. A second quad receives light through
-its gap and a shadow under the solid board.
+its gap and a shadow under the solid board. The same fixed and fitted views must
+match byte for byte with no caster draws on a cache hit. Moving the fixed cube
+away removes the caster draw. Changing only the far cascade refreshes one tile,
+preserves the near tile and matches a forced redraw of both. The headless checks
+cover projection changes, moved and removed casters, skins, mesh selection,
+cutouts, atlas layout and explicit resource revisions.
 See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
 for matching native and WebGL 2 frame samples.
 
+The [WebGL 2 comparison](benchmark/README.md) measures the instance pass against a
+streaming control, Three.js and Babylon.js. It includes deterministic scenes,
+per-frame samples, triangle counts and matched image checks.
+
 The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
-motion, repeatable captures, shadow reception and fully culled batches. Compare the
+motion, repeatable captures, shadow reception and fully culled batches. It compares
+resident and streamed spans across views, replaces both a subrange and a whole buffer,
+and checks that returning from opaque rendering restores alpha cutouts. Compare the
 `Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
 the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
 in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.
 An isolated quad checks wind displacement at the frustum edge, shrink distance, scale,
 yaw, face culling, alpha cutoff and lighting. The opaque version stays fixed in wind.
+The fixture also compares sequential and indexed draws with distance fading, then
+checks that a mixed batch samples its blue texture after a white pass.
 An off-camera caster shadows that instance in the second cascade. The check also verifies
 the tile tint and that both effects disappear beyond the final split.
 The core tests pin the scatter hash and check that changing an exclusion leaves all
@@ -312,10 +348,19 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The pilot, course, windsock and network session checks run headless, including under Node in a WebAssembly
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
+- The launch planner evaluates nine steering choices and checks the fastest first split
+  on the shipped route. The engine's `nn3d_jobs_test` compares independent physics worlds
+  with serial replay hashes and event order on every tick. It also checks rejection
+  of shared scenes, bounded batches, failed callbacks, reentrancy and worker shutdown.
 - The native audio check plays the camera cue through SDL's dummy driver.
-- Five native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, two pilots switching seats on a loopback link, and delayed
-  reconciliation with historical queries. Exclude them with `-LE gpu` without a display.
+- The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
+  and checks every gameplay hash, per-tick work bounds and final RGB equality.
+- The other native window checks cover the hull and HUD, scripted flight and reset,
+  desktop preview with F5, grayscale rendering, clustered gate lights, hull occlusion
+  and adaptive scaling with temporal antialiasing. Multiplayer checks cover two pilots
+  switching seats on a loopback link and delayed reconciliation with historical queries.
+
+Without a display, exclude the windowed checks and the flight replay with `-LE gpu`.
 
 For a browser check, build the
 [WebAssembly client](../examples/spaceship/README.md#run-from-this-checkout) with window
@@ -326,8 +371,10 @@ python3 examples/spaceship/tests/browser.py build-web/examples/spaceship
 ```
 
 Pass `--chromium /path/to/chromium` to select a browser executable. The check serves only
-the four local build files through Playwright. It holds W until the title reports the first
-checkpoint, then presses R and checks that speed and checkpoint count return to zero.
+the four local build files through Playwright. It checks mouse look with a stationary clock,
+simulates overlapping focus and tab changes during boost, then holds W through the first gate.
+It uses `WEBGL_lose_context` twice to verify that the ship reappears, progress survives and
+thrust releases. It also tests R to reset and the reload button during a third interruption.
 
 ## Run without the examples
 
@@ -389,6 +436,24 @@ python3 -m http.server 8000 --directory build-web/tests/gpu
 ```
 
 Open [the harness](http://localhost:8000/nn3d_gpu_test.html) in Chrome. The page and the developer console report each check and the final verdict. The golden comparison is advisory on WebGL unless you open the page with `?strict=1`. Record the browser result in a PR that changes rendering.
+
+## Mesh streaming
+
+`nn3d_core_test` checks packed OBJ reads and shared visibility requests.
+The native `nn3d_gpu_test` exercises worker shutdown, stale generations, mirror-only
+requests, hard residency limits, retry after a small upload allowance, and recovery
+from an oversized OBJ. It uses a real context for upload and eviction.
+
+[Serve the streaming Rover package](../examples/rover/README.md#streamed-mesh-preview)
+and use Python Playwright with Chromium installed, or set `CHROMIUM` to its executable.
+
+```sh
+python3 tests/gpu/mesh_stream.py http://127.0.0.1:8765/rover.html
+```
+
+The browser check cancels a stalled request and decodes the next one on the same
+worker. It then observes WebGL draw counts for the full page and for the fallback
+after returning HTTP 404 for the finest mesh.
 
 ## Headless preferences
 

@@ -180,6 +180,8 @@ typedef struct {
     float delta_y;
     float scroll_y;
     bool quit;
+    bool suspended;   /* A hidden or unfocused window ignores physical input. */
+    bool interrupted; /* Also survives a loss and return between frames. */
     bool scripted;
     float script_axis[INPUT_MAX_ACTIONS];
     bool script_pressed[INPUT_MAX_ACTIONS];
@@ -200,6 +202,14 @@ bool input_is_letter(const char *text);
  * Fails with INPUT_ERR_ARG on NULL or a NULL array with a non-zero count.
  * Fails with INPUT_ERR_MAP when a bind names an action or key out of range. */
 input_status_t input_init(input_t *in, input_map_t map);
+
+/* Forget physical controls, including pending edges. Keep the cursor, bindings,
+ * scripted inputs and quit request. Sets interrupted until input_end_frame. */
+void input_interrupt(input_t *in);
+
+/* Interrupt on suspension. On return, flag the first frame for timebase reset.
+ * Repeating the current state or passing NULL is harmless. */
+void input_set_suspended(input_t *in, bool suspended);
 
 /* Records a key going down or up. The platform filters auto-repeat.
  * A NULL input or a key past INPUT_KEY_COUNT is ignored. */

@@ -22,6 +22,9 @@ static const input_axis_bind_t SHIP_AXES[] = {
 
 static const input_edge_bind_t SHIP_EDGES[] = {
     {SHIP_SEAT, INPUT_KEY_TAB},
+#ifndef __EMSCRIPTEN__
+    {SHIP_RELOAD, INPUT_KEY_F5},
+#endif
     {SHIP_RESET, INPUT_KEY_R}, {SHIP_RESET, INPUT_PAD_EAST},
     {SHIP_CAMERA, INPUT_KEY_C}, {SHIP_CAMERA, INPUT_PAD_WEST},
     {SHIP_GUST, INPUT_KEY_F2}, {SHIP_FILTER, INPUT_KEY_F3}, {SHIP_QUIT, INPUT_KEY_ESCAPE},

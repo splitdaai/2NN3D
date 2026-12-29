@@ -1,0 +1,187 @@
+/* Measure linear history blending at a one-pixel edge and exercise lifetime changes. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gpu.h"
+#include "nn3d/mesh_gpu.h"
+
+enum {
+    CENTRE = GPU_HEIGHT / 2 * GPU_WIDTH + GPU_WIDTH / 2,
+    /* At 90 degrees vertically a unit half-width at depth 3 spans exactly 30 pixels. */
+    EDGE = CENTRE + GPU_HEIGHT / 6 - 1,
+    TOLERANCE = 2
+};
+
+/* A modest illumination change allows edge reuse but flat interiors clamp immediately. */
+static bool temporal_edge(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Subpixel coverage can accumulate at a silhouette without contaminating open sky. */
+static bool temporal_silhouette(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Match a fresh reference after cuts, rejected draws and disocclusion. */
+static bool temporal_reset(game_t *game, render_pass_t pass);
+
+/* Check scene and output sizes, switching back to the ordinary depth attachment. */
+static bool temporal_resize(game_t *game, render_pass_t pass);
+
+gpu_status_t gpu_check_temporal(game_t *game)
+{
+    if (!game)
+        return GPU_ERR_ARG;
+    gpu_quad_t *quad = calloc(1, sizeof(*quad));
+    if (!quad)
+        return GPU_ERR_ALLOC;
+    gpu_status_t status = gpu_quad_init(quad, game, vec_make(1, 1, -3));
+    quad->camera.cfg.lens.fov_y_rad = MAT_PI / 2;
+    render_pass_t pass = {
+        .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT, .temporal = true,
+        .scene = &quad->scene, .camera = &quad->camera, .force_rgba8 = true,
+        .env = {.light_dir = {0, 0, -1}, .ambient = 0.2f, .exposure = 1, .tone = RENDER_TONE_NONE}
+    };
+    if (status == GPU_OK && !temporal_edge(game, quad, pass)) {
+        fprintf(stderr, "FAIL temporal history blend or disocclusion\n");
+        status = GPU_ERR_PICTURE;
+    }
+    if (status == GPU_OK && !temporal_reset(game, pass)) {
+        fprintf(stderr, "FAIL temporal reset\n");
+        status = GPU_ERR_PICTURE;
+    }
+    if (status == GPU_OK && !temporal_silhouette(game, quad, pass)) {
+        fprintf(stderr, "FAIL temporal silhouette coverage\n");
+        status = GPU_ERR_PICTURE;
+    }
+    if (status == GPU_OK && !temporal_resize(game, pass)) {
+        fprintf(stderr, "FAIL temporal resize\n");
+        status = GPU_ERR_PICTURE;
+    }
+    if (status == GPU_OK)
+        puts("PASS temporal blend, rejection, reset and dynamic scene scale");
+    mesh_deinit(&quad->mesh);
+    free(quad);
+    return status;
+}
+
+static bool temporal_edge(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    renderer_t *renderer = &game->renderer;
+    if (gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK || renderer->temporal.used)
+        return false;
+    int original = game->baseline.pixels[EDGE][0];
+    /* Move the camera 0.2 m to the left. The prior edge lies six pixels away
+     * and a screen-space lookup would see only uncovered background. */
+    size_t eye = quad->camera.node.slot;
+    if (scene_set_position(&quad->scene, eye, vec_make(-0.2f, 0, 0)) != SCENE_OK)
+        return false;
+    scene_update(&quad->scene);
+    pass.env.ambient = 0.3f;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || !renderer->temporal.used)
+        return false;
+    int current = game->candidate.pixels[CENTRE][0];
+    int edge = game->candidate.pixels[EDGE + 6][0];
+    if (!(original + TOLERANCE < edge && edge + TOLERANCE < current))
+        return false;
+    /* Double the depth while preserving projected coverage. Prior shading fits
+     * the colour envelope at the silhouette but fails the depth comparison. */
+    if (scene_set_position(&quad->scene, eye, vec_make(0, 0, 0)) != SCENE_OK ||
+        scene_set_scale(&quad->scene, quad->surface, vec_make(2, 2, 2)) != SCENE_OK)
+        return false;
+    scene_update(&quad->scene);
+    pass.env.ambient = 0.4f;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || !renderer->temporal.used)
+        return false;
+    const gpu_frame_t *out = &game->candidate;
+    return out->pixels[CENTRE][0] > current + TOLERANCE &&
+           abs(out->pixels[CENTRE][0] - out->pixels[EDGE][0]) <= TOLERANCE;
+}
+
+static bool temporal_reset(game_t *game, render_pass_t pass)
+{
+    renderer_t *renderer = &game->renderer;
+    pass.reset_history = true;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || renderer->temporal.used ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return false;
+    pass.reset_history = false;
+    pass.samples = RENDER_MSAA_2X;
+    if (render_draw(renderer, &pass) != RENDER_ERR_ARG || renderer->temporal.valid)
+        return false;
+    pass.samples = 0;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || renderer->temporal.used)
+        return false;
+    pass.scene_percent = 49;
+    if (render_draw(renderer, &pass) != RENDER_ERR_ARG)
+        return false;
+    pass.scene_percent = 0;
+    pass.temporal = false;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return false;
+    return !renderer->temporal.valid && !renderer->scene_target.depth_texture &&
+           !renderer->temporal.history[0].color && !renderer->temporal.history[1].color;
+}
+
+static bool temporal_silhouette(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    renderer_t *renderer = &game->renderer;
+    /* Move the edge to 30.3 pixels so one of the four jitter phases covers
+     * the next pixel. A fresh draw has no coverage at the pixel centre. */
+    if (scene_set_scale(&quad->scene, quad->surface, vec_make(2.02f, 2, 2)) != SCENE_OK)
+        return false;
+    scene_update(&quad->scene);
+    if (gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK ||
+        game->baseline.pixels[EDGE + 1][0] > TOLERANCE)
+        return false;
+    bool partial = false;
+    for (size_t i = 0; i < 4; ++i) {
+        if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK ||
+            game->candidate.pixels[EDGE + 2][0] > TOLERANCE)
+            return false;
+        int edge = game->candidate.pixels[EDGE + 1][0];
+        int inside = game->candidate.pixels[CENTRE][0];
+        if (edge > TOLERANCE && edge + TOLERANCE < inside)
+            partial = true;
+    }
+    /* A new camera at the same pose still starts an independent history. */
+    size_t eye = NN_NONE;
+    if (!partial || scene_add(&quad->scene, &eye, NN_NONE) != SCENE_OK ||
+        scene_capture_ref(&quad->scene, &quad->camera.node, eye) != SCENE_OK)
+        return false;
+    scene_update(&quad->scene);
+    return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
+           !renderer->temporal.used;
+}
+
+static bool temporal_resize(game_t *game, render_pass_t pass)
+{
+    renderer_t *renderer = &game->renderer;
+    pass.scene_percent = 75;
+    pass.env.clear_color = vec_make(0.5f, 0.5f, 0.5f);
+    pass.fxaa = true;
+    pass.post = &game->post;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || renderer->temporal.used)
+        return false;
+    if (renderer->scene_target.width_px != 240 || renderer->scene_target.height_px != 135 ||
+        renderer->temporal.history[0].width_px != GPU_WIDTH ||
+        renderer->post_target.height_px != GPU_HEIGHT ||
+        game->candidate.pixels[GPU_PIXELS - 1][0] < 180)
+        return false;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || !renderer->temporal.used)
+        return false;
+    pass.scene_percent = 50;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || renderer->temporal.used)
+        return false;
+    pass.width_px--;
+    pass.height_px--;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || renderer->temporal.used ||
+        renderer->temporal.history[1].width_px != pass.width_px ||
+        renderer->temporal.history[1].height_px != pass.height_px)
+        return false;
+    pass.temporal = false;
+    pass.post = NULL;
+    pass.fxaa = false;
+    pass.samples = RENDER_MSAA_4X;
+    return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
+           renderer->scene_target.width_px == 160 && renderer->scene_target.height_px == 90 &&
+           game->candidate.pixels[pass.width_px * pass.height_px - 1][0] >= 180;
+}

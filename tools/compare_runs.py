@@ -12,6 +12,9 @@ import tempfile
 NANOSECONDS_PER_SECOND = 1_000_000_000
 INPUT_MAX_ACTIONS = 32
 RUN_NAMES = ("baseline", "candidate")
+CPU = ("step_ns", "draw_ns", "swap_ns")
+WORK = ("draw_calls", "triangles", "program_binds", "texture_binds", "stream_bytes",
+        "hud_draws", "hud_bytes")
 SAME_RUN_FIELDS = (
     "revision", "target", "build", "scene", "assets", "initial_scene_hash",
     "binary_sha256", "replay_sha256",
@@ -80,15 +83,25 @@ def validate_spec(spec):
             len(set(actions)) == len(actions), "spec.action_ids", "expected distinct nn3d action IDs")
     settings = get_field(spec, "settings")
     require(isinstance(settings, dict), "spec.settings", "expected fixed settings")
-    name = get_field(spec, "variable.name")
-    require(isinstance(name, str) and name and name not in settings,
-            "spec.variable.name", "expected a setting absent from the fixed settings")
-    baseline = get_field(spec, "variable.baseline")
-    candidate = get_field(spec, "variable.candidate")
-    require(same_kind(baseline, candidate, numeric=True) and baseline != candidate,
-            f"settings.{name}", "spec must declare two distinct values of the same type")
-    require(type(get_field(spec, "variable.visual")) is bool, "spec.variable.visual",
-            "expected a boolean")
+    if "repeat" in spec:
+        limits = spec["repeat"]
+        require("variable" not in spec and isinstance(limits, dict) and limits and
+                all(name in WORK and isinstance(bounds, list) and len(bounds) == 2 and
+                    all(type(value) is int for value in bounds) and 0 <= bounds[0] <= bounds[1]
+                    for name, bounds in limits.items()),
+                "spec.repeat", "expected per-tick work ranges instead of a variable")
+        equal(get_field(spec, "baseline_args"), get_field(spec, "candidate_args"),
+              "spec.candidate_args", "replay arguments differ")
+    else:
+        name = get_field(spec, "variable.name")
+        require(isinstance(name, str) and name and name not in settings,
+                "spec.variable.name", "expected a setting absent from the fixed settings")
+        baseline = get_field(spec, "variable.baseline")
+        candidate = get_field(spec, "variable.candidate")
+        require(same_kind(baseline, candidate, numeric=True) and baseline != candidate,
+                f"settings.{name}", "spec must declare two distinct values of the same type")
+        require(type(get_field(spec, "variable.visual")) is bool, "spec.variable.visual",
+                "expected a boolean")
     for run_name in RUN_NAMES:
         field = f"{run_name}_args"
         args = get_field(spec, field)
@@ -136,9 +149,10 @@ def check_run(run, run_name, spec, replay_sha):
     equal(get_field(run, "version"), 1, "version", "unsupported record version")
     actions = get_field(run, "action_ids")
     equal(actions, spec["action_ids"], "action_ids", f"{run_name} action order differs from spec")
-    variable = spec["variable"]
     expected = dict(spec["settings"])
-    expected[variable["name"]] = variable[run_name]
+    if "variable" in spec:
+        variable = spec["variable"]
+        expected[variable["name"]] = variable[run_name]
     equal(get_field(run, "settings"), expected, "settings", f"{run_name} settings differ from spec",
           numeric=True)
     for field in ("revision", "target", "build", "scene"):
@@ -195,6 +209,54 @@ def get_samples(run, field, count):
     return samples
 
 
+def inspect(run, ticks):
+    """Separate deterministic counters from elapsed times and asynchronous timer results."""
+    rows = get_field(run, "inspection")
+    require(isinstance(rows, list) and len(rows) == ticks, "inspection", "need one row per tick")
+    memory = get_field(run, "replay_buffer_bytes")
+    require(type(memory) is int and memory > 0, "replay_buffer_bytes", "missing storage size")
+    totals = get_samples(run, "frame_times_ns", ticks)
+    work = {k: get_samples(run, k, ticks) if k in ("draw_calls", "triangles") else [] for k in WORK}
+    times = {k: [] for k in (*CPU, "gpu_ns")}
+    for i, row in enumerate(rows):
+        for field in (*CPU, "gpu_ns", *WORK[2:]):
+            value = get_field(row, field)
+            if field == "gpu_ns" and value is None:
+                continue
+            require(type(value) is int and value >= 0, f"inspection[{i}].{field}",
+                    "expected a nonnegative integer")
+            (times if field in times else work)[field].append(value)
+        require(sum(row[k] for k in CPU) == totals[i], f"inspection[{i}]",
+                "CPU stage intervals must partition the measured frame")
+    worst = totals.index(max(totals))
+    return work, {
+        "stages": {k: distribution(values) for k, values in times.items()},
+        "fresh_gpu_samples": len(times["gpu_ns"]),
+        "replay_buffer_bytes": memory,
+        "max_per_tick": {k: max(values) for k, values in work.items()},
+        "worst_frame": {"tick": worst, "total_ns": totals[worst],
+                        **{k: values[worst] for k, values in work.items()},
+                        **{k: rows[worst][k] for k in CPU}},
+    }
+
+
+def check_repeat(limits, baseline, candidate, changed, reports, ticks):
+    require(not changed, "changed_pixels", "repeated capture differs")
+    for field in ("device", "vsync", "replay_buffer_bytes"):
+        equal(get_field(candidate, field), get_field(baseline, field), field, "repeat differs")
+    work = []
+    for name, run in zip(RUN_NAMES, (baseline, candidate)):
+        counters, report = inspect(run, ticks)
+        reports[name]["inspector"] = report
+        work.append(counters)
+    for field in WORK:
+        equal(work[1][field], work[0][field], field, "repeat work differs")
+    for field, (minimum, maximum) in limits.items():
+        for tick, value in enumerate(work[0][field]):
+            require(minimum <= value <= maximum, f"{field}[{tick}]",
+                    f"{value} outside [{minimum}, {maximum}]")
+
+
 def measurements(run, ticks, budgets):
     frame_times = get_samples(run, "frame_times_ns", ticks)
     swaps = get_samples(run, "swap_intervals_ns", ticks - 1)
@@ -222,18 +284,22 @@ def compare(spec, baseline, candidate, baseline_capture, candidate_capture, repl
               numeric=path == "settings" or path.startswith("settings."))
     before = check_capture(baseline, baseline_capture, "baseline")
     after = check_capture(candidate, candidate_capture, "candidate")
-    changed = sum(before[index:index + 3] != after[index:index + 3] for index in range(0, len(before), 3))
-    require(changed > 0 or not spec["variable"]["visual"], "changed_pixels",
-            "identical captures for a declared visual change")
+    changed = 0 if before == after else sum(
+        before[index:index + 3] != after[index:index + 3] for index in range(0, len(before), 3))
+    reports = {name: measurements(run, spec["ticks"], spec.get("budget_fps", []))
+               for name, run in zip(RUN_NAMES, (baseline, candidate))}
+    if "repeat" in spec:
+        require(before != before[:3] * (len(before) // 3), "capture", "uniform replay image")
+        check_repeat(spec["repeat"], baseline, candidate, changed, reports, spec["ticks"])
+    else:
+        require(changed > 0 or not spec["variable"]["visual"], "changed_pixels",
+                "identical captures for a declared visual change")
     return {
         "status": "matched",
         "spec": spec,
         "matched_ticks": spec["ticks"],
         "changed_pixels": changed,
-        **{
-            name: measurements(run, spec["ticks"], spec.get("budget_fps", []))
-            for name, run in zip(RUN_NAMES, (baseline, candidate))
-        },
+        **reports,
     }
 
 

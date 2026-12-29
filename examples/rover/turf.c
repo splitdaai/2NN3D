@@ -45,7 +45,7 @@ static const scatter_kind_t TURF_KIND[TURF_KINDS] = {
     }
 };
 
-/* Both batches borrow disjoint spans of the sample and cell tables. */
+/* The cell table stays live. Keep CPU samples only if a batch still streams. */
 struct turf {
     grass_t tuft;
     nn_ref_t reed;
@@ -55,7 +55,8 @@ struct turf {
     mesh_slot_t fine;
     bool upload_failed;
     render_batch_t batches[TURF_KINDS];
-    instance_t items[TURF_ITEMS];
+    render_resident_t residents[TURF_KINDS];
+    instance_t *items;
     instance_cell_t cells[TURF_CELLS * TURF_KINDS];
 };
 
@@ -64,6 +65,9 @@ static turf_status_t turf_fill(turf_t *turf, const demo_t *demo);
 
 /* Borrow the two materials' handles until the preview is destroyed. */
 static void turf_bind_materials(turf_t *turf, const demo_t *demo);
+
+/* Upload static samples after reed placement, keeping streaming as the fallback. */
+static void turf_cache_instances(turf_t *turf);
 
 /* Assign one batch its span in the supplied storage. On success advance to unused space. */
 static turf_status_t turf_scatter(render_batch_t *batch, scatter_buffer_t *buf,
@@ -98,12 +102,12 @@ turf_status_t turf_create(turf_t **out, const demo_t *demo)
         return TURF_ERR_ALLOC;
     turf_status_t filled = turf_fill(turf, demo);
     if (filled != TURF_OK) {
-        free(turf);
+        turf_destroy(turf);
         return filled;
     }
     render_status_t uploaded = grass_init(&turf->tuft);
     if (uploaded != RENDER_OK) {
-        free(turf);
+        turf_destroy(turf);
         return TURF_ERR_UPLOAD;
     }
     turf_bind_materials(turf, demo);
@@ -111,6 +115,7 @@ turf_status_t turf_create(turf_t **out, const demo_t *demo)
         turf_destroy(turf);
         return TURF_ERR_ARG;
     }
+    turf_cache_instances(turf);
     *out = turf;
     return TURF_OK;
 }
@@ -158,6 +163,9 @@ void turf_destroy(turf_t *turf)
         return;
     mesh_t fine = mesh_cache_evict(&turf->cache, 0);
     mesh_deinit(&fine);
+    for (size_t i = 0; i < TURF_KINDS; ++i)
+        render_resident_deinit(&turf->residents[i]);
+    free(turf->items);
     grass_deinit(&turf->tuft);
     free(turf);
 }
@@ -212,6 +220,9 @@ static bool turf_reed_load(turf_t *turf)
 static turf_status_t turf_fill(turf_t *turf, const demo_t *demo)
 {
     assert(turf && demo);
+    turf->items = calloc(TURF_ITEMS, sizeof(*turf->items));
+    if (!turf->items)
+        return TURF_ERR_ALLOC;
     scatter_exclusion_t avoid[COURSE_MAX_PROPS + 1] = {0};
     turf_exclusions(avoid, &demo->course);
     scatter_buffer_t buf = {
@@ -244,6 +255,23 @@ static void turf_bind_materials(turf_t *turf, const demo_t *demo)
     grass->grass = true;
     grass->material.blend = SCENE_CUTOUT;
     grass->material.cutoff = GRASS_CUTOFF;
+}
+
+static void turf_cache_instances(turf_t *turf)
+{
+    assert(turf && turf->items);
+    for (size_t i = 0; i < TURF_KINDS; ++i) {
+        render_batch_t *batch = &turf->batches[i];
+        if (batch->count) {
+            render_status_t status = render_resident_init(&turf->residents[i], batch);
+            if (status != RENDER_OK)
+                return;
+            batch->resident = &turf->residents[i];
+        }
+        batch->instances = NULL;
+    }
+    free(turf->items);
+    turf->items = NULL;
 }
 
 static turf_status_t turf_scatter(render_batch_t *batch, scatter_buffer_t *buf,

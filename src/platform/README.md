@@ -5,6 +5,45 @@ tests and tools can keep their own `main`. `audio.c` queues sounds for the SDL p
 For [native replay comparisons](../../docs/run-comparison.md), `runner.c` validates the command
 line, runs the game's fixed-step callbacks and writes the JSON record.
 
+## Independent jobs
+
+Link `nn3d_jobs` and include [jobs.h](../../include/nn3d/jobs.h) to run a bounded batch
+without a window or SDL. Call `jobs_create(&pool, 2)` once at startup for up to two
+persistent POSIX workers alongside the calling thread. Use `jobs_workers(pool)` to see
+how many started. A zero request, `-DNN3D_JOB_THREADS=OFF`, missing thread support
+and WebAssembly all use the same API with serial execution. The browser needs no
+shared memory, isolation headers or worker scripts.
+
+`jobs_run(pool, batch, &first_failed)` takes one synchronous batch. Each lane processes
+every Nth item, where N is one plus the worker count. The pool allocates nothing
+during dispatch. Give each index its own output and read the results in input order
+after the call. For example, the [flight planner](../../examples/spaceship/trajectories.c)
+shares a read-only route and records one split per candidate. Keep rendering, device input,
+shared random state and graph lifetime changes on the owner thread. A failed item does
+not cancel the rest. On `JOBS_ERR_TASK`, the returned index is the earliest failure
+in input order. A second submission to a busy pool returns `JOBS_ERR_BUSY`.
+
+For fixed-step simulation, fill an array of `jobs_world_t` and call
+`jobs_step(pool, worlds, count, step_s)`. Each entry owns a separate physics world and
+scene, with optional read-only terrain. Step interacting bodies together in the same
+world so contact and trigger order stay unchanged. Check each status after a task
+error. Successful worlds have already advanced. Run `scene_update` before querying
+the resulting transforms. Call `jobs_destroy(pool)` once from the owner when no
+submissions remain.
+
+## Interruptions
+
+The platform clears physical input on focus loss or hide and ignores device events while
+`input_t.suspended` is set. Both focus and visibility must return before input resumes.
+Check `input_t.interrupted` before stepping to discard elapsed time and clear pending
+controller commands, even if focus returned between frames. The platform resets this flag
+at frame end. Games choose whether to pause simulation.
+
+Opt into WebGL recovery with [`window_watch_context`](../../include/nn3d/window.h).
+On loss, release GPU handles and keep game state. While suspended the drawable size is zero.
+On restoration, rebuild GPU resources and return true to resume drawing. If the rebuild
+fails, the window keeps the reload option visible. Native registration is a no-op.
+
 ## Shipped asset packs
 
 Use `host_base_path` and `path_join` to locate an

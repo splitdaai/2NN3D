@@ -1,6 +1,7 @@
 /* physics.c: owns root-body integration, terrain contact, and pair response. */
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
@@ -8,8 +9,20 @@
 #include "generation.h"
 #include "nn3d/id.h"
 #include "nn3d/physics.h"
+#include "nn3d/spatial.h"
 
-enum { PHYSICS_SOLVE_ITERS = 4 };
+enum {
+    PHYSICS_SOLVE_ITERS = 4,
+    PHYSICS_INDEX_MIN = 16,
+    /* Bound the optional scratch to 12 KiB on the default WebAssembly stack. */
+    PHYSICS_INDEX_LIMIT = 256,
+    PHYSICS_INDEX_SLOTS = NN3D_PHYSICS_MAX_BODIES < PHYSICS_INDEX_LIMIT ?
+                          NN3D_PHYSICS_MAX_BODIES : PHYSICS_INDEX_LIMIT,
+    PHYSICS_DENSE_TESTS_PER_SLOT = 4
+};
+
+/* Include rounding when adding radii, subtracting centres and computing closest points. */
+static const float PHYSICS_BOUNDS_ERROR = 8 * FLT_EPSILON;
 
 static const float PHYSICS_PI = 3.14159265f;
 static const float PHYSICS_HALF_PI = 1.57079633f;
@@ -71,6 +84,13 @@ typedef struct {
     physics_body_t *body;
     vec3_t *position;
 } physics_participant_t;
+
+/* Shared only for the duration of a full step. NULL tree selects the linear path. */
+typedef struct {
+    const terrain_t *terrain;
+    spatial_t *tree;
+    size_t dense_limit;
+} physics_search_t;
 
 /* Finds the first vacancy or the append position. */
 static size_t physics_find_free_slot(const physics_world_t *world);
@@ -215,16 +235,21 @@ static float physics_bottom(vec3_t position, const physics_body_t *body);
 static void physics_solve_all(physics_world_t *world, vec3_t *positions,
                               const terrain_t *terrain);
 
+/* Conservative world bounds, including a floor for underflow in squared distances. */
+static spatial_box_t physics_box(physics_participant_t part);
+
+/* Refit one live slot. A non-finite result switches the rest of the step to linear. */
+static void physics_refit(physics_search_t *search, size_t slot, spatial_box_t box);
+
 /* One sequential pass over unique pairs. */
-static void physics_solve_pass(physics_world_t *world, vec3_t *positions,
-                               const terrain_t *terrain);
+static void physics_solve_pass(physics_world_t *world, vec3_t *positions, physics_search_t *search);
 
 /* Solves each occupied pair whose first slot is first. */
 static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first,
-                                    const terrain_t *terrain);
+                                    physics_search_t *search);
 
-/* Separates one overlapping pair and applies an impulse. */
-static void physics_solve_pair(physics_world_t *world, physics_participant_t a,
+/* Separates one overlapping pair and applies an impulse. True on contact. */
+static bool physics_solve_pair(physics_world_t *world, physics_participant_t a,
                                physics_participant_t b, const terrain_t *terrain);
 
 /* Rechecks the floor only when separation could have pushed the body into it. */
@@ -274,6 +299,7 @@ physics_status_t physics_init(physics_world_t *world, scene_t *scene)
     world->count = 0;
     world->report.count = 0;
     world->report.overflow = false;
+    world->report.pair_tests = 0;
     world->gravity_mps2 = vec_make(0.0f, PHYSICS_GRAVITY_MPS2, 0.0f);
     return PHYSICS_OK;
 }
@@ -444,6 +470,7 @@ physics_status_t physics_step(physics_world_t *world, const terrain_t *terrain, 
     PHYSICS_TRY(physics_pull(world, positions));
     world->report.count = 0;
     world->report.overflow = false;
+    world->report.pair_tests = 0;
     physics_sync_triggers(world);
     physics_integrate_all(world, positions, dt_s);
     physics_terrain_all(world, positions, terrain);
@@ -491,6 +518,7 @@ static void physics_copy_peers(const physics_world_t *world, physics_world_t *sc
     scratch->gravity_mps2 = world->gravity_mps2;
     scratch->report.count = 0;
     scratch->report.overflow = false;
+    scratch->report.pair_tests = 0;
     memcpy(scratch->bodies, world->bodies, world->count * sizeof(physics_body_t));
     for (size_t i = 0; i < world->count; ++i) {
         physics_body_t *fixed = &scratch->bodies[i];
@@ -514,7 +542,8 @@ static void physics_solve_player(physics_world_t *scratch, vec3_t *positions, si
         physics_participant_t before = {.body = other, .position = &positions[i]};
         physics_solve_pair(scratch, before, self, terrain);
     }
-    physics_solve_neighbors(scratch, positions, player, terrain);
+    physics_search_t search = {.terrain = terrain};
+    physics_solve_neighbors(scratch, positions, player, &search);
 }
 
 static size_t physics_body_index(const physics_world_t *world, const physics_body_t *body)
@@ -958,8 +987,23 @@ static void physics_terrain_all(physics_world_t *world, vec3_t *positions,
 static void physics_solve_all(physics_world_t *world, vec3_t *positions,
                               const terrain_t *terrain)
 {
-    for (size_t iter = 0; iter < (size_t)PHYSICS_SOLVE_ITERS; iter++)
-        physics_solve_pass(world, positions, terrain);
+    spatial_box_t storage[SPATIAL_BOXES_PER_SLOT * PHYSICS_INDEX_SLOTS];
+    spatial_t tree = {0};
+    physics_search_t search = {.terrain = terrain};
+    if (world->count >= PHYSICS_INDEX_MIN &&
+        spatial_init(&tree, storage, sizeof(storage) / sizeof(storage[0]), world->count) ==
+            SPATIAL_OK) {
+        search.tree = &tree;
+        for (size_t i = 0; search.tree && i < world->count; ++i) {
+            physics_participant_t part = {&world->bodies[i], &positions[i]};
+            if (part.body->occupied && !part.body->trigger)
+                physics_refit(&search, i, physics_box(part));
+        }
+    }
+    for (size_t iter = 0; iter < (size_t)PHYSICS_SOLVE_ITERS; iter++) {
+        search.dense_limit = world->report.pair_tests + PHYSICS_DENSE_TESTS_PER_SLOT * world->count;
+        physics_solve_pass(world, positions, &search);
+    }
 }
 
 static physics_status_t physics_push(physics_world_t *world, const vec3_t *positions)
@@ -1070,26 +1114,67 @@ static void physics_resolve_terrain(physics_world_t *world, vec3_t *position, si
     assert(physics_bottom(*position, body) + PHYSICS_SLOP_M >= ground - PHYSICS_SLOP_M);
 }
 
-static void physics_solve_pass(physics_world_t *world, vec3_t *positions,
-                               const terrain_t *terrain)
+static spatial_box_t physics_box(physics_participant_t part)
+{
+    assert(part.body && part.position);
+    float r = part.body->radius_m;
+    vec3_t h = part.body->shape == PHYSICS_SHAPE_AABB ? part.body->half_m : vec_make(r, r, r);
+    vec3_t p = *part.position;
+    /* A tiny nonzero displacement can square to zero in the narrow phase. */
+    float floor_m = sqrtf(FLT_MIN);
+    h.x += (fabsf(p.x) + h.x) * PHYSICS_BOUNDS_ERROR + floor_m;
+    h.y += (fabsf(p.y) + h.y) * PHYSICS_BOUNDS_ERROR + floor_m;
+    h.z += (fabsf(p.z) + h.z) * PHYSICS_BOUNDS_ERROR + floor_m;
+    return (spatial_box_t){vec_sub(p, h), vec_add(p, h)};
+}
+
+static void physics_refit(physics_search_t *search, size_t slot, spatial_box_t box)
+{
+    assert(search);
+    if (search->tree && spatial_set(search->tree, slot, &box) != SPATIAL_OK)
+        search->tree = NULL;
+}
+
+static void physics_solve_pass(physics_world_t *world, vec3_t *positions, physics_search_t *search)
 {
     assert(world != NULL && positions != NULL);
     for (size_t first = 0; first < world->count; first++) {
         if (world->bodies[first].occupied && !world->bodies[first].trigger)
-            physics_solve_neighbors(world, positions, first, terrain);
+            physics_solve_neighbors(world, positions, first, search);
     }
 }
 
 static void physics_solve_neighbors(physics_world_t *world, vec3_t *positions, size_t first,
-                                    const terrain_t *terrain)
+                                    physics_search_t *search)
 {
     assert(world != NULL && positions != NULL && first < world->count);
     physics_participant_t a = { .body = &world->bodies[first], .position = &positions[first] };
-    for (size_t next = first + 1; next < world->count; next++) {
+    spatial_box_t query = {0};
+    if (search->tree)
+        query = physics_box(a);
+    size_t next = first + 1;
+    for (; search->tree && next < world->count; next++) {
+        next = spatial_next(search->tree, query, next);
+        if (next == NN_NONE)
+            return;
+        physics_participant_t b = { .body = &world->bodies[next], .position = &positions[next] };
+        bool hit = physics_solve_pair(world, a, b, search->terrain);
+        if (world->report.pair_tests > search->dense_limit) {
+            search->tree = NULL;
+        } else if (hit && (a.body->inverse_mass > 0 || b.body->inverse_mass > 0)) {
+            /* Separation, confinement and terrain may move either participant.
+             * Re-query only the unvisited suffix, preserving sequential solver order. */
+            query = physics_box(a);
+            physics_refit(search, first, query);
+            physics_refit(search, next, physics_box(b));
+        }
+    }
+    /* Small worlds, dense passes and isolated player replay use a direct scan. */
+    for (; next < world->count; next++) {
         if (!world->bodies[next].occupied || world->bodies[next].trigger)
             continue;
         physics_participant_t b = { .body = &world->bodies[next], .position = &positions[next] };
-        physics_solve_pair(world, a, b, terrain);
+        physics_solve_pair(world, a, b, search->terrain);
     }
 }
 
@@ -1152,7 +1237,7 @@ static float physics_bottom(vec3_t position, const physics_body_t *body)
     return position.y - body->radius_m;
 }
 
-static void physics_solve_pair(physics_world_t *world, physics_participant_t a,
+static bool physics_solve_pair(physics_world_t *world, physics_participant_t a,
                                physics_participant_t b, const terrain_t *terrain)
 {
     assert(a.body != NULL && b.body != NULL);
@@ -1161,8 +1246,9 @@ static void physics_solve_pair(physics_world_t *world, physics_participant_t a,
 
     physics_shape_pose_t first = { .body = a.body, .position = *a.position };
     physics_shape_pose_t second = { .body = b.body, .position = *b.position };
+    world->report.pair_tests++;
     if (!physics_contact(&hit, first, second))
-        return;
+        return false;
     size_t slot_a = physics_body_index(world, a.body);
     size_t slot_b = physics_body_index(world, b.body);
     physics_report_contact(world, slot_a, slot_b, hit.normal);
@@ -1178,6 +1264,7 @@ static void physics_solve_pair(physics_world_t *world, physics_participant_t a,
         physics_recheck_terrain(world, a, first.position, terrain);
         physics_recheck_terrain(world, b, second.position, terrain);
     }
+    return true;
 }
 
 static void physics_recheck_terrain(physics_world_t *world, physics_participant_t part,

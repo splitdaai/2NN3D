@@ -55,6 +55,9 @@ static void test_input_edges(void);
 /* Mouse motion accumulates within a frame and clears after it. */
 static void test_input_mouse(void);
 
+/* A hidden tab forgets physical controls but keeps scripted replay and quit. */
+static void test_input_interrupt(void);
+
 /* The script replaces devices while enabled. */
 static void test_input_script(void);
 
@@ -72,6 +75,7 @@ void test_input_run(void)
     test_input_axes();
     test_input_edges();
     test_input_mouse();
+    test_input_interrupt();
     test_input_script();
     test_input_errors();
 }
@@ -152,6 +156,42 @@ static void test_input_mouse(void)
     test_check(test_near(input_axis(&in, INPUT_TEST_LOOK), moved_px), "mouse motion accumulates");
     input_end_frame(&in);
     test_check(test_near(input_axis(&in, INPUT_TEST_LOOK), 0.0f), "mouse delta clears");
+}
+
+static void test_input_interrupt(void)
+{
+    input_t in;
+    if (!test_check(input_init(&in, test_input_map()) == INPUT_OK, "interrupt bindings"))
+        return;
+    input_feed_key(&in, INPUT_KEY_W, true);
+    input_feed_key(&in, INPUT_KEY_SPACE, true);
+    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_X, 1);
+    input_feed_pad_button(&in, INPUT_PAD_SOUTH, true);
+    input_feed_motion(&in, (input_motion_t){.x = 33, .delta_x = 5});
+    input_feed_button(&in, 1, true);
+    input_feed_scroll(&in, 1);
+    input_script_axis(&in, INPUT_TEST_MOVE, INPUT_TEST_SCRIPT);
+    input_feed_quit(&in);
+    input_set_suspended(&in, true);
+    input_feed_key(&in, INPUT_KEY_SPACE, true);
+    input_feed_pad_button(&in, INPUT_PAD_SOUTH, true);
+    input_feed_pad_axis(&in, INPUT_SOURCE_PAD_LEFT_X, 1);
+    input_feed_button(&in, 1, true);
+    input_feed_motion(&in, (input_motion_t){.delta_x = 11});
+    input_feed_scroll(&in, -1);
+    test_check(in.suspended && in.interrupted && in.quit &&
+               !input_is_pressed(&in, INPUT_TEST_FIRE) && !in.held[INPUT_KEY_W] &&
+               !in.held[INPUT_PAD_SOUTH] && !in.pressed[INPUT_PAD_SOUTH] && in.pad[0] == 0 &&
+               !in.mouse_held[0] && !in.mouse_pressed[0] && in.cursor_x == 33 &&
+               in.delta_x == 0 && in.scroll_y == 0, "lost physical input is neutral");
+    input_end_frame(&in);
+    input_set_suspended(&in, false);
+    input_feed_key(&in, INPUT_KEY_W, true);
+    test_check(in.interrupted && input_axis(&in, INPUT_TEST_MOVE) == 1, "fresh input on return");
+    input_end_frame(&in);
+    input_script_enable(&in, true);
+    test_check(!in.interrupted && input_axis(&in, INPUT_TEST_MOVE) == INPUT_TEST_SCRIPT,
+               "interruption flag expires and replay survives");
 }
 
 static void test_input_script(void)

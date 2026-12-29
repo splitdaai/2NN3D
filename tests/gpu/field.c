@@ -17,6 +17,8 @@ enum {
     FIELD_COUNT = FIELD_SIDE * FIELD_SIDE,
     FIELD_CELLS = FIELD_COUNT / (FIELD_CELL * FIELD_CELL),
     FIELD_FRAMES = 32,
+    FIELD_TAIL_START = FIELD_CELLS / 2,
+    FIELD_LAST_BATCH = 2,
     FIELD_GRID = 9,
     FIELD_TUFT_TRIANGLES = 6,
     FIELD_BLOCK_TRIANGLES = 12,
@@ -53,6 +55,26 @@ static bool gpu_field_scatter(gpu_field_t *field, const terrain_t *terrain);
 
 /* Two disjoint visible ranges must not submit the instances between them. */
 static bool gpu_field_spans(game_t *game, render_pass_t pass);
+
+/* A zero cutoff keeps every texel, including fully transparent ones, like opaque. */
+static bool gpu_field_solid(game_t *game, render_pass_t pass);
+
+/* Compare a mixed resident/streamed view with its fully streamed reference. */
+static bool gpu_field_resident(game_t *game, gpu_field_t *field, render_pass_t pass);
+
+/* Exercise two disjoint spans, an intervening streamed draw and a return to the same owner. */
+static bool gpu_field_mixed(game_t *game, gpu_field_t *field, render_pass_t pass,
+                            render_resident_t *resident);
+
+/* Replace only the middle span. Its neighbours must retain their original colours. */
+static bool gpu_field_update(game_t *game, render_pass_t pass, render_batch_t *middle,
+                             render_resident_t *resident);
+
+/* Refuse invalid edits without disturbing GPU data or state. */
+static bool gpu_field_bounds(render_resident_t *resident, const instance_t *items);
+
+/* Refuse ambiguous or out-of-bounds sources before submitting any draws. */
+static bool gpu_field_mismatch(game_t *game, render_pass_t pass, render_resident_t *resident);
 
 /* A fully rejected batch must have the same state cost and image as no batch. */
 static bool gpu_field_empty(game_t *game, render_pass_t pass);
@@ -196,7 +218,13 @@ static gpu_status_t gpu_field_run(game_t *game, gpu_field_t *field)
     if (status != SCENE_OK)
         return GPU_ERR_SCENE;
     bool receiver = gpu_field_shadow(game, pass);
-    return receiver ? GPU_OK : GPU_ERR_PICTURE;
+    if (!receiver)
+        return GPU_ERR_PICTURE;
+    if (!gpu_field_solid(game, pass))
+        return GPU_ERR_PICTURE;
+    bool resident = gpu_field_resident(game, field, pass);
+    printf("%s resident grass, streamed edits and disjoint ranges\n", resident ? "PASS" : "FAIL");
+    return resident ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t gpu_field_invalid(game_t *game, render_pass_t pass)
@@ -261,6 +289,155 @@ static bool gpu_field_spans(game_t *game, render_pass_t pass)
            stats->draw_calls == 2 + split.cell_count + GPU_OUTPUT_DRAWS;
 }
 
+static bool gpu_field_solid(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.batches);
+    render_batch_t batch = *pass.batches;
+    pass.batches = &batch;
+    batch.grass = false;
+    batch.material.cutoff = 0;
+    batch.material.fog_per_m = 0.02f;
+    batch.material.tint = vec_make(0.8f, 1, 0.6f);
+    pass.env.fog_color = vec_make(0.1f, 0.2f, 0.4f);
+    if (!gpu_field_frame(game, &pass, &game->baseline))
+        return false;
+    batch.material.blend = SCENE_OPAQUE;
+    if (!gpu_field_frame(game, &pass, &game->candidate))
+        return false;
+    bool matched = !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+    batch.material.blend = SCENE_CUTOUT;
+    batch.material.cutoff = GRASS_CUTOFF;
+    if (!gpu_field_frame(game, &pass, &game->candidate))
+        return false;
+    bool clipped = memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0;
+    printf("%s opaque prop parity and cutout restoration\n", matched && clipped ? "PASS" : "FAIL");
+    return matched && clipped;
+}
+
+static bool gpu_field_resident(game_t *game, gpu_field_t *field, render_pass_t pass)
+{
+    assert(game && field && pass.batches == &field->batch);
+    render_resident_t resident = {0};
+    render_status_t uploaded = render_resident_init(&resident, pass.batches);
+    if (uploaded != RENDER_OK)
+        return false;
+    bool guarded = gpu_field_mismatch(game, pass, &resident);
+    bool bounded = gpu_field_bounds(&resident, field->items);
+    bool matched = gpu_field_mixed(game, field, pass, &resident);
+    render_resident_deinit(&resident);
+    render_batch_t stale = field->batch;
+    stale.instances = NULL;
+    stale.resident = &resident;
+    pass.batches = &stale;
+    render_status_t drawn = render_draw(&game->renderer, &pass);
+    render_status_t released = render_resident_update(&resident, 0, field->items, 1);
+    return guarded && bounded && matched && drawn == RENDER_ERR_ARG &&
+           released == RENDER_ERR_ARG && render_device_is_ok();
+}
+
+static bool gpu_field_mixed(game_t *game, gpu_field_t *field, render_pass_t pass,
+                            render_resident_t *resident)
+{
+    assert(game && field && resident);
+    render_batch_t original = field->batch;
+    render_batch_t batches[] = {original, original, original};
+    pass.batches = batches;
+    pass.batch_count = sizeof(batches) / sizeof(batches[0]);
+    const instance_cell_t *cells = field->cells;
+    instance_cell_t split[] = {cells[0], cells[FIELD_TAIL_START - 1]};
+    batches[0].cells = split;
+    batches[0].cell_count = sizeof(split) / sizeof(split[0]);
+    batches[1].cells = cells + 1;
+    batches[1].cell_count = FIELD_TAIL_START - batches[0].cell_count;
+    batches[FIELD_LAST_BATCH].cells = cells + FIELD_TAIL_START;
+    batches[FIELD_LAST_BATCH].cell_count = FIELD_CELLS - FIELD_TAIL_START;
+    /* Only the middle draw should pick up CPU edits made after upload. */
+    for (size_t i = cells[1].first; i < cells[FIELD_TAIL_START - 1].first; ++i)
+        field->items[i].tint = vec_make(1, 0, 0);
+    if (!gpu_field_frame(game, &pass, &game->baseline))
+        return false;
+    for (size_t i = 0; i < FIELD_COUNT; ++i)
+        field->items[i].tint = vec_make(1, 0, 0);
+    batches[0].instances = NULL;
+    batches[0].resident = resident;
+    batches[FIELD_LAST_BATCH].instances = NULL;
+    batches[FIELD_LAST_BATCH].resident = resident;
+    /* The second view must reset the cached offset to zero after the final span. */
+    for (size_t i = 0; i <= 1; ++i) {
+        if (!gpu_field_frame(game, &pass, &game->candidate))
+            return false;
+        if (memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+            return false;
+    }
+    return game->renderer.stats.instances_drawn == FIELD_COUNT &&
+           gpu_field_update(game, pass, &batches[1], resident);
+}
+
+static bool gpu_field_update(game_t *game, render_pass_t pass, render_batch_t *middle,
+                             render_resident_t *resident)
+{
+    assert(game && middle && middle->cell_count && resident);
+    const instance_t *items = middle->instances;
+    size_t first = middle->cells[0].first;
+    instance_cell_t last = middle->cells[middle->cell_count - 1];
+    size_t count = last.first + last.count - first;
+    middle->instances = NULL;
+    middle->resident = resident;
+    /* The untouched snapshot must differ from the streamed red centre. */
+    bool captured = gpu_field_frame(game, &pass, &game->candidate);
+    if (!captured || !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return false;
+    render_status_t changed = render_resident_update(resident, first, items + first, count);
+    if (changed != RENDER_OK)
+        return false;
+    captured = gpu_field_frame(game, &pass, &game->candidate);
+    if (!captured || memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return false;
+    /* Replacing every record now turns both neighbouring spans red as well. */
+    if (render_resident_update(resident, 0, items, resident->count) != RENDER_OK ||
+        !gpu_field_frame(game, &pass, &game->candidate) ||
+        !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return false;
+    /* Replay the same spans from the CPU to verify every replacement. */
+    render_batch_t batches[] = {pass.batches[0], *middle, pass.batches[FIELD_LAST_BATCH]};
+    for (size_t i = 0; i < pass.batch_count; ++i) {
+        batches[i].resident = NULL;
+        batches[i].instances = items;
+    }
+    pass.batches = batches;
+    return gpu_field_frame(game, &pass, &game->baseline) &&
+           !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+}
+
+static bool gpu_field_bounds(render_resident_t *resident, const instance_t *items)
+{
+    assert(resident && items);
+    render_status_t missing = render_resident_update(resident, 0, NULL, 1);
+    render_status_t empty = render_resident_update(resident, 0, items, 0);
+    render_status_t past = render_resident_update(resident, resident->count, items, 1);
+    render_status_t offset = render_resident_update(resident, SIZE_MAX, items, 1);
+    render_status_t oversized = render_resident_update(resident, 1, items, SIZE_MAX);
+    return missing == RENDER_ERR_ARG && empty == RENDER_ERR_ARG && past == RENDER_ERR_ARG &&
+           offset == RENDER_ERR_ARG && oversized == RENDER_ERR_ARG;
+}
+
+static bool gpu_field_mismatch(game_t *game, render_pass_t pass, render_resident_t *resident)
+{
+    assert(game && pass.batches && resident);
+    render_batch_t batch = *pass.batches;
+    pass.batches = &batch;
+    batch.resident = resident;
+    render_status_t ambiguous = render_draw(&game->renderer, &pass);
+    batch.instances = NULL;
+    batch.count++;
+    render_status_t oversized = render_draw(&game->renderer, &pass);
+    batch.count--;
+    batch.mesh.index_count++;
+    render_status_t wrong_mesh = render_draw(&game->renderer, &pass);
+    return ambiguous == RENDER_ERR_ARG && oversized == RENDER_ERR_ARG &&
+           wrong_mesh == RENDER_ERR_ARG;
+}
+
 static bool gpu_field_empty(game_t *game, render_pass_t pass)
 {
     assert(game && pass.batches);
@@ -307,6 +484,7 @@ static bool gpu_field_wind(game_t *game, render_pass_t pass)
            " triangles\n", stats.instances_drawn, stats.cells_visible, stats.draw_calls,
            stats.triangles);
     if (stats.instances_drawn != FIELD_COUNT || stats.cells_visible != FIELD_CELLS ||
+        stats.stream_bytes != FIELD_COUNT * sizeof(instance_t) ||
         stats.draw_calls > FIELD_DRAW_LIMIT || stats.triangles != FIELD_EXPECTED_TRIANGLES)
         return false;
     pass.env.wind_time_s += 1;

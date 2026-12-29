@@ -1,0 +1,165 @@
+"""Reject misleading wins even when pooled medians and all five captures look good."""
+import json
+import tempfile
+import unittest
+from itertools import pairwise, permutations
+from pathlib import Path
+
+from consistency import comparisons, validate
+from protocol import order, receipt
+from report import paired
+from strict import RENDERERS, assess, evaluate
+from test_consistency import fixture
+
+
+def run_data():
+    data = fixture()
+    data["config"].update(groups=40, repeats=8, pacing=60)
+    data["manifest"]["shader"] = "shared-white"
+    base = {(t["name"], t["engine"]): t for t in data["trials"]}
+    data["trials"] = []
+    for r in range(8):
+        for idx, name in enumerate(data["config"]["scenes"]):
+            for engine in order(RENDERERS, r, idx):
+                cost = .9 if engine == "nn3d" else 1
+                data["trials"].append(dict(base[name, engine], repeat=r, wall=[cost]*40,
+                    frameCpu=[.1]*60, frameGpu=[cost]*60, frameGaps=[16.67]*60,
+                    raf=[16.67]*60, timer=True))
+    return data
+
+
+def orbit_run():
+    data = run_data()
+    data["config"].update(groups=80, scenes=["orbit"])
+    data["manifest"]["bundles"]["orbit"] = [{"file": "build/orbit.bin", "sha256": "d"*64}]
+    data["trials"] = [t for t in data["trials"] if t["name"] == "forest"]
+    for t in data["trials"]:
+        t.update(name="orbit", wall=t["wall"] * 2,
+                 audit=t["audit"] + [dict(frame=480, sha256="e"*64, draws=1, uploads=0, triangles=4)])
+    data["parity"] = [dict(name="orbit", engine=e, frame=f, mae=0, worst=0)
+                      for e in ("nn3d", "three", "babylon") for f in (0, 1, 61, 137, 240, 480)]
+    return data
+
+
+def our_forest(data):
+    return [t for t in data["trials"] if t["engine"] == "nn3d" and t["name"] == "forest"]
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_drive_only(self):
+        data = orbit_run()
+        summary = assess(data)
+        self.assertTrue(summary["passed"])
+        self.assertEqual(set(summary["frames"]), {"orbit"})
+        self.assertEqual([c["rival"] for c in summary["checks"]], ["three", "babylon"])
+        samples, _ = validate(data)
+        self.assertEqual(len(list(comparisons([samples]))), 2)
+        self.assertIn("Orbit Rush · Copper Wash", paired(data))
+        self.assertNotIn("Geometric mean", paired(data))
+        self.assertEqual(receipt(b"", data)["frames"], {"orbit": 700})
+
+    def test_incomplete_or_mixed_drive(self):
+        for change in (
+            lambda d: d["config"]["scenes"].append("forest"),
+            lambda d: d["config"]["scenes"].append("orbit"),
+            lambda d: d["config"].update(batch=7),
+            lambda d: d["manifest"]["bundles"].pop("orbit"),
+            lambda d: d["manifest"]["bundles"]["orbit"][0].update(file="build/other.bin"),
+            lambda d: d["manifest"]["bundles"]["orbit"][0].update(sha256=""),
+            lambda d: d["trials"].pop(),
+            lambda d: d["trials"][-1].update(name="arena"),
+            lambda d: d["parity"].pop(),
+        ):
+            with self.subTest(change=change):
+                data = orbit_run()
+                change(data)
+                with self.assertRaises(ValueError):
+                    assess(data)
+        # A whole missing checkpoint must fail even if every trial and RGB comparison agrees.
+        data = orbit_run()
+        for row in data["trials"]:
+            row["audit"].pop()
+        data["parity"] = [item for item in data["parity"] if item["frame"] != 480]
+        with self.assertRaisesRegex(ValueError, "audit frames"):
+            assess(data)
+
+    def test_balance(self):
+        rounds = [order(RENDERERS, i, 3) for i in range(4)]
+        self.assertCountEqual([pair for row in rounds for pair in pairwise(row)],
+                              permutations(RENDERERS, 2))
+        for position in zip(*rounds):
+            self.assertCountEqual(position, RENDERERS)
+        data = run_data()
+        data["trials"][:2] = reversed(data["trials"][:2])
+        with self.assertRaisesRegex(ValueError, "order"):
+            assess(data)
+
+    def test_receipt_is_invalid_after_any_timing_or_build_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = run_data()
+            path = Path(folder) / "results.json"
+            raw = json.dumps(data).encode()
+            path.write_bytes(raw)
+            with self.assertRaises(FileNotFoundError):
+                evaluate(path)
+            proof = path.with_suffix(".replay.json")
+            proof.write_text(json.dumps(receipt(raw, data)))
+            self.assertTrue(evaluate(path)["passed"])
+            data["manifest"]["bundles"]["nn3d"][0]["sha256"] = "c"*64
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "replay"):
+                evaluate(path)
+            path.write_bytes(raw)
+            partial = receipt(raw, data)
+            partial["frames"]["flight"] -= 1
+            proof.write_text(json.dumps(partial))
+            with self.assertRaisesRegex(ValueError, "replay"):
+                evaluate(path)
+
+    def test_marginal_wins_and_tails(self):
+        data = run_data()
+        forest = our_forest(data)
+        for row in forest[:2]:
+            row["wall"] = [.98]*40
+        self.assertEqual(assess(data)["checks"][0]["reasons"], ["paired margin"])
+        for row in forest:
+            row["wall"] = [.9]*37 + [1.1]*3
+            row["frameGpu"][-4:] = [1.2]*4
+        result = assess(data)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["checks"][0]["reasons"], ["batch p95", "GPU p95"])
+
+    def test_hitches_do_not_cross_round_boundaries(self):
+        data = run_data()
+        forest = our_forest(data)
+        forest[0]["frameGaps"][-3:] = [30, 90, 80]
+        forest[1]["frameGaps"][:2] = [42, 99]
+        result = assess(data)
+        stats = result["frames"]["forest"]["nn3d"]
+        self.assertEqual((stats["worst"], stats["hitches"], stats["longest"]), (99, 5, 3))
+        self.assertEqual(result["checks"][0]["reasons"], ["callback gaps"])
+
+    def test_disjoint_queries_do_not_become_fast_frames(self):
+        data = run_data()
+        row = our_forest(data)[0]
+        row["frameGpu"] = [None] * 60
+        result = assess(data)
+        self.assertEqual(result["checks"][0]["reasons"], ["insufficient GPU timing"])
+        self.assertEqual(result["frames"]["forest"]["nn3d"]["gpu_samples"], 420)
+
+    def test_invalid_evidence(self):
+        for mutate in (
+            lambda d: d["manifest"].update(shader="white-vs-solid"),
+            lambda d: d["trials"][0]["frameCpu"].pop(),
+            lambda d: d["trials"][0].update(frameGpu=[float("inf")]*60),
+            lambda d: d["trials"][0].update(raf=[8.33]*60),
+            lambda d: d["trials"][0].update(frameGaps=[0]*60),
+        ):
+            data = run_data()
+            mutate(data)
+            with self.assertRaises(ValueError):
+                assess(data)
+
+
+if __name__ == "__main__":
+    unittest.main()

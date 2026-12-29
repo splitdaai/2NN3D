@@ -57,6 +57,8 @@ typedef struct {
     /* Optional NN3D_REPLAY_INVENTORY file beside the executable. Leave assets and
      * asset_count zero to read its staged paths when playback starts. */
     const char *inventory;
+    /* Opt in to per-tick CPU stage, work and fresh GPU samples in native records. */
+    bool inspect;
 } runner_config_t;
 
 /* True only for a native invocation with a valid replay command line. */

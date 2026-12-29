@@ -4,6 +4,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "nn3d/light.h"
 
@@ -17,6 +18,41 @@ typedef struct {
     double squared[LIGHTS_PER_DRAW];
     size_t used;
 } light_selection_t;
+
+typedef struct {
+    vec3_t center;
+    double radius;
+} light_sphere_t;
+
+typedef struct {
+    const uint64_t *starts;
+    const uint64_t *ends;
+} light_span_t;
+
+/* Expand only the broad phase by roundoff in the exact squared-distance test. */
+static const double LIGHT_PADDING = 1.0 + 8.0 * DBL_EPSILON;
+
+/* Place an axis endpoint into a grid slice, clamping outliers to the edge slices. */
+static size_t light_slice(const light_axis_t *axis, double point);
+
+/* Reset one axis for a new distribution of emitter centres. */
+static void light_axis_init(light_axis_t *axis, double lo, double hi);
+
+/* Mark the inclusive range endpoints of one emitter in the two mask tables. */
+static void light_axis_add(light_axis_t *axis, size_t index, double center, double range);
+
+/* Prefix and suffix unions turn the endpoint tables into interval-overlap queries. */
+static void light_axis_finish(light_axis_t *axis);
+
+/* Find emitters that start before the far edge and end after the near edge. */
+static light_span_t light_span(const light_axis_t *axis, double center, double radius);
+
+/* Index of the lowest set bit in a nonempty mask. */
+static size_t light_first_bit(uint64_t word);
+
+/* Share the exact sphere test and stable ordering with linear selection. */
+static void light_consider(light_selection_t *selection, light_list_t list,
+                           light_sphere_t sphere, size_t i);
 
 /* True when all three components are finite. */
 static bool light_is_finite(vec3_t v);
@@ -97,21 +133,154 @@ size_t light_select(size_t *out_indices, light_list_t list, mat4_t world, float 
     if (out_indices == NULL || list.count == 0 || !light_has_storage(list) ||
         radius_m < 0 || !isfinite(radius_m))
         return 0;
-    vec3_t center = mat_translation(world);
-    double radius = (double)radius_m * light_stretch(world);
+    light_sphere_t sphere = {mat_translation(world), (double)radius_m * light_stretch(world)};
     light_selection_t selection = {.indices = out_indices};
+    for (size_t i = 0; i < list.count; i++)
+        light_consider(&selection, list, sphere, i);
+    return selection.used;
+}
+
+void light_clusters_build(light_clusters_t *clusters, light_list_t list)
+{
+    assert(clusters);
+    clusters->list = list;
+    clusters->queries = 0;
+    clusters->candidates = 0;
+    clusters->indexed = list.lights && list.count >= LIGHT_CLUSTER_MIN &&
+                        list.count <= LIGHT_CLUSTER_MAX;
+    if (!clusters->indexed)
+        return;
+    vec3_t lo = list.lights[0].position;
+    vec3_t hi = lo;
+    for (size_t i = 1; i < list.count; i++) {
+        vec3_t p = list.lights[i].position;
+        lo = vec_make(fminf(lo.x, p.x), fminf(lo.y, p.y), fminf(lo.z, p.z));
+        hi = vec_make(fmaxf(hi.x, p.x), fmaxf(hi.y, p.y), fmaxf(hi.z, p.z));
+    }
+    light_axis_init(&clusters->x, lo.x, hi.x);
+    light_axis_init(&clusters->y, lo.y, hi.y);
+    light_axis_init(&clusters->z, lo.z, hi.z);
     for (size_t i = 0; i < list.count; i++) {
         vec3_t p = list.lights[i].position;
-        double x = (double)p.x - center.x;
-        double y = (double)p.y - center.y;
-        double z = (double)p.z - center.z;
-        double squared = x * x + y * y + z * z;
-        float range_m = list.lights[i].range_m;
-        double reach = radius + range_m;
-        if (squared <= reach * reach && light_is_range_valid(range_m))
-            light_insert(&selection, i, squared);
+        double range = (double)list.lights[i].range_m * LIGHT_PADDING;
+        light_axis_add(&clusters->x, i, p.x, range);
+        light_axis_add(&clusters->y, i, p.y, range);
+        light_axis_add(&clusters->z, i, p.z, range);
+    }
+    light_axis_finish(&clusters->x);
+    light_axis_finish(&clusters->y);
+    light_axis_finish(&clusters->z);
+}
+
+size_t light_clusters_select(size_t *out_indices, light_clusters_t *clusters, mat4_t world,
+                             float radius_m)
+{
+    if (!clusters || !out_indices || radius_m < 0 || !isfinite(radius_m))
+        return 0;
+    clusters->queries++;
+    light_list_t list = clusters->list;
+    if (!clusters->indexed) {
+        if (light_has_storage(list))
+            clusters->candidates += list.count;
+        return light_select(out_indices, list, world, radius_m);
+    }
+    vec3_t p = mat_translation(world);
+    light_sphere_t sphere = {p, (double)radius_m * light_stretch(world)};
+    double radius = sphere.radius * LIGHT_PADDING;
+    light_span_t x = light_span(&clusters->x, p.x, radius);
+    light_span_t y = light_span(&clusters->y, p.y, radius);
+    light_span_t z = light_span(&clusters->z, p.z, radius);
+    light_selection_t selection = {.indices = out_indices};
+    for (size_t i = 0; i < LIGHT_CLUSTER_WORDS; i++) {
+        uint64_t bits = x.starts[i] & x.ends[i] & y.starts[i] & y.ends[i] &
+                        z.starts[i] & z.ends[i];
+        /* Consume each candidate once, in the input order used by light_select. */
+        while (bits) {
+            size_t index = i * LIGHT_CLUSTER_BITS + light_first_bit(bits);
+            light_consider(&selection, list, sphere, index);
+            clusters->candidates++;
+            bits &= bits - 1;
+        }
     }
     return selection.used;
+}
+
+static size_t light_slice(const light_axis_t *axis, double point)
+{
+    double cell = (point - axis->origin) * axis->scale;
+    if (!(cell > 0))
+        return 0;
+    if (cell >= (double)LIGHT_CLUSTER_SLICES)
+        return LIGHT_CLUSTER_SLICES - 1;
+    return (size_t)cell;
+}
+
+static void light_axis_init(light_axis_t *axis, double lo, double hi)
+{
+    assert(axis);
+    memset(axis, 0, sizeof(*axis));
+    axis->origin = lo;
+    /* A flat distribution occupies one slice. The other axes can still reject. */
+    axis->scale = hi > lo ? (double)LIGHT_CLUSTER_SLICES / (hi - lo) : 0;
+}
+
+static void light_axis_add(light_axis_t *axis, size_t index, double center, double range)
+{
+    assert(axis && index < LIGHT_CLUSTER_MAX);
+    size_t word = index / LIGHT_CLUSTER_BITS;
+    uint64_t bit = UINT64_C(1) << (index % LIGHT_CLUSTER_BITS);
+    axis->starts[light_slice(axis, center - range)][word] |= bit;
+    axis->ends[light_slice(axis, center + range)][word] |= bit;
+}
+
+static void light_axis_finish(light_axis_t *axis)
+{
+    assert(axis);
+    for (size_t i = 1; i < LIGHT_CLUSTER_SLICES; i++) {
+        size_t j = LIGHT_CLUSTER_SLICES - 1 - i;
+        for (size_t word = 0; word < LIGHT_CLUSTER_WORDS; word++) {
+            axis->starts[i][word] |= axis->starts[i - 1][word];
+            axis->ends[j][word] |= axis->ends[j + 1][word];
+        }
+    }
+}
+
+static light_span_t light_span(const light_axis_t *axis, double center, double radius)
+{
+    assert(axis);
+    return (light_span_t){
+        axis->starts[light_slice(axis, center + radius)],
+        axis->ends[light_slice(axis, center - radius)]
+    };
+}
+
+static size_t light_first_bit(uint64_t word)
+{
+    assert(word);
+#if defined(__GNUC__) || defined(__clang__)
+    return (size_t)__builtin_ctzll(word);
+#else
+    size_t bit = 0;
+    while (!(word & 1)) {
+        word >>= 1;
+        bit++;
+    }
+    return bit;
+#endif
+}
+
+static void light_consider(light_selection_t *selection, light_list_t list,
+                           light_sphere_t sphere, size_t i)
+{
+    vec3_t p = list.lights[i].position;
+    double x = (double)p.x - sphere.center.x;
+    double y = (double)p.y - sphere.center.y;
+    double z = (double)p.z - sphere.center.z;
+    double squared = x * x + y * y + z * z;
+    float range_m = list.lights[i].range_m;
+    double reach = sphere.radius + range_m;
+    if (squared <= reach * reach && light_is_range_valid(range_m))
+        light_insert(selection, i, squared);
 }
 
 static bool light_is_finite(vec3_t v)

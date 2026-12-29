@@ -109,6 +109,14 @@ flight_status_t flight_init(flight_t *flight, const flight_cfg_t *cfg);
 /* Return to the starting pose and drop any waiting input. NULL is harmless. */
 void flight_reset(flight_t *flight);
 
+/* Drop waiting and held controls without disturbing the simulated pose or speeds.
+ * Use after a lost input stream. NULL is harmless. */
+void flight_cancel_input(flight_t *flight);
+
+/* Add only unconsumed mouse or stick look to a displayed pitch/yaw/roll. Does not
+ * advance simulation. Returns false and leaves the angles alone on NULL or no look. */
+bool flight_preview_look(const flight_t *flight, vec3_t *angles);
+
 /* Read this frame's mapped actions. frame_s scales analog look and may be zero. A game can
  * change the result before latching it, for example to look only with a button held. NULL or
  * an invalid duration gives an idle command. */

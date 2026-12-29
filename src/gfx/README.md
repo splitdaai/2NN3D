@@ -23,6 +23,34 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## Scene resolution and temporal antialiasing
+
+Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
+scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
+Projection aspect and detail selection still use the display size. Tone mapping,
+post-processing and HUD output retain their requested dimensions. Reducing scene
+resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+
+For adaptive rendering, set `measure_gpu` and feed `quality_sample_frame` the measured
+CPU draw time, the cadence and the renderer's GPU sample with its freshness and support
+flags. Choose the next frame's percentage from the returned tier. Skip allocation
+frames and call `quality_interrupt` across pauses and resizes.
+[Spaceship](../../examples/spaceship/README.md#optional-rendering-modes) shows the complete loop.
+
+Enable `temporal` independently for four-phase subpixel sampling. Keep `samples` at zero
+because the resolve needs single-sample depth. FXAA can still follow it. The resolve
+reprojects the previous view in linear light before tone mapping. It rejects depth
+mismatches and out-of-view history, clamps colour against the current neighbourhood
+and borrows one pixel of neighbouring depth along silhouettes. It has no per-object
+motion vectors. Rapid motion at similar depths and translucent surfaces can leave trails.
+
+Each renderer tracks one view and allocates two display-sized colour histories on first
+use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
+depth texture replaces the scene depth renderbuffer. Disabling temporal rendering frees
+both histories. Changing the camera node, clipping planes, scene size, display size
+or target format starts fresh, as does a failed draw. Set `reset_history` for one frame
+on teleports, camera cuts, scene replacement and long pauses. That frame is unjittered.
+
 ## Specular probes and baked occlusion
 
 Pass a live skybox in `render_pass_t.reflection_probe` and set `env.reflection_strength`
@@ -185,3 +213,33 @@ Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128
 For emission, set a linear `emissive` colour and a positive `emissive_strength`. An
 optional `TEXTURE_SRGB` emissive map multiplies the result, including in shadow.
 The scene borrows all texture handles. Keep them live until the material is removed.
+
+## Optional browser instance backend
+
+The Emscripten target `nn3d_web_instances` exposes the
+[web_instances API](../../include/nn3d/web_instances.h). It renders one opaque,
+white-albedo batch with directional light, ambient light and per-instance tint.
+It clears a dedicated canvas and writes linear colour directly. The normal renderer
+continues to handle textured materials, grass, shadows, post-processing and HUDs.
+
+Link the target, copy `web_instances.mjs` and `web_instances.wgsl` beside each other
+and import `attachInstanceDevice` from the module. Use a secure origin or localhost.
+
+```js
+import {attachInstanceDevice} from './web_instances.mjs';
+const device = await attachInstanceDevice(engine, canvas, {webgpu:true});
+console.log(device.backend);
+```
+
+The default is WebGL 2. An unavailable adapter, device or pipeline falls back to the
+engine's WebGL 2 instance renderer before acquiring a WebGPU canvas. Each module owns
+one device. Create batches after attachment and use `web_instances_update` between draws.
+Destroy every batch before calling `device.close()`. If a device is lost after attachment,
+draws fail and the host must recreate the device and batches on a fresh canvas.
+
+WebGPU tests scaled mesh spheres against all six planes, computes stable offsets and
+compacts visible IDs on the GPU. The GPU writes the instance count for `drawIndexedIndirect`.
+Only the diagnostic `device.selection()` reads the IDs back. The raster pass uses WebGL's
+bottom-up orientation to match subpixel rounding. This costs one additional full-size
+colour texture and a fullscreen pass that copies rows in reverse order without filtering.
+See the [formation viewer](../../examples/spaceship/README.md#formation-viewer).

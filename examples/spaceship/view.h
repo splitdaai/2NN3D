@@ -10,6 +10,8 @@ typedef struct {
     scene_t display;
     camera_t camera;
     float previous_speed_mps;
+    bool consumed_look;
+    quat_t look_start;
 } spaceship_view_t;
 
 /* Bind the chase camera to a fresh scene before placing the course. */
@@ -23,8 +25,14 @@ bool spaceship_view_snap(spaceship_view_t *view, const spaceship_course_t *cours
 bool spaceship_view_step(spaceship_view_t *view, spaceship_course_t *course,
                          spaceship_pilot_t *pilot, flight_t *controller);
 
+/* Optional pending look is borrowed only during presentation. */
+typedef struct {
+    const flight_t *controller;
+    float alpha;
+} spaceship_frame_t;
+
 /* Interpolate the graph and place the chase camera relative to the displayed ship. */
 bool spaceship_view_present(spaceship_view_t *view, const spaceship_course_t *course,
-                            const spaceship_pilot_t *pilot, const timestep_t *clock);
+                            const spaceship_pilot_t *pilot, spaceship_frame_t frame);
 
 #endif

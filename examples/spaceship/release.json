@@ -1,0 +1,10 @@
+{
+  "modules": [],
+  "assets": {
+    "grayscale.frag": "copy",
+    "meshes/hull.obj": "mesh",
+    "meshes/rail.obj": "mesh",
+    "route.txt": "copy",
+    "switch.wav": "copy"
+  }
+}

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "nn3d/mat.h"
 
@@ -35,6 +36,31 @@ typedef struct {
     size_t count;
 } light_list_t;
 
+/* Three axis masks encode a 16 x 16 x 16 world-space grid without allocating
+ * per-cell lists. Each bit belongs to the same emitter on every axis. */
+enum {
+    LIGHT_CLUSTER_MIN = 32,
+    LIGHT_CLUSTER_MAX = 256,
+    LIGHT_CLUSTER_SLICES = 16,
+    LIGHT_CLUSTER_BITS = 64,
+    LIGHT_CLUSTER_WORDS = LIGHT_CLUSTER_MAX / LIGHT_CLUSTER_BITS
+};
+
+typedef struct {
+    double origin;
+    double scale;
+    uint64_t starts[LIGHT_CLUSTER_SLICES][LIGHT_CLUSTER_WORDS];
+    uint64_t ends[LIGHT_CLUSTER_SLICES][LIGHT_CLUSTER_WORDS];
+} light_axis_t;
+
+typedef struct {
+    light_axis_t x, y, z;
+    light_list_t list;
+    uint64_t queries; /* Mesh and instance cell queries since the last build. */
+    uint64_t candidates; /* Exact sphere tests since the last build, including linear scans. */
+    bool indexed;
+} light_clusters_t;
+
 /* True for a finite, nonnegative light with positive range and finite RGB after scaling.
  * A spot needs a finite nonzero direction and distinct cone cosines with
  * 0 <= inner < outer <= pi/2. */
@@ -57,5 +83,13 @@ float light_cone(const light_t *light, float cosine);
  * to the mesh centre, then input order. Skips invalid ranges. Returns zero for a missing
  * array or bad radius. */
 size_t light_select(size_t *out_indices, light_list_t list, mat4_t world, float radius_m);
+
+/* Build once for a validated list. The array is borrowed and must stay unchanged until
+ * the last query. Rebuild after any edits. Lists outside the grid budget use a linear scan. */
+void light_clusters_build(light_clusters_t *clusters, light_list_t list);
+
+/* Same result and output size as light_select. Queries can span multiple grid cells. */
+size_t light_clusters_select(size_t *out_indices, light_clusters_t *clusters, mat4_t world,
+                             float radius_m);
 
 #endif /* NN_LIGHT_H */

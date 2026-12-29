@@ -31,6 +31,7 @@ void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batc
                            const scene_material_t *material);
 
 /* Select emitters for the posed mesh bound or world-space prop cell. */
-void render_upload_lights(render_mesh_batch_t *batch, mat4_t world, float radius_m);
+void render_upload_lights(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t world,
+                          float radius_m);
 
 #endif /* NN_RENDER_MATERIAL_H */

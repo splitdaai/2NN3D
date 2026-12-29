@@ -95,6 +95,13 @@ static void test_quality_fallback_reset(void);
 
 void test_quality_run(void)
 {
+    test_check(quality_scene_pixels(INT32_MAX, 0) == INT32_MAX &&
+               quality_scene_pixels(INT32_MAX, 100) == INT32_MAX, "native resolution");
+    test_check(quality_scene_pixels(1, 50) == 1 && quality_scene_pixels(321, 75) == 241 &&
+               quality_scene_pixels(1080, 75) == 810, "rounded scene resolution");
+    test_check(!quality_scene_pixels(0, 0) && !quality_scene_pixels(-1, 50) &&
+               !quality_scene_pixels(10, 49) && !quality_scene_pixels(10, 101),
+               "invalid scene resolution");
     test_quality_budget();
     test_quality_config();
     test_quality_full_shares();

@@ -1,0 +1,88 @@
+import { Buffer } from '@babylonjs/core/Buffers/buffer.pure.js'
+import { Camera } from '@babylonjs/core/Cameras/camera.pure.js'
+import { Engine } from '@babylonjs/core/Engines/engine.pure.js'
+import '@babylonjs/core/Engines/Extensions/engine.alpha.js'
+import '@babylonjs/core/Engines/Extensions/engine.rawTexture.js'
+import '@babylonjs/core/Engines/Extensions/engine.uniformBuffer.js'
+import '@babylonjs/core/Engines/AbstractEngine/abstractEngine.states.js'
+import '@babylonjs/core/Engines/AbstractEngine/abstractEngine.stencil.js'
+import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial.pure.js'
+import { RawTexture } from '@babylonjs/core/Materials/Textures/rawTexture.js'
+import { Color4 } from '@babylonjs/core/Maths/math.color.pure.js'
+import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.pure.js'
+import { Mesh } from '@babylonjs/core/Meshes/mesh.pure.js'
+import { Scene } from '@babylonjs/core/scene.pure.js'
+import { vertex, fragment } from './build/shaders.mjs'
+
+export async function setup(canvas, gl, workload) {
+    const { width, height } = canvas
+    const engine = new Engine(gl, false, { doNotHandleContextLost: true })
+    engine.setSize(width, height)
+    engine.setDepthFunctionToLessOrEqual()
+    const scene = new Scene(engine)
+    scene.clearColor = new Color4(...workload.clear, 1)
+    scene.activeCamera = new Camera('view', Vector3.Zero(), scene)
+
+    // Keep the GLSL ES 3.00 sources intact. Babylon uses the position semantic for bounds.
+    const material = new ShaderMaterial('instances', scene, {
+        vertexSource: '#version 300 es\n#define a_position position\n' + vertex,
+        fragmentSource: '#version 300 es\n' + fragment,
+    }, {
+        attributes: ['position', 'a_normal', 'a_root_yaw', 'a_scale_tint'],
+        uniforms: [],
+    }, false)
+    const clip = Matrix.Identity()
+    const eye = Vector3.Zero()
+    const white = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false)
+    material.setTexture('u_albedo', white)
+    material.setVector3('u_tint', Vector3.One())
+    material.setVector3('u_sun', Vector3.FromArray(workload.sun))
+    material.setVector3('u_light_dir', Vector3.FromArray(workload.light))
+    material.setVector3('u_fog_color', Vector3.FromArray(workload.clear))
+    material.setFloat('u_ambient', workload.ambient)
+    material.setFloat('u_fog_density', workload.fog)
+    material.setMatrix('u_view_proj', clip)
+    material.setVector3('u_eye', eye)
+
+    const updates = []
+    for (const batch of workload.batches) {
+        const mesh = new Mesh('batch', scene)
+        mesh.material = material
+        mesh.alwaysSelectAsActiveMesh = true
+        const geometry = new Buffer(engine, batch.vertices, false, 6)
+        mesh.setVerticesBuffer(geometry.createVertexBuffer('position', 0, 3))
+        mesh.setVerticesBuffer(geometry.createVertexBuffer('a_normal', 3, 3))
+        mesh.setIndices(batch.indices)
+
+        // Use Babylon's thin-instance draw path with compact transforms instead of matrices.
+        const instances = new Buffer(engine, batch.data, batch.dynamic, 8, false, true)
+        mesh.setVerticesBuffer(instances.createVertexBuffer('a_root_yaw', 0, 4))
+        mesh.setVerticesBuffer(instances.createVertexBuffer('a_scale_tint', 4, 4))
+        mesh.forcedInstanceCount = batch.data.length / 8
+        if (batch.dynamic) updates.push({ instances, batch })
+    }
+
+    // Compile the shared variant before freezing so readiness polling adds no startup delay.
+    await new Promise((resolve, reject) => {
+        material.onError = (_, message) => reject(new Error(message))
+        material.onCompiled = resolve
+        if (material.isReady(scene.meshes[0], true)) resolve()
+    })
+    // Batch membership never changes. Only instance data and camera uniforms move.
+    await new Promise((resolve, reject) => {
+        scene.freezeActiveMeshes(true, resolve, reject)
+    })
+    material.freeze()
+
+    return function draw() {
+        Matrix.FromArrayToRef(workload.clip, 0, clip)
+        Vector3.FromArrayToRef(workload.eye, 0, eye)
+        for (const { instances, batch } of updates) {
+            const { data, first, end } = batch
+            if (end <= first) continue
+            const span = !first && end*8 === data.length ? data : data.subarray(first*8, end*8)
+            instances.updateDirectly(span, first*8)
+        }
+        scene.render(false, true)
+    }
+}

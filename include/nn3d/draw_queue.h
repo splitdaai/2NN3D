@@ -54,6 +54,15 @@ typedef struct {
     size_t count;
 } draw_skin_t;
 
+/* One actual opaque triangle in mesh-local coordinates and original index order.
+ * Keep the mesh immutable. Recapture the face when replacing the mesh or its VAO.
+ * Hidden, clipped, stale, animated and back-facing occluders are ignored. */
+typedef struct {
+    nn_ref_t node;
+    uint32_t vao;
+    vec3_t triangle[MESH_TRIANGLE_CORNERS];
+} draw_occluder_t;
+
 typedef struct {
     mat4_t view;
     mat4_t projection;
@@ -65,6 +74,8 @@ typedef struct {
     vec3_t wind_dir;
     float wind_strength_m;
     float wind_time_s;
+    int32_t width_px; /* Required only for occlusion. */
+    const draw_occluder_t *occluder; /* Optional. Never provide one for a clipped view. */
 } draw_view_t;
 
 /* Exact major radius of a projected sphere in a perspective view with square pixels.

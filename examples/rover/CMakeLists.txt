@@ -48,6 +48,10 @@ add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c paus
                preferences.c selftest.c turf.c pennant.c login.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
+option(NN3D_ROVER_PENNANT_CROWD "Draw a line of GPU-animated flags beside the pennant" OFF)
+if(NN3D_ROVER_PENNANT_CROWD)
+    target_compile_definitions(rover PRIVATE NN3D_ROVER_PENNANT_CROWD)
+endif()
 
 if(EMSCRIPTEN)
     option(NN3D_ROVER_DOGEOS_WEB "Bind the optional browser sign-in host" OFF)
@@ -112,6 +116,26 @@ if(EMSCRIPTEN)
     if(NN3D_ROVER_THIN)
         target_compile_definitions(rover PRIVATE NN3D_ROVER_THIN)
         target_link_options(rover PRIVATE "--exclude-file=*crate-fine.obj")
+    endif()
+    option(NN3D_ROVER_STREAM "Load crate pages on demand from a Web Worker" OFF)
+    if(NN3D_ROVER_STREAM)
+        if(NN3D_ROVER_THIN)
+            message(FATAL_ERROR "Choose either streamed or thin crate detail")
+        endif()
+        target_compile_definitions(rover PRIVATE NN3D_ROVER_STREAM)
+        target_link_options(rover PRIVATE "--exclude-file=*crate-fine.obj"
+                                          "--exclude-file=*crate-trim.obj")
+        add_dependencies(rover nn3d_mesh_worker)
+        set_property(TARGET rover APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:nn3d_mesh_worker>")
+        add_custom_command(TARGET rover POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:nn3d_mesh_worker>" "$<TARGET_FILE_DIR:rover>"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:rover>/assets/meshes"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${rover_asset_dir}/meshes/crate-fine.obj"
+                "${rover_asset_dir}/meshes/crate-trim.obj"
+                "$<TARGET_FILE_DIR:rover>/assets/meshes"
+            VERBATIM)
     endif()
     option(NN3D_ROVER_SPLIT_ASSETS "Serve the terrain shard beside the Rover web preload" OFF)
     if(NN3D_ROVER_SPLIT_ASSETS)

@@ -3,6 +3,7 @@
 
 #include <assert.h>
 
+#include "render_crowd.h"
 #include "render_planar.h"
 
 static const uint64_t RENDER_HASH_OFFSET = UINT64_C(14695981039346656037);
@@ -63,6 +64,7 @@ uint64_t render_planar_content(const renderer_t *renderer, const render_pass_t *
     uint64_t hash = render_hash_appearance(render_hash_lighting(pass), pass);
     RENDER_HASH(env->shadow.strength);
     if (env->shadow.strength > 0) {
+        RENDER_HASH(env->shadow.cache_revision);
         RENDER_HASH(env->shadow.filtered);
         RENDER_HASH(env->shadow.bias);
         RENDER_HASH(env->shadow.cascades);
@@ -79,6 +81,14 @@ uint64_t render_planar_content(const renderer_t *renderer, const render_pass_t *
         hash = render_hash_queue(hash, &renderer->queue, pass, true);
     }
     hash = render_hash_batches(hash, pass);
+    if (pass->crowd_count)
+        RENDER_HASH(pass->crowd_count);
+    for (size_t i = 0; i < pass->crowd_count; ++i) {
+        const crowd_t *group = pass->crowds[i];
+        RENDER_HASH(group->atlas);
+        RENDER_HASH(group->revision);
+        RENDER_HASH(group->frame);
+    }
     return render_hash_queue(hash, &renderer->planar.queue, pass, false);
 }
 
@@ -156,6 +166,9 @@ static uint64_t render_hash_batches(uint64_t hash, const render_pass_t *pass)
             continue;
         RENDER_HASH(batch->mesh.vao);
         RENDER_HASH(batch->texture.id);
+        const render_resident_t *resident = batch->resident;
+        if (resident)
+            RENDER_HASH(resident->vbo);
         hash = render_hash_material(hash, &batch->material);
         RENDER_HASH(batch->max_distance_m);
         RENDER_HASH(batch->grass);

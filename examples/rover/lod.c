@@ -181,10 +181,13 @@ static lod_status_t lod_report(const lod_t *run)
     if (status != PERF_OK)
         return LOD_ERR_FRAME;
     const rover_t *rover = run->rover;
+    const char *preset = rover->lean_lod ? "lean" : "full";
+    if (rover->stream_lod)
+        preset = rover->lean_lod ? "stream-lean" : "stream";
     int written = printf("LOD %s cap=%zu size=%" PRId32 "x%" PRId32
                          " frames=%zu triangles=%" PRIu64 " median_ns=%.1f p95_ns=%" PRIu64
                          " fine=%zu trim=%zu box=%zu\n",
-                         rover->lean_lod ? "lean" : "full", rover->crate_detail.finest,
+                         preset, rover->crate_detail.finest,
                          run->width_px, run->height_px, run->perf.count, run->triangles,
                          summary.median_ns, run->perf.sorted_ns[LOD_P95],
                          run->levels[ROVER_LOD_FINE], run->levels[ROVER_LOD_TRIM],

@@ -62,6 +62,7 @@ typedef struct {
     physics_event_t events[PHYSICS_MAX_EVENTS];
     size_t count;
     bool overflow;
+    size_t pair_tests; /* Solid narrow-phase tests across all solver passes. */
 } physics_report_t;
 
 /* Optional per-step movement requests, cleared by physics_step. A zero gravity

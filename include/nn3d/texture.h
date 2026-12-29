@@ -27,6 +27,8 @@ typedef struct {
     uint32_t id;
     int32_t width_px;
     int32_t height_px;
+    /* Loader-verified constant albedo. Clear before externally modifying texels. */
+    bool solid_white;
 } texture_t;
 
 /* Borrowed, tightly packed RGBA8 rows. Row order is preserved.

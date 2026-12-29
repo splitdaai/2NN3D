@@ -36,6 +36,8 @@ enum {
     ROVER_CONVOY_OFFSET_PX = 60, /* Both link rows end at y = 106. */
     ROVER_TITLE_BYTES = 128,
     ROVER_COUNTER_BYTES = 64,
+    ROVER_PAGE_BYTES = 32 * 1024,
+    ROVER_RESIDENT_BYTES = 44 * 1024,
     ROVER_CLOCK_BYTES = 16
 };
 
@@ -58,6 +60,13 @@ static const daylight_cfg_t ROVER_DAY = {
     .keys = ROVER_SKY, .count = sizeof(ROVER_SKY) / sizeof(ROVER_SKY[0]),
     .sunrise_hour = 6, .tilt_rad = 0.5f
 };
+
+/* Keep the worker glue out of the standard and thin web packages. */
+#if defined(__EMSCRIPTEN__) && !defined(NN3D_ROVER_STREAM)
+static const bool ROVER_STREAM_ENABLED = false;
+#else
+static const bool ROVER_STREAM_ENABLED = true;
+#endif
 
 static const float ROVER_LABEL_STEP = 22.0f;
 static const float ROVER_FINE_PX = 100;
@@ -192,6 +201,12 @@ static const char *rover_select_bloom_label(const rover_t *rover);
 
 /* Return a static feedback label for F9, or NULL if all preview filters are off. */
 static const char *rover_select_filter_label(const rover_t *rover);
+
+/* Open two optional pages once. The ordinary crate stays drawable during loading. */
+static rover_status_t rover_open_pages(rover_t *rover);
+
+/* Configure the shared descriptor for this frame's visible crates. */
+static rover_status_t rover_crate_detail(rover_t *rover);
 
 /* Apply the queue preview only to this frame's interpolated drawables. */
 static rover_status_t rover_queue_preview(rover_t *rover);
@@ -398,6 +413,9 @@ void rover_deinit(rover_t *rover)
     rover->convoy = NULL;
     render_post_deinit(&rover->vignette);
     render_post_deinit(&rover->grayscale);
+    if (ROVER_STREAM_ENABLED)
+        mesh_stream_destroy(rover->pages);
+    rover->pages = NULL;
     demo_deinit(&rover->demo);
     if (rover->renderer_ready)
         render_deinit(&rover->renderer);
@@ -588,6 +606,12 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
     render_status_t status = render_draw(&rover->renderer, pass);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)status);
+    if (ROVER_STREAM_ENABLED && rover->pages) {
+        mesh_stream_frame_t frame = mesh_stream_step(rover->pages, &rover->renderer,
+                                                      &rover->presentation, ROVER_PAGE_BYTES);
+        if (frame.status != MESH_OK)
+            fprintf(stderr, "rover: using fallback for missing detail (%d)\n", (int)frame.status);
+    }
     if (measure)
         rover_update_quality(rover, start);
     else if (rover->quality_prev_ns) {
@@ -708,14 +732,46 @@ static const char *rover_select_filter_label(const rover_t *rover)
     return filter.label;
 }
 
-static rover_status_t rover_queue_preview(rover_t *rover)
+static rover_status_t rover_open_pages(rover_t *rover)
+{
+    assert(rover && rover->stream_lod);
+    if (rover->pages)
+        return ROVER_OK;
+#ifdef __EMSCRIPTEN__
+    const char *root = ROVER_ASSET_DIR;
+#else
+    const char *root = rover->asset_root;
+#endif
+    char fine[PATH_BYTES];
+    char trim[PATH_BYTES];
+    if (path_join(fine, sizeof(fine), root, "meshes/crate-fine.obj") != PATH_OK ||
+        path_join(trim, sizeof(trim), root, "meshes/crate-trim.obj") != PATH_OK)
+        return ROVER_ERR_DRAW;
+    const mesh_source_t files[] = {{.path = fine}, {.path = trim}};
+    mesh_status_t result = mesh_stream_create(&rover->pages, files, ROVER_LOD_BOX,
+                                               ROVER_RESIDENT_BYTES);
+    if (result != MESH_OK)
+        return rover_report(ROVER_ERR_DRAW, "crate stream", (int)result);
+    rover->crate_detail = (scene_detail_t){
+        .max_distance_m = ROVER_CULL_M, .min_radius_px = ROVER_CULL_PX,
+        .finest = rover->lean_lod ? ROVER_LOD_TRIM : ROVER_LOD_FINE,
+        .cache = mesh_stream_cache(rover->pages), .radius_m = 1, .max_error_px = 3,
+        .count = ROVER_LOD_BOX,
+        .levels = {{.slot = ROVER_LOD_FINE, .error_m = 0.03f},
+                   {.slot = ROVER_LOD_TRIM, .error_m = 0.09f}}
+    };
+    return ROVER_OK;
+}
+
+static rover_status_t rover_crate_detail(rover_t *rover)
 {
     assert(rover && rover->demo.show_queue);
     demo_t *demo = &rover->demo;
-    scene_t *scene = &rover->presentation;
-    demo_status_t loaded = demo_load_detail(demo, !rover->lean_lod);
+    demo_status_t loaded = demo_load_detail(demo, !rover->lean_lod, rover->stream_lod);
     if (loaded != DEMO_OK)
         return rover_report(ROVER_ERR_DRAW, "crate detail", (int)loaded);
+    if (ROVER_STREAM_ENABLED && rover->stream_lod)
+        return rover_open_pages(rover);
     float trim_px = rover->lean_lod ? ROVER_LEAN_PX : ROVER_TRIM_PX;
     rover->crate_detail = (scene_detail_t){
         .max_distance_m = ROVER_CULL_M, .min_radius_px = ROVER_CULL_PX,
@@ -724,6 +780,15 @@ static rover_status_t rover_queue_preview(rover_t *rover)
         .levels = {{.mesh = demo->crate_trim, .below_px = ROVER_FINE_PX},
                    {.mesh = demo->crate_mesh, .below_px = trim_px}}
     };
+    return ROVER_OK;
+}
+
+static rover_status_t rover_queue_preview(rover_t *rover)
+{
+    assert(rover && rover->demo.show_queue);
+    demo_t *demo = &rover->demo;
+    scene_t *scene = &rover->presentation;
+    ROVER_TRY(rover_crate_detail(rover));
     for (size_t i = 0; i < demo->course.prop_count; ++i) {
         const course_prop_t *prop = &demo->course.props[i];
         if (!prop->dynamic && prop->skin == COURSE_SKIN_CRATE)
@@ -751,6 +816,8 @@ static rover_status_t rover_set_crate(rover_t *rover, size_t node)
         return ROVER_OK;
     const demo_t *demo = &rover->demo;
     mesh_t base = rover->crate_detail.finest ? demo->crate_trim : demo->crate_fine;
+    if (rover->stream_lod)
+        base = demo->crate_mesh;
     scene_material_t slats = scene->nodes[node].material;
     slats.blend = SCENE_CUTOUT;
     slats.cutoff = ROVER_SLAT_CUTOFF;
@@ -786,6 +853,8 @@ static rover_status_t rover_counter_label(const rover_t *rover, char *out, size_
     int length = 0;
     if (rover->demo.show_queue) {
         const char *preset = rover->lean_lod ? "LEAN" : "FULL";
+        if (rover->stream_lod)
+            preset = rover->lean_lod ? "STREAM-LEAN" : "STREAM";
         size_t counts[ROVER_LOD_BOX + 1] = {0};
         rover_count_crates(rover, counts);
         length = snprintf(out, capacity, "%s DRAWS %" PRIu64 " BINDS %" PRIu64 " LOD %zu/%zu/%zu",

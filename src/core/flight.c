@@ -61,6 +61,25 @@ void flight_reset(flight_t *flight)
         *flight = (flight_t){.cfg = flight->cfg, .state = flight->cfg.start};
 }
 
+void flight_cancel_input(flight_t *flight)
+{
+    if (flight)
+        *flight = (flight_t){.cfg = flight->cfg, .state = flight->state};
+}
+
+bool flight_preview_look(const flight_t *flight, vec3_t *angles)
+{
+    if (!flight || !angles || !flight->pending)
+        return false;
+    const flight_command_t *look = &flight->command;
+    if (look->look_yaw_rad == 0 && look->look_pitch_rad == 0)
+        return false;
+    float limit = flight->cfg.tuning.pitch_limit_rad;
+    angles->x = vec_clampf(angles->x + look->look_pitch_rad, -limit, limit);
+    angles->y = remainderf(angles->y + look->look_yaw_rad, FLIGHT_TURN_RAD);
+    return true;
+}
+
 flight_command_t flight_read(const flight_t *flight, const input_t *input, float frame_s)
 {
     flight_command_t command = {0};

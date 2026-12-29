@@ -26,6 +26,10 @@ typedef struct {
     unsigned recovery_percent; /* Work must stay below this share of budget to recover. */
 } quality_cfg_t;
 
+/* Map one output dimension to scene pixels, rounded up. Zero percent selects
+ * native resolution. A bad dimension or a percent outside [50, 100] returns 0. */
+int32_t quality_scene_pixels(int32_t pixels, uint8_t percent);
+
 /* Caller-owned policy. Initialize before sampling. */
 typedef struct {
     quality_cfg_t cfg;
