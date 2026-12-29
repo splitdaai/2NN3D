@@ -2,7 +2,9 @@
 # Register the benchmark after the target has declared its compiler flags and engine.
 cmake_minimum_required(VERSION 3.19)
 function(nn3d_add_orbit_drive)
-    add_executable(orbit_drive EXCLUDE_FROM_ALL "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/drive.c")
+    add_executable(orbit_drive EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/drive.c"
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/grit.c")
     if(EMSCRIPTEN)
         target_link_libraries(orbit_drive PRIVATE nn3d)
         set_target_properties(orbit_drive PROPERTIES SUFFIX ".mjs")

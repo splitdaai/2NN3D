@@ -23,6 +23,7 @@ def real(value):
 def paced(rows, count, interval):
     cpu, gpu, gaps = [], [], []
     hitches = longest = 0
+    fewest = count
     for t in rows:
         for key in ("frameCpu", "frameGaps", "raf"):
             require(len(t[key]) == count and all(real(x) and x >= 0 for x in t[key]),
@@ -34,7 +35,9 @@ def paced(rows, count, interval):
                 all(x is None or (real(x) and x > 0) for x in t["frameGpu"]),
                 "Invalid GPU timer trace")
         cpu.extend(t["frameCpu"])
+        previous = len(gpu)
         gpu.extend(x for x in t["frameGpu"] if x is not None)
+        fewest = min(fewest, len(gpu) - previous)
         gaps.extend(t["frameGaps"])
         streak = 0
         for gap in t["frameGaps"]:
@@ -44,7 +47,7 @@ def paced(rows, count, interval):
             longest = max(longest, streak)
     return dict(frames=len(cpu), cpu95=percentile(cpu, 95), cpu99=percentile(cpu, 99),
                 gpu95=percentile(gpu, 95) if gpu else None, gpu_samples=len(gpu),
-                gap95=percentile(gaps, 95), gap99=percentile(gaps, 99),
+                fewest_gpu_samples=fewest, gap95=percentile(gaps, 95), gap99=percentile(gaps, 99),
                 worst=max(gaps), hitches=hitches, longest=longest)
 
 
@@ -56,18 +59,13 @@ def assess(data):
 def score(data, samples, require_lead=False):
     cfg = data["config"]
     rounds, count = cfg["repeats"], cfg["pacing"]
-    require(data["manifest"]["shader"] == "shared-white", "Use the matched shader control")
+    require(data["manifest"]["shader"] in ("shared-white", "shared-grit"),
+            "Use the matched shader control")
     require(rounds >= 8 and rounds % 4 == 0, "Need 8 or more rounds in blocks of 4")
     require(type(count) is int and count >= 60, "Need at least 60 paced frames per trial")
     require(cfg["groups"] >= 40 and cfg["groups"] * cfg["batch"] >= 241,
             "Need at least 40 groups covering all audit positions")
     trials = data["trials"]
-    if "orbit" in cfg["scenes"] and "rigid" in data["manifest"]:
-        layout = data["manifest"]["rigid"]
-        require(layout in ("grouped", "separate"), "Unknown rigid layout")
-        draws = {a["draws"] for t in trials for a in t["audit"]
-                 if t["engine"] != "stream" or layout == "separate"}
-        require(len(draws) == 1, "Mismatched rigid draw counts")
     observed = [(t["repeat"], t["name"], t["engine"]) for t in trials]
     schedule = [(r, scene, e) for r in range(rounds)
                 for i, scene in enumerate(cfg["scenes"]) for e in order(RENDERERS, r, i)]
@@ -94,7 +92,7 @@ def score(data, samples, require_lead=False):
                 reasons.append("batch p95")
             left, right = frames[scene]["nn3d"], frames[scene][engine]
             gpu_ratio = None
-            if min(left["gpu_samples"], right["gpu_samples"]) < .90 * left["frames"]:
+            if min(left["fewest_gpu_samples"], right["fewest_gpu_samples"]) < .90 * count:
                 reasons.append("insufficient GPU timing")
             else:
                 gpu_ratio = left["gpu95"] / right["gpu95"]
@@ -125,10 +123,13 @@ def evaluate(path):
 
 def lead(paths):
     """Every independent campaign must pass strict checks and beat both paced GPU p95s."""
-    require(len(paths) >= 2, "Supply at least two independent campaigns for a lead")
+    return lead_runs(verified(path) for path in paths)
+
+
+def lead_runs(campaigns):
+    """Apply all repeated-run checks to campaigns already loaded by verified."""
     runs, seen_wall, seen_gpu = [], [], []
-    for path in paths:
-        data = verified(path)
+    for data in campaigns:
         samples, identity = validate(data)
         result = score(data, samples, require_lead=True)
         if runs:
@@ -143,6 +144,7 @@ def lead(paths):
         seen_wall.append(wall)
         seen_gpu.append(gpu)
         runs.append(result)
+    require(len(runs) >= 2, "Supply at least two independent campaigns for a lead")
     intervals = [run["interval"] for run in runs]
     require(max(intervals) <= 1.10 * min(intervals), "Different browser cadence between runs")
     return runs

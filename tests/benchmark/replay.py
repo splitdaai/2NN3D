@@ -77,9 +77,10 @@ def replay(path):
     runner = check_output(["node", "--input-type=module", "-e", """
         import {build} from "esbuild";
         const result = await build({entryPoints:['runner.mjs'],write:false,format:'esm',
+            define:{BENCH_TEXTURED:process.argv[1]},
             target:'es2022',bundle:true,minify:true,legalComments:'eof'});
         process.stdout.write(result.outputFiles[0].contents);
-    """], cwd=HERE, timeout=30)
+    """, json.dumps(manifest.get("shader") == "shared-grit")], cwd=HERE, timeout=30)
     if runner != (BUILD / "runner.js").read_bytes():
         raise ValueError("Scene code changed after timing")
     flags = ["--enable-gpu"]

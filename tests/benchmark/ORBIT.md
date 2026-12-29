@@ -6,10 +6,12 @@ from a **trusted local Orbit Rush checkout**. The extractor executes game code i
 Node. Its VM context isolates global names and offers no security boundary.
 
 The renderer comparison and the full-engine test answer different questions.
-The first sends the same opaque batches, camera, lighting and shader to the
-streaming control, resident 2NN3D path, Three.js and Babylon.js. The second drives
-the production C renderer across revisions, including material, shadow, reflection,
-antialiasing and output passes. Do not compare timings between the two modes.
+The first compares the resident 2NN3D path, Three.js and Babylon.js with the
+same opaque geometry, camera, lighting and shader. The streaming control keeps
+the reference revision's general shader and original draw layout for pixel
+checks. The second drives the production C renderer across revisions, including
+material, shadow, reflection, antialiasing and output passes. Keep timings
+from these two modes separate.
 
 ## Prepare the local drive
 
@@ -25,7 +27,7 @@ node orbit.mjs "$ORBIT_DIR" build/orbit.bin
 
 The extractor refuses to overwrite the pack. Each generation prints the route
 length in frames, triangle counts and file digest. The pack contains indexed
-geometry, display tints, finish parameters and 640 pose and camera samples.
+up to 56 meshes, display tints, finish parameters and 640 pose and camera samples.
 A precomputed drive removes simulation variance from the comparison. The route
 covers about 296 m from Copper Wash towards Sunstone Arch. It includes the truck's
 wheel and body detail, roof rack, traction boards, trail, rocks and saguaros.
@@ -56,6 +58,36 @@ updates a single 32-byte pose. The unmodified streaming control still submits
 49 draws. Both configurations retain the full 184,023 triangles in source order.
 Build with `--separate` to compare the original 49 draws in all four adapters.
 Keep grouped and separate results in different campaigns.
+
+## Compare textured terrain
+
+Build with `--orbit --textured` for a separate comparison. This adds the production
+drive's 512×512 sRGB grit tile, projected UVs, repeat wrapping and trilinear
+filtering to the stationary scenery. The truck samples a white texture and keeps
+its vertex colours. The three contenders use the same production textured
+instance shader. Geometry, camera, lighting, fog, pose updates and grouping
+stay fixed. This pass still excludes the full renderer's shadows, reflections,
+material response and final display transform.
+
+```sh
+node build.mjs 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --orbit --textured
+for run in grit-a grit-b; do
+  python3 -B run.py --channel chrome --angle metal --pacing 640 --out "results/$run"
+  python3 -B replay.py "results/$run/results.json"
+  python3 -B report.py "results/$run"
+done
+python3 -B strict.py --lead results/grit-a/results.json results/grit-b/results.json
+```
+
+The build compiles the tile generator with a host C compiler and records a
+digest for the raw pixels. Before scoring, an untimed audit checks both bound
+albedos, their sRGB encoding and level-zero bytes, the sampler settings,
+an opaque nonblack texel at each of the nine smaller mip levels, and the first
+terrain batch's uploaded UVs. The 640 paced frames cover one whole
+route per round. The default 64 cover its first tenth. Keep textured and
+white campaigns separate. Rebuild without `--textured` to run `--controls`.
+
+## Route coverage
 
 Use `--controls` in a separate output directory for the five synthetic scenes.
 The timed sequence covers

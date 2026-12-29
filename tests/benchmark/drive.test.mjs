@@ -39,6 +39,21 @@ test('camera and truck seek together across rebinding and replay wrap', () => {
     assert.equal(terrain.data, null);
 });
 
+test('reject packs that the native drive cannot render', () => {
+    const data = route();
+    const u = new Uint32Array(data), f = new Float32Array(data);
+    u[1] = 57;
+    assert.throws(() => driveScene(data, 1, camera), /header/);
+    u[1] = 2;
+    f[10] = NaN; // Native metalness.
+    assert.throws(() => driveScene(data, 1, camera), /geometry/);
+    f[10] = .1;
+    for (const field of [0, 180]) {
+        f[f.length - 1] = field;
+        assert.throws(() => driveScene(data, 1, camera), /field of view/);
+    }
+});
+
 test('bad geometry and truncated or non-finite routes fail before GPU setup', () => {
     for (const flag of [0, 1]) {
         const singleKind = route();

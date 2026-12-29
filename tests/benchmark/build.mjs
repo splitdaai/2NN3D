@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
+import { GRIT_SIZE } from './grit.mjs';
 
 mkdirSync('build', { recursive: true });
 const root = '../..';
@@ -12,19 +13,27 @@ const run = (cmd, args, input) => execFileSync(cmd, args, { input, maxBuffer:32<
 // Keep the original comparison reproducible. Also measure both JS engines with
 // the same constant-white shader selected by the optimized C renderer.
 const args = process.argv.slice(2);
-if (args.includes('--original') && args.includes('--shared-white'))
+const textured = args.includes('--textured');
+if (textured && !args.includes('--orbit')) throw Error('--textured requires --orbit.');
+if (['--original','--shared-white','--textured'].filter(mode => args.includes(mode)).length > 1)
     throw Error('Select one shader control.');
-const shared = !args.includes('--original');
-const separate = args.includes('--separate') || !shared;
+const shared = !textured && !args.includes('--original');
+const separate = args.includes('--separate') || args.includes('--original');
 const sameIndices = args.includes('--shared-indices');
 if (sameIndices && !shared) throw Error('Shared indices require the matched shader.');
 const fixture = 'build/orbit.bin';
 if (args.includes('--orbit') && !existsSync(fixture))
     throw Error('Prepare the Cybertruck drive first. See tests/benchmark/ORBIT.md.');
-run(process.env.CC || 'cc', ['-I'+gfx, '-x', 'c', '-', '-o', 'build/shaders'], `
+run(process.env.CC || 'cc', ['-I'+gfx, 'grit.c', '-x', 'c', '-', '-lm', '-o', 'build/shaders'], `
 #include <stdio.h>
 #include "glsl_instances.c"
-int main(void) {
+#include "grit.h"
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        static uint8_t tile[GRIT_BYTES];
+        if (!grit_pixels(tile, sizeof(tile))) return 1;
+        return fwrite(tile, 1, sizeof(tile), stdout) != sizeof(tile);
+    }
     puts(GLSL_INSTANCE_VERT);
     putchar(0);
     puts(${shared ? 'GLSL_INSTANCE_PLAIN_FRAG' : 'GLSL_INSTANCE_SOLID_FRAG'});
@@ -34,6 +43,11 @@ int main(void) {
     puts(GLSL_INSTANCE_FACE_FRAG);
     return 0;
 }`);
+if (textured) {
+    const pixels = run('build/shaders', ['grit']);
+    if (pixels.length !== GRIT_SIZE * GRIT_SIZE * 4) throw Error('Invalid terrain tile');
+    writeFileSync('build/grit.rgba', pixels);
+}
 const [vertex, fragment, faceVertex, faceFragment] = run('build/shaders', []).toString().split('\0');
 writeFileSync('build/shaders.mjs', 'export const vertex=' + JSON.stringify(vertex) +
     ',fragment=' + JSON.stringify(fragment) +
@@ -46,6 +60,7 @@ function compile(source, stream) {
     const core = source + '/src/core';
     run('emcc', [
         ...(stream ? ['-DBENCH_STREAM'] : []),
+        ...(textured ? ['-DBENCH_GRIT_SIZE='+GRIT_SIZE] : []),
         '-std=c11', '-Wall', '-Wextra', '-Wconversion', '-Wshadow', '-Werror', '-O3', '-flto', '-DNDEBUG',
         '-I'+source+'/include', '-I'+source+'/third_party', '-I'+gfx, 'adapter.c',
         ...['render', 'render_metrics', 'render_instances', 'render_shadow', 'glsl_instances',
@@ -56,13 +71,13 @@ function compile(source, stream) {
         '-sENVIRONMENT=web', '-sFILESYSTEM=0', '-sINITIAL_HEAP=524288', '-sALLOW_MEMORY_GROWTH',
         '-sEXPORTED_RUNTIME_METHODS=GL,HEAPF32,HEAPU32',
         '-sEXPORTED_FUNCTIONS=_malloc,_free,_bench_init,_bench_add,_bench_draw' +
-            (stream ? '' : ',_bench_begin,_bench_piece,_bench_end'),
+            (stream ? '' : ',_bench_begin,_bench_piece,_bench_end') + (textured ? ',_bench_grit' : ''),
         '--no-entry', '-o', stream ? 'build/stream.mjs' : 'build/engine.mjs'
     ]);
 }
 
 // An optional local Git revision supplies the unmodified engine for the streaming control.
-const ref = args.find(arg => !['--shared-white','--original','--orbit','--separate','--shared-indices'].includes(arg));
+const ref = args.find(arg => !['--shared-white','--original','--orbit','--separate','--shared-indices','--textured'].includes(arg));
 let baseline = null;
 if (ref) {
     baseline = run('git', ['rev-parse','--verify','--end-of-options', ref+'^{commit}']).toString().trim();
@@ -80,14 +95,15 @@ if (ref) {
 compile(root, false);
 const manifest = { baseline, rigid:separate ? 'separate' : 'grouped',
     faceIndices:sameIndices ? 'shared' : 'renderer',
-    shader:shared ? 'shared-white' : 'white-vs-solid', versions: JSON.parse(readFileSync('package.json')).dependencies,
+    shader:textured ? 'shared-grit' : shared ? 'shared-white' : 'white-vs-solid',
+    versions: JSON.parse(readFileSync('package.json')).dependencies,
     compiler: run('emcc',['--version']).toString().split('\n')[0], bundles: {} };
 for (const name of ['nn3d','stream','three','babylon','runner']) {
     const output = 'build/' + name + '.js';
     const entry = name === 'stream'
         ? {entryPoints:['nn3d.mjs'], alias:{'benchmark-wasm':'./build/stream.mjs'}}
         : {entryPoints:[name+'.mjs'], alias:{'benchmark-wasm':'./build/engine.mjs'}};
-    const define = {BENCH_SEPARATE:JSON.stringify(separate),
+    const define = {BENCH_SEPARATE:JSON.stringify(separate), BENCH_TEXTURED:JSON.stringify(textured),
         BENCH_SHARED_INDICES:JSON.stringify(sameIndices)};
     await build({...entry, define, outfile: output, format:'esm', target:'es2022',
         bundle:true, minify:true, legalComments:'eof'});
@@ -99,10 +115,10 @@ for (const name of ['nn3d','stream','three','babylon','runner']) {
         return {file, sha256:createHash('sha256').update(bytes).digest('hex'), raw:bytes.length, gzip:gzipSync(bytes, {level:9}).length};
     });
 }
-if (existsSync(fixture)) {
-    const file = fixture;
+for (const [name, file] of [['orbit', fixture], ['grit', 'build/grit.rgba']]) {
+    if (name === 'orbit' ? !existsSync(fixture) : !textured) continue;
     const bytes = readFileSync(file);
-    manifest.bundles.orbit = [{file, sha256:createHash('sha256').update(bytes).digest('hex'),
+    manifest.bundles[name] = [{file, sha256:createHash('sha256').update(bytes).digest('hex'),
                                raw:bytes.length, gzip:gzipSync(bytes).length}];
 }
 writeFileSync('build/manifest.json', JSON.stringify(manifest, null, 2));

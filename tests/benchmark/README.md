@@ -50,6 +50,11 @@ The original adapter comparison remains available with `--original` at build
 time. It includes the texture lookup in Three.js and Babylon.js and is
 ineligible for strict scoring. The older `--shared-white` flag still works.
 
+For the Cybertruck route, [`--orbit --textured`](ORBIT.md#compare-textured-terrain)
+enables a matched sRGB terrain texture and trilinear sampling in all four
+adapters. Run the same strict checks in a separate campaign. This mode requires
+the drive pack and a host C compiler.
+
 ### Index sharing
 
 The opaque WebGL path can reuse vertex transforms across faces on small repeated
@@ -90,7 +95,7 @@ layout and triangle order. On the drive the three contenders group adjacent mesh
 by pose and rebase the original indices on upload. The streaming reference keeps
 all the original batches. Build with `--separate` to disable grouping across all
 adapters. The manifest records the selected layout. The browser uses a single-sample RGBA canvas with depth,
-an opaque white albedo and no display transform. All geometry is submitted. Each
+an opaque albedo (white by default) and no display transform. All geometry is submitted. Each
 2NN3D batch has one enclosing cell. The optimized JS adapters use explicit instance
 counts and fixed batch membership. Three.js uses InstancedBufferGeometry with
 RawShaderMaterial. Babylon.js uses interleaved instance buffers with ShaderMaterial.
@@ -179,7 +184,7 @@ each rival on the same browser, GPU and workload.
 - At least 5% lower median batch time per frame, both pooled and in at
   least seven eighths of paired round medians.
 - No more than 5% higher p95 on either amortized batches or individual GPU
-  samples, with at least 90% GPU sample coverage for both renderers.
+  samples, with at least 90% GPU sample coverage per trial for both renderers.
 - At most one extra percentage point of callback gaps longer than 1.5 times
   the observed median animation interval. The report includes the worst gap,
   p99, and longest consecutive hitch streak within a trial.
@@ -205,6 +210,28 @@ replays, mismatched inputs and median callback intervals differing by over 10%.
 These are engineering cutoffs. They do not establish statistical significance
 or physical display FPS. Browser scheduling, GPU disjoint events and thermal
 state matter. Repeat under comparable conditions and retain failures.
+
+### Sensitivity to run order
+
+After `strict.py --lead`, use those same result files to see how much the GPU
+p95 ratio depends on particular campaigns and four-round rotations.
+
+```sh
+python3 -B uncertainty.py results/copper-1/results.json results/copper-2/results.json
+```
+
+Each rotation balances all four renderer positions and all ordered neighbours.
+The diagnostic draws campaigns with replacement, then draws whole rotations
+with replacement within each selected campaign. Each of 2,000 draws (seed 0)
+uses identical selections for all engines. The ratio divides the pooled 2NN3D
+GPU p95 by the rival's pooled GPU p95. Below 1 favours 2NN3D.
+
+The output shows the middle 95% of resampled ratios, the number of rotations
+with a lower p95 and the pooled ratio after dropping each campaign in input
+order. Add `--json` for raw values. Every rotation needs 90% GPU coverage per
+contender for this diagnostic. Few independent campaigns limit inference.
+These ranges describe sensitivity to the recorded timings. They do not
+establish significance or change the strict decision.
 
 ## Game workloads
 

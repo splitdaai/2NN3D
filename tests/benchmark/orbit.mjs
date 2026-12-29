@@ -3,12 +3,14 @@ import {writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {truck} from './truck.mjs';
 import {wash} from './wash.mjs';
+import {ORBIT_MESH_LIMIT} from './drive.mjs';
 
 const [, , source, output] = process.argv;
 if (!source || !output) throw Error('Usage: node orbit.mjs ORBIT_RUSH_DIRECTORY OUTPUT.bin');
 const {terrain, site, meshes, frames} = truck(source);
 const scenery = wash(terrain, site, frames, source);
-if (!meshes.length || !scenery.length || meshes.length + scenery.length > 64 || frames.length !== 640)
+if (!meshes.length || !scenery.length || meshes.length + scenery.length > ORBIT_MESH_LIMIT ||
+    frames.length !== 640)
     throw Error('Unsupported mesh or frame count');
 const parts = [Buffer.from('ORB1')];
 function integers(values) {
@@ -37,8 +39,10 @@ function write(mesh, moving) {
 }
 for (const mesh of meshes) write(mesh, 1);
 for (const mesh of scenery) write(mesh, 0);
-for (const {position, yaw, eye, target, fov} of frames)
+for (const {position, yaw, eye, target, fov} of frames) {
+    if (!(Math.fround(fov) > 0 && Math.fround(fov) < 180)) throw Error('Invalid field of view');
     floats([...position, yaw, ...eye, ...target, fov]);
+}
 const pack = Buffer.concat(parts);
 writeFileSync(output, pack, {flag:'wx'});
 const triangles = rows => rows.reduce((n,m) => n + m.indices.length/3, 0);

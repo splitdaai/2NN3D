@@ -21,6 +21,10 @@ static render_batch_t batches[BENCH_BATCHES];
 static instance_cell_t cells[BENCH_BATCHES];
 static texture_t white;
 
+#ifdef BENCH_GRIT_SIZE
+static texture_t grit;
+#endif
+
 /* Register the next draw after either mesh upload path has succeeded. */
 static int bench_store(const bench_counts_t *counts, instance_t *instances);
 
@@ -33,6 +37,17 @@ static bool bench_update(const uint32_t *ranges);
 #endif
 
 _Static_assert(sizeof(instance_t) == 8 * sizeof(float), "interleaved instance layout");
+
+#ifdef BENCH_GRIT_SIZE
+/* The runner checks the tile length before transferring the RGBA bytes. */
+int bench_grit(const uint8_t *pixels)
+{
+    texture_rgba8_t image = {
+        pixels, BENCH_GRIT_SIZE * BENCH_GRIT_SIZE * 4, BENCH_GRIT_SIZE, BENCH_GRIT_SIZE
+    };
+    return texture_upload_rgba(&grit, image, TEXTURE_SRGB) == TEXTURE_OK;
+}
+#endif
 
 /* A fresh page owns a single workload and context until the page is closed. */
 int bench_init(const float *settings)
@@ -61,6 +76,10 @@ static int bench_store(const bench_counts_t *counts, instance_t *instances)
     size_t i = pass.batch_count;
     render_batch_t *batch = batches + i;
     batch->texture = white;
+#ifdef BENCH_GRIT_SIZE
+    if (!counts->dynamic)
+        batch->texture = grit;
+#endif
     batch->material.tint = vec_make(1, 1, 1);
     batch->count = counts->instances;
     batch->instances = instances;
@@ -163,10 +182,15 @@ int bench_draw(const float *clip, const float *eye, const uint32_t *ranges)
     render_instances_draw(&renderer, &pass, vp, &view);
 #ifndef BENCH_STREAM
     /* A shader fallback is correct in a game but must not be timed as the requested path. */
+#ifdef BENCH_GRIT_SIZE
+    if (!renderer.instances.solid.shader.program)
+        return 0;
+#else
     if (renderer.instances.tried_faces)
         return renderer.instances.faces.shader.program && resident[0].using_faces;
     if (!renderer.instances.plain.shader.program)
         return 0;
+#endif
 #endif
     return 1;
 }

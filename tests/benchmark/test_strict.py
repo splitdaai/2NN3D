@@ -5,7 +5,7 @@ import unittest
 from itertools import pairwise, permutations
 from pathlib import Path
 
-from consistency import comparisons, validate
+from consistency import comparisons, evaluate as throughput, validate
 from protocol import order, receipt
 from report import paired
 from strict import RENDERERS, assess, evaluate, lead
@@ -34,8 +34,9 @@ def orbit_run():
     data["manifest"]["bundles"]["orbit"] = [{"file": "build/orbit.bin", "sha256": "d"*64}]
     data["trials"] = [t for t in data["trials"] if t["name"] == "forest"]
     for t in data["trials"]:
-        t.update(name="orbit", wall=t["wall"] * 2,
-                 audit=t["audit"] + [dict(frame=480, sha256="e"*64, draws=1, uploads=0, triangles=4)])
+        audits = t["audit"] + [dict(frame=480, sha256="e"*64, uploads=0, triangles=4)]
+        draws = 49 if t["engine"] == "stream" else 2
+        t.update(name="orbit", wall=t["wall"] * 2, audit=[dict(a, draws=draws) for a in audits])
     data["parity"] = [dict(name="orbit", engine=e, frame=f, mae=0, worst=0)
                       for e in ("nn3d", "three", "babylon") for f in (0, 1, 61, 137, 240, 480)]
     return data
@@ -58,12 +59,39 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotIn("Geometric mean", paired(data))
         self.assertEqual(receipt(b"", data)["frames"], {"orbit": 700})
 
+    def test_textured_drive_needs_matching_gpu_checks_for_every_adapter(self):
+        data = orbit_run()
+        data["manifest"]["shader"] = "shared-grit"
+        with self.assertRaisesRegex(ValueError, "textured drive layout"):
+            assess(data)
+        data["manifest"]["rigid"] = "grouped"
+        with self.assertRaisesRegex(ValueError, "terrain texture identity"):
+            assess(data)
+        tile = dict(file="build/grit.rgba", raw=512 * 512 * 4, sha256="f"*64)
+        data["manifest"]["bundles"]["grit"] = [tile]
+        for t in data["trials"]:
+            t["audit"] = [dict(a, grit=True) if a["frame"] == 0 else a for a in t["audit"]]
+        self.assertTrue(assess(data)["passed"])
+        audit = next(a for a in data["trials"][-1]["audit"] if a["frame"] == 0)
+        del audit["grit"]
+        with self.assertRaisesRegex(ValueError, "texture audit mismatch"):
+            assess(data)
+        tile["raw"] -= 4
+        with self.assertRaisesRegex(ValueError, "terrain texture identity"):
+            assess(data)
+        data["manifest"]["shader"] = "shared-white"
+        with self.assertRaisesRegex(ValueError, "unexpected terrain texture"):
+            assess(data)
+
+    def test_textured_build_cannot_score_the_untextured_controls(self):
+        data = run_data()
+        data["manifest"]["shader"] = "shared-grit"
+        with self.assertRaisesRegex(ValueError, "standalone drive"):
+            assess(data)
+
     def test_only_grouped_reference_can_have_separate_draws(self):
         data = orbit_run()
         data["manifest"]["rigid"] = "grouped"
-        for t in data["trials"]:
-            if t["engine"] == "stream":
-                t["audit"] = [dict(a, draws=49) for a in t["audit"]]
         self.assertTrue(assess(data)["passed"])
         data["manifest"]["rigid"] = "separate"
         with self.assertRaisesRegex(ValueError, "rigid draw counts"):
@@ -73,6 +101,37 @@ class ProtocolTests(unittest.TestCase):
         row["audit"] = [dict(a, draws=49) for a in row["audit"]]
         with self.assertRaisesRegex(ValueError, "rigid draw counts"):
             assess(data)
+
+    def test_grouped_layout_requires_two_draws_and_a_stable_control(self):
+        for draws in (1, 49):
+            data = orbit_run()
+            data["manifest"]["rigid"] = "grouped"
+            for trial in data["trials"]:
+                if trial["engine"] != "stream":
+                    for a in trial["audit"]:
+                        a["draws"] = draws
+            with self.assertRaisesRegex(ValueError, "rigid draw counts"):
+                validate(data)
+            if draws == 49:
+                data["manifest"]["rigid"] = "separate"
+                validate(data)
+        data = orbit_run()
+        data["manifest"]["rigid"] = "grouped"
+        trial = next(t for t in data["trials"] if t["engine"] == "stream")
+        trial["audit"][0]["draws"] = 56
+        with self.assertRaisesRegex(ValueError, "rigid draw counts"):
+            validate(data)
+
+    def test_unmatched_shaders_never_get_a_throughput_verdict(self):
+        data = run_data()
+        self.assertIn("Throughput target met", paired(data))
+        data["manifest"]["shader"] = "white-vs-solid"
+        self.assertNotIn("Throughput target", paired(data))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "results.json"
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "matched shader"):
+                throughput([path])
 
     def test_incomplete_or_mixed_drive(self):
         for change in (
@@ -204,6 +263,16 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(result["checks"][0]["reasons"], ["insufficient GPU timing"])
         self.assertEqual(result["frames"]["forest"]["nn3d"]["gpu_samples"], 420)
         self.assertIsNone(result["checks"][0]["gpu_p95_ratio"])
+
+    def test_pooled_samples_cannot_hide_a_bad_order_position(self):
+        data = run_data()
+        row = our_forest(data)[0]
+        row["frameGpu"][:6] = [None] * 6
+        self.assertTrue(assess(data)["passed"])
+        row["frameGpu"][6] = None
+        result = assess(data)
+        self.assertEqual(result["checks"][0]["reasons"], ["insufficient GPU timing"])
+        self.assertEqual(result["frames"]["forest"]["nn3d"]["gpu_samples"], 473)
 
     def test_invalid_evidence(self):
         for mutate in (

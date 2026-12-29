@@ -1,6 +1,7 @@
 import { Buffer } from '@babylonjs/core/Buffers/buffer.pure.js'
 import { Camera } from '@babylonjs/core/Cameras/camera.pure.js'
 import { Engine } from '@babylonjs/core/Engines/engine.pure.js'
+import { Constants } from '@babylonjs/core/Engines/constants.js'
 import '@babylonjs/core/Engines/Extensions/engine.alpha.js'
 import '@babylonjs/core/Engines/Extensions/engine.rawTexture.js'
 import '@babylonjs/core/Engines/Extensions/engine.uniformBuffer.js'
@@ -15,6 +16,7 @@ import { Scene } from '@babylonjs/core/scene.pure.js'
 import { prepareFaces } from './faces.mjs'
 import { vertex, fragment, faceVertex, faceFragment } from './build/shaders.mjs'
 import { renderBatches } from './rigid.mjs'
+import { GRIT_SIZE, gritUV } from './grit.mjs'
 
 export async function setup(canvas, gl, workload) {
     const { width, height } = canvas
@@ -27,34 +29,52 @@ export async function setup(canvas, gl, workload) {
 
     // Keep the GLSL ES 3.00 sources intact. Babylon uses the position semantic for bounds.
     const { batches, faceted } = prepareFaces(workload.batches, faceVertex)
-    const material = new ShaderMaterial('instances', scene, {
-        vertexSource: '#version 300 es\n#define a_position position\n' + (faceted ? faceVertex : vertex),
-        fragmentSource: '#version 300 es\n' + (faceted ? faceFragment : fragment),
-    }, {
-        attributes: ['position', 'a_normal', 'a_root_yaw', 'a_scale_tint'],
-        uniforms: [],
-    }, false)
     const clip = Matrix.Identity()
     const eye = Vector3.Zero()
-    const white = RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false)
-    material.setTexture('u_albedo', white)
-    material.setVector3('u_tint', Vector3.One())
-    material.setVector3('u_sun', Vector3.FromArray(workload.sun))
-    material.setVector3('u_light_dir', Vector3.FromArray(workload.light))
-    material.setVector3('u_fog_color', Vector3.FromArray(workload.clear))
-    material.setFloat('u_ambient', workload.ambient)
-    material.setFloat('u_fog_density', workload.fog)
-    material.setMatrix('u_view_proj', clip)
-    material.setVector3('u_eye', eye)
+    function surface(pixels, size) {
+        const attributes = ['position', 'a_normal', 'a_root_yaw', 'a_scale_tint']
+        const albedo = BENCH_TEXTURED
+            ? RawTexture.CreateRGBATexture(pixels, size, size, scene, true, false,
+                Constants.TEXTURE_TRILINEAR_SAMPLINGMODE, Constants.TEXTURETYPE_UNSIGNED_BYTE, 0, true)
+            : RawTexture.CreateRGBATexture(pixels, size, size, scene, false)
+        if (BENCH_TEXTURED) {
+            attributes.push('a_uv')
+            albedo.wrapU = albedo.wrapV = Constants.TEXTURE_WRAP_ADDRESSMODE
+            albedo.anisotropicFilteringLevel = 1
+        }
+        const material = new ShaderMaterial('instances', scene, {
+            vertexSource: '#version 300 es\n#define a_position position\n' + (faceted ? faceVertex : vertex),
+            fragmentSource: '#version 300 es\n' + (faceted ? faceFragment : fragment),
+        }, {
+            attributes,
+            uniforms: [],
+        }, false)
+        material.setTexture('u_albedo', albedo)
+        material.setVector3('u_tint', Vector3.One())
+        material.setVector3('u_sun', Vector3.FromArray(workload.sun))
+        material.setVector3('u_light_dir', Vector3.FromArray(workload.light))
+        material.setVector3('u_fog_color', Vector3.FromArray(workload.clear))
+        material.setFloat('u_ambient', workload.ambient)
+        material.setFloat('u_fog_density', workload.fog)
+        material.setMatrix('u_view_proj', clip)
+        material.setVector3('u_eye', eye)
+        return material
+    }
+    const white = surface(new Uint8Array([255, 255, 255, 255]), 1)
+    const terrain = BENCH_TEXTURED ? surface(workload.grit, GRIT_SIZE) : white
 
     const updates = []
     for (const batch of renderBatches(batches)) {
         const mesh = new Mesh('batch', scene)
-        mesh.material = material
+        mesh.material = batch.dynamic ? white : terrain
         mesh.alwaysSelectAsActiveMesh = true
         const geometry = new Buffer(engine, batch.vertices, false, 6)
         mesh.setVerticesBuffer(geometry.createVertexBuffer('position', 0, 3))
         mesh.setVerticesBuffer(geometry.createVertexBuffer('a_normal', 3, 3))
+        if (BENCH_TEXTURED) {
+            const uv = new Buffer(engine, gritUV(batch.vertices), false, 2)
+            mesh.setVerticesBuffer(uv.createVertexBuffer('a_uv', 0, 2))
+        }
         mesh.setIndices(batch.indices)
 
         // Use Babylon's thin-instance draw path with compact transforms instead of matrices.
@@ -67,17 +87,21 @@ export async function setup(canvas, gl, workload) {
         if (batch.dynamic) updates.push({ instances, batch:pose })
     }
 
-    // Compile the shared variant before freezing so readiness polling adds no startup delay.
-    await new Promise((resolve, reject) => {
-        material.onError = (_, message) => reject(new Error(message))
-        material.onCompiled = resolve
-        if (material.isReady(scene.meshes[0], true)) resolve()
-    })
+    // Check both surfaces with their actual mesh before freezing the draw list.
+    const materials = BENCH_TEXTURED ? [white, terrain] : [white]
+    for (const material of materials) {
+        const mesh = scene.meshes.find(m => m.material === material)
+        await new Promise((resolve, reject) => {
+            material.onError = (_, message) => reject(new Error(message))
+            material.onCompiled = resolve
+            if (material.isReady(mesh, true)) resolve()
+        })
+    }
     // Batch membership never changes. Only instance data and camera uniforms move.
     await new Promise((resolve, reject) => {
         scene.freezeActiveMeshes(true, resolve, reject)
     })
-    material.freeze()
+    for (const material of materials) material.freeze()
 
     return function draw() {
         Matrix.FromArrayToRef(workload.clip, 0, clip)
