@@ -320,6 +320,28 @@ typedef struct {
     bool discard_pending; /* This interval crossed a gap in scene timing. */
 } render_timer_t;
 
+/* Private depth inputs from the last shadow pass. Keep exact values, never borrowed
+ * pointers. A skinned caster forces a refresh in each tile its posed bound touches. */
+typedef struct {
+    mat4_t model;
+    uint64_t generation;
+    uint32_t vao;
+    int32_t index_count;
+    uint32_t cutout;
+    float cutoff;
+    float radius_m;
+    bool skinned;
+} render_shadow_caster_t;
+
+typedef struct {
+    render_shadow_caster_t casters[SCENE_MAX_NODES];
+    mat4_t clips[SHADOW_MAX_CASCADES];
+    size_t count;
+    uint64_t revision;
+    uint32_t cascades;
+    uint32_t tile_px;
+} render_shadow_history_t;
+
 /* Shaders and streaming scratch shared by collider lines and HUD triangles.
  * PHYSICS_MAX_BODIES determines its capacity. line_count counts queued collider vertices. */
 typedef struct {
@@ -375,6 +397,7 @@ typedef struct {
     uint32_t shadow_framebuffer;
     mat4_t shadow_clip;
     shadow_fit_t shadow_fit;
+    render_shadow_history_t shadow_history;
     int32_t shadow_atlas_px;
     int32_t shadow_tile_px;
     int32_t sky_intensity;

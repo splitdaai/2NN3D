@@ -3,6 +3,13 @@
 
 #include "nn3d/render.h"
 
+/* Mask of depth tiles to clear and redraw, after projection and caster selection.
+ * Commits the new CPU history. Invalidate its revision if the draw cannot proceed. */
+uint32_t render_shadow_tiles(renderer_t *renderer, const render_pass_t *pass);
+
+/* Fixed volumes clip on all six planes. Fitted slices accept distant up-light casters. */
+bool render_shadow_visible(mat4_t clip, float radius_m, bool fitted);
+
 /* Renders occupied casters to a depth map. Disabled passes allocate nothing.
  * Borrows validated arguments. Restores framebuffer bindings and leaves
  * the completed map on the shared shadow texture unit. */

@@ -267,6 +267,7 @@ add_library(nn3d STATIC
     src/gfx/render_post.c
     src/gfx/render_aa.c
     src/gfx/render_shadow.c
+    src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
 )
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})

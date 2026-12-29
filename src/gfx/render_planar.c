@@ -63,6 +63,7 @@ uint64_t render_planar_content(const renderer_t *renderer, const render_pass_t *
     uint64_t hash = render_hash_appearance(render_hash_lighting(pass), pass);
     RENDER_HASH(env->shadow.strength);
     if (env->shadow.strength > 0) {
+        RENDER_HASH(env->shadow.cache_revision);
         RENDER_HASH(env->shadow.filtered);
         RENDER_HASH(env->shadow.bias);
         RENDER_HASH(env->shadow.cascades);

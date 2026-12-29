@@ -21,6 +21,9 @@ static void test_planar_views(renderer_t *renderer, scene_t *scene, nn_ref_t roo
 /* Verify view dependencies using the renderer's real CPU content key. */
 static void test_planar_content(void);
 
+/* Resource contents can change even if both the pose and GL names stay fixed. */
+static void test_planar_shadow(const renderer_t *renderer, render_pass_t pass);
+
 /* Vary one capture input at a time with ripples and a surface override enabled. */
 static void test_planar_appearance(const renderer_t *renderer, render_pass_t pass,
                                    scene_material_t *material);
@@ -157,6 +160,16 @@ static void test_planar_content(void)
     scene.nodes[0].material.surface.albedo = 0.25f;
     test_check(render_planar_content(&renderer, &pass) != original, "new material in mirror");
     test_planar_appearance(&renderer, pass, &scene.nodes[0].material);
+    test_planar_shadow(&renderer, pass);
+}
+
+static void test_planar_shadow(const renderer_t *renderer, render_pass_t pass)
+{
+    pass.env.shadow.strength = 1;
+    pass.env.shadow.cache_revision = 1;
+    uint64_t original = render_planar_content(renderer, &pass);
+    pass.env.shadow.cache_revision++;
+    test_check(render_planar_content(renderer, &pass) != original, "mirror shadow revision");
 }
 
 static void test_planar_appearance(const renderer_t *renderer, render_pass_t pass,

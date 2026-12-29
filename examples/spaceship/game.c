@@ -49,7 +49,9 @@ static const render_env_t FLIGHT_LIGHT = {
     .sun_color = {0.78f, 0.89f, 1},
     .sun_intensity = 1.6f,
     .ambient = 0.45f,
-    .shadow = {.radius_m = 40, .bias = 0.001f, .strength = 0.6f, .filtered = true},
+    /* Course mesh buffers and texture contents stay immutable throughout a flight. */
+    .shadow = {.radius_m = 40, .bias = 0.001f, .strength = 0.6f,
+               .filtered = true, .cache_revision = 1},
     .sky_intensity = 1,
     .exposure = 1,
     .sky_ambient = {0.12f, 0.19f, 0.29f}

@@ -415,6 +415,24 @@ GGX materials apply the same normal, roughness, metallic and reflectance model t
 points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
 contribute once per surface.
 
+### Reusing shadow maps
+
+Fixed maps skip casters whose posed bounds miss the light cube. Fitted cascades keep
+casters beyond the near plane so an object toward the light can still shadow the view.
+Neither test requires the caster to appear on camera.
+
+By default every shadow tile is redrawn. Set `pass.env.shadow.cache_revision = 1`
+when the mesh buffers and cutout textures stay unchanged, as in
+[Spaceship](examples/spaceship/game.c). Change this nonzero value after editing
+their contents, changing sampling state or reusing GL names, including across scenes
+that share a renderer. A zero value disables reuse.
+
+Each renderer keeps one atlas. It compares light projections and caster inputs,
+including wind poses, selected meshes and alpha cutoffs. A moved caster invalidates
+tiles intersecting either its previous or current bounds. Skinned casters always
+refresh affected tiles because the palette can change in place. Changing the
+receiver filter, bias or nonzero strength alone leaves depth intact.
+
 ## Surface and image controls
 
 Start with [appearance_default()](include/nn3d/appearance.h). The view borrows the
