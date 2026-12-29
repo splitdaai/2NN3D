@@ -174,6 +174,27 @@ keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+### Updating a scene
+
+Use the [scene setters](include/nn3d/scene.h) with `scene_update_changed` to rebuild
+only affected world matrices. It returns the number rebuilt. A parent change propagates
+to descendants, and a clean frame returns zero immediately. The graph keeps a dense
+parent-first index separate from material data, preserving node slots across edits.
+After direct writes to node fields, call `scene_update` for a complete refresh.
+
+`scene_interpolate_changed` builds a separate display graph, borrowing clean transforms
+from the simulation and rebuilding interpolated poses and their descendants. The
+[Spaceship view](examples/spaceship/view.c) updates its chase camera on this graph.
+
+To place distant objects, keep absolute metres in double-precision `scene_point_t`
+values. `scene_to_local` subtracts the origin before converting to a float vector.
+`scene_to_absolute` converts back. Call `scene_rebase` between steps to move the origin,
+shift all roots and previous positions together, and rebuild world matrices. Preserve
+absolute positions for distant objects that may lose precision in local floats. Keep
+other systems such as lights and collision geometry in the same local frame. A fixed
+heightfield expects its terrain node at the origin, so use a separate display graph
+if simulation terrain cannot move.
+
 ## Moving sounds
 
 Load a WAV with `audio_sound_create` and build a request with

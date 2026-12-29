@@ -17,12 +17,16 @@ static bool test_place(spaceship_view_t *view, spaceship_course_t *course);
  * Check each displayed frame at a non-divisor of the fixed rate. */
 static bool test_display(size_t hz);
 
+/* Keep the camera near a distant pilot without moving the simulation. */
+static bool test_distant_flight(void);
+
 /* Snap to launch after a moving frame, then turn halfway into the first displayed step. */
 static bool test_reset(spaceship_view_t *view, spaceship_course_t *course);
 
 int main(void)
 {
-    if (!test_pad() || !test_drag() || !test_display(75) || !test_display(144))
+    if (!test_pad() || !test_drag() || !test_display(75) || !test_display(144) ||
+        !test_distant_flight())
         return 1;
     flight_t flight;
     timestep_t clock;
@@ -201,4 +205,31 @@ static bool test_reset(spaceship_view_t *view, spaceship_course_t *course)
            angles.y > 0 && angles.y < pilot.state.motion.yaw_rad &&
            scene_world_position(&view->display, &eye, view->camera.node.slot) == SCENE_OK &&
            fabsf(atan2f(eye.x, eye.z) - angles.y) < 0.0001f;
+}
+
+static bool test_distant_flight(void)
+{
+    static spaceship_view_t view;
+    spaceship_course_t course = {0};
+    spaceship_pilot_t pilot;
+    timestep_t clock;
+    spaceship_pilot_reset(&pilot);
+    pilot.wide = false;
+    vec3_t position = {10485760, 60, -10485760};
+    pilot.state.motion.position = position;
+    if (!test_place(&view, &course) || !spaceship_view_snap(&view, &course, &pilot) ||
+        timestep_init(&clock, SHIP_CLOCK) != TIMESTEP_OK ||
+        !spaceship_view_present(&view, &course, &pilot, &clock))
+        return false;
+    vec3_t eye;
+    vec3_t ship;
+    scene_point_t absolute;
+    return scene_world_position(&view.display, &eye, view.camera.node.slot) == SCENE_OK &&
+           scene_world_position(&view.display, &ship, course.ship) == SCENE_OK &&
+           vec_near(eye, vec_make(0, 62.45f, 8.8f), 0.001f) &&
+           vec_near(ship, vec_make(0, 60, 0), 0) &&
+           scene_to_absolute(&view.display, &absolute, ship) == SCENE_OK &&
+           absolute.x == position.x && absolute.z == position.z &&
+           vec_near(pilot.state.motion.position, position, 0) &&
+           view.scene.origin.x == position.x && view.scene.origin.z == position.z;
 }

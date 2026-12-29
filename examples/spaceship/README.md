@@ -42,6 +42,12 @@ device is available. Run `spaceship --grayscale` for the monochrome view.
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
 
+The [flight view](view.c) keeps the pilot and route in absolute metres. Crossing
+1,024 metres from the current horizontal origin on either axis recentres the view
+on a nearby grid point. The ship, tail, gates and chase camera then draw in the
+same local coordinate frame. During ordinary flight the camera update alone can
+reuse every static gate transform.
+
 ## Test Spaceship
 
 Run all ten application checks from a native build with tests enabled. The five
