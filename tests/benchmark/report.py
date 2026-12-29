@@ -204,6 +204,10 @@ def report(folder):
                           "Three.js and Babylon.js use the original textured shader.",
         "shared-white": "All three use the same optimized shader with no white texture lookup.",
     }[build["shader"]]
+    if orbit and build.get("rigid") == "grouped":
+        shaders += " All three group adjacent truck and terrain parts by pose."
+    elif orbit and build.get("rigid") == "separate":
+        shaders += " All four submit the original parts separately."
     versions = build["versions"]
     buttons = "".join(f'<button data-scene="{s}">{SCENES[s][0]}</button>' for s in scenes)
     sizes = [[label, *(f'{sum(p[k] for p in build["bundles"][e])/1024:.1f}'

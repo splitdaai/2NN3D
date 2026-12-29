@@ -15,6 +15,7 @@ const args = process.argv.slice(2);
 if (args.includes('--original') && args.includes('--shared-white'))
     throw Error('Select one shader control.');
 const shared = !args.includes('--original');
+const separate = args.includes('--separate') || !shared;
 const fixture = 'build/orbit.bin';
 if (args.includes('--orbit') && !existsSync(fixture))
     throw Error('Prepare the Cybertruck drive first. See tests/benchmark/ORBIT.md.');
@@ -40,18 +41,20 @@ function compile(source, stream) {
         '-std=c11', '-Wall', '-Wextra', '-Wconversion', '-Wshadow', '-Werror', '-O3', '-flto', '-DNDEBUG',
         '-I'+source+'/include', '-I'+source+'/third_party', '-I'+gfx, 'adapter.c',
         ...['render', 'render_metrics', 'render_instances', 'render_shadow', 'glsl_instances',
-            'glsl', 'mesh_gpu', 'texture', 'shader'].map(n => gfx + '/' + n + '.c'),
+            'glsl', 'mesh_gpu', 'texture', 'shader', ...(stream ? [] : ['render_parts'])]
+            .map(n => gfx + '/' + n + '.c'),
         ...['mesh','mat','scatter','vec','scene','light','appearance'].map(n => core + '/' + n + '.c'),
         '-sMIN_WEBGL_VERSION=2', '-sMAX_WEBGL_VERSION=2', '-sMODULARIZE', '-sEXPORT_ES6',
         '-sENVIRONMENT=web', '-sFILESYSTEM=0', '-sINITIAL_HEAP=524288', '-sALLOW_MEMORY_GROWTH',
         '-sEXPORTED_RUNTIME_METHODS=GL,HEAPF32,HEAPU32',
-        '-sEXPORTED_FUNCTIONS=_malloc,_free,_bench_init,_bench_add,_bench_draw',
+        '-sEXPORTED_FUNCTIONS=_malloc,_free,_bench_init,_bench_add,_bench_draw' +
+            (stream ? '' : ',_bench_begin,_bench_piece,_bench_end'),
         '--no-entry', '-o', stream ? 'build/stream.mjs' : 'build/engine.mjs'
     ]);
 }
 
 // An optional local Git revision supplies the unmodified engine for the streaming control.
-const ref = args.find(arg => !['--shared-white','--original','--orbit'].includes(arg));
+const ref = args.find(arg => !['--shared-white','--original','--orbit','--separate'].includes(arg));
 let baseline = null;
 if (ref) {
     baseline = run('git', ['rev-parse','--verify','--end-of-options', ref+'^{commit}']).toString().trim();
@@ -67,14 +70,15 @@ if (ref) {
     compile(root, true);
 }
 compile(root, false);
-const manifest = { baseline, shader:shared ? 'shared-white' : 'white-vs-solid', versions: JSON.parse(readFileSync('package.json')).dependencies,
+const manifest = { baseline, rigid:separate ? 'separate' : 'grouped',
+    shader:shared ? 'shared-white' : 'white-vs-solid', versions: JSON.parse(readFileSync('package.json')).dependencies,
     compiler: run('emcc',['--version']).toString().split('\n')[0], bundles: {} };
 for (const name of ['nn3d','stream','three','babylon','runner']) {
     const output = 'build/' + name + '.js';
     const entry = name === 'stream'
         ? {entryPoints:['nn3d.mjs'], alias:{'benchmark-wasm':'./build/stream.mjs'}}
         : {entryPoints:[name+'.mjs'], alias:{'benchmark-wasm':'./build/engine.mjs'}};
-    await build({...entry, outfile: output, format:'esm', target:'es2022',
+    await build({...entry, define:{BENCH_SEPARATE:JSON.stringify(separate)}, outfile: output, format:'esm', target:'es2022',
         bundle:true, minify:true, legalComments:'eof'});
     const parts = [output];
     if (name === 'nn3d') parts.push('build/engine.wasm');

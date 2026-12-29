@@ -49,7 +49,16 @@ python3 -B report.py results/copper
 python3 -B strict.py results/copper/results.json
 ```
 
-Use `--controls` in a separate output directory for the five synthetic scenes. The timed sequence covers
+All three optimized adapters group adjacent meshes with a common pose. For the
+reference pack this gives one moving draw for 22 truck parts and one fixed draw
+for 27 terrain parts. Per-vertex RGB preserves the source colours. Each frame
+updates a single 32-byte pose. The unmodified streaming control still submits
+49 draws. Both configurations retain the full 184,023 triangles in source order.
+Build with `--separate` to compare the original 49 draws in all four adapters.
+Keep grouped and separate results in different campaigns.
+
+Use `--controls` in a separate output directory for the five synthetic scenes.
+The timed sequence covers
 all 640 positions. A separate paced sequence starts again at zero. The pixel
 replay verifies both sequences in order, including the transition. The strict
 verdict applies only to this route on this device.

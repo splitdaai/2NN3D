@@ -71,8 +71,11 @@ python3 -B strict.py results/controls/results.json
   available to all three adapters.
 - Arena animates 64 articulated figures using synthetic 10 Hz movement updates.
 
-The scene generators, per-frame updates, camera, 32-byte instance layout, index arrays
-and draw order are shared. The browser uses a single-sample RGBA canvas with depth,
+All adapters receive the same geometry, per-frame updates, camera, 32-byte instance
+layout and triangle order. On the drive the three contenders group adjacent meshes
+by pose and rebase the original indices on upload. The streaming reference keeps
+all the original batches. Build with `--separate` to disable grouping across all
+adapters. The manifest records the selected layout. The browser uses a single-sample RGBA canvas with depth,
 an opaque white albedo and no display transform. All geometry is submitted. Each
 2NN3D batch has one enclosing cell. The optimized JS adapters use explicit instance
 counts and fixed batch membership. Three.js uses InstancedBufferGeometry with

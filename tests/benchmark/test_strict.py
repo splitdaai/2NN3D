@@ -58,6 +58,22 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotIn("Geometric mean", paired(data))
         self.assertEqual(receipt(b"", data)["frames"], {"orbit": 700})
 
+    def test_only_grouped_reference_can_have_separate_draws(self):
+        data = orbit_run()
+        data["manifest"]["rigid"] = "grouped"
+        for t in data["trials"]:
+            if t["engine"] == "stream":
+                t["audit"] = [dict(a, draws=49) for a in t["audit"]]
+        self.assertTrue(assess(data)["passed"])
+        data["manifest"]["rigid"] = "separate"
+        with self.assertRaisesRegex(ValueError, "rigid draw counts"):
+            assess(data)
+        data["manifest"]["rigid"] = "grouped"
+        row = next(t for t in data["trials"] if t["engine"] == "babylon")
+        row["audit"] = [dict(a, draws=49) for a in row["audit"]]
+        with self.assertRaisesRegex(ValueError, "rigid draw counts"):
+            assess(data)
+
     def test_incomplete_or_mixed_drive(self):
         for change in (
             lambda d: d["config"]["scenes"].append("forest"),

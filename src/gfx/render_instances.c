@@ -7,17 +7,12 @@
 #include "gl.h"
 #include "glsl.h"
 #include "mesh_layout.h"
+#include "nn3d/mesh_gpu.h"
 #include "render_instances.h"
 #include "render_material.h"
 #include "render_metrics.h"
 #include "render_shadow.h"
 #include "render_units.h"
-
-enum {
-    INSTANCE_ROOT = 6,
-    INSTANCE_SCALE = 7,
-    INSTANCE_COMPONENTS = 4
-};
 
 _Static_assert(offsetof(instance_t, yaw_rad) == sizeof(vec3_t), "packed yaw");
 _Static_assert(offsetof(instance_t, scale) == INSTANCE_COMPONENTS * sizeof(float), "packed root");
@@ -103,11 +98,24 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
 
 render_status_t render_resident_init(render_resident_t *resident, const render_batch_t *batch)
 {
-    if (!resident || resident->vao || resident->vbo || !batch || batch->resident || !batch->count)
+    if (!resident || resident->vao || resident->vbo || resident->part_tints ||
+        !batch || batch->resident || !batch->count)
         return RENDER_ERR_ARG;
     render_status_t status = render_check_batch(batch);
     if (status != RENDER_OK)
         return status;
+    return render_resident_upload(resident, batch->mesh, batch->instances, batch->count);
+}
+
+bool render_is_part_pose(instance_t pose)
+{
+    return pose.scale == 1 && pose.tint.x == 1 && pose.tint.y == 1 && pose.tint.z == 1 &&
+           render_is_finite(pose.position) && isfinite(pose.yaw_rad);
+}
+
+render_status_t render_resident_upload(render_resident_t *resident, mesh_t mesh,
+                                        const instance_t *items, size_t count)
+{
     glGenVertexArrays(1, &resident->vao);
     glGenBuffers(1, &resident->vbo);
     if (!resident->vao || !resident->vbo) {
@@ -115,17 +123,17 @@ render_status_t render_resident_init(render_resident_t *resident, const render_b
         return RENDER_ERR_GL;
     }
     glBindVertexArray(resident->vao);
-    render_attach_mesh(batch->mesh, resident->vbo);
-    GLsizeiptr bytes = (GLsizeiptr)(batch->count * sizeof(instance_t));
-    glBufferData(GL_ARRAY_BUFFER, bytes, batch->instances, GL_STATIC_DRAW);
+    render_attach_mesh(mesh, resident->vbo);
+    GLsizeiptr bytes = (GLsizeiptr)(count * sizeof(instance_t));
+    glBufferData(GL_ARRAY_BUFFER, bytes, items, GL_STATIC_DRAW);
     render_attach_instances();
     glBindVertexArray(0);
     if (!render_device_is_ok()) {
         render_resident_deinit(resident);
         return RENDER_ERR_GL;
     }
-    resident->count = batch->count;
-    resident->mesh = batch->mesh;
+    resident->count = count;
+    resident->mesh = mesh;
     resident->first = 0;
     return RENDER_OK;
 }
@@ -135,6 +143,8 @@ render_status_t render_resident_update(render_resident_t *resident, size_t first
 {
     if (!resident || !resident->vao || !resident->vbo || !items || !count ||
         first >= resident->count || count > resident->count - first)
+        return RENDER_ERR_ARG;
+    if (resident->part_tints && !render_is_part_pose(*items))
         return RENDER_ERR_ARG;
     assert(resident->count <= (size_t)PTRDIFF_MAX / sizeof(*items));
     GLintptr offset = (GLintptr)(first * sizeof(*items));
@@ -153,6 +163,10 @@ void render_resident_deinit(render_resident_t *resident)
 {
     if (!resident)
         return;
+    if (resident->part_tints) {
+        glDeleteBuffers(1, &resident->part_tints);
+        mesh_deinit(&resident->mesh);
+    }
     glDeleteVertexArrays(1, &resident->vao);
     glDeleteBuffers(1, &resident->vbo);
     *resident = (render_resident_t){0};
@@ -261,7 +275,7 @@ static void render_attach_mesh(mesh_t mesh, GLuint buffer)
     assert(mesh.vbo && mesh.ebo && buffer);
     glBindBuffer(GL_ARRAY_BUFFER, mesh.vbo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.ebo);
-    mesh_bind_attribs();
+    mesh_bind_attribs(mesh.split_vertices);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
 }
 
@@ -359,7 +373,7 @@ static bool render_has_source(const render_batch_t *batch)
     return !batch->instances && resident->vao && resident->vbo && resident->count == batch->count &&
            mesh.vao == source.vao && mesh.vbo == source.vbo && mesh.ebo == source.ebo &&
            mesh.index_count == source.index_count && mesh.radius_m == source.radius_m &&
-           mesh.sequential == source.sequential;
+           mesh.sequential == source.sequential && mesh.split_vertices == source.split_vertices;
 }
 
 static render_status_t render_check_batch(const render_batch_t *batch)

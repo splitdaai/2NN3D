@@ -58,6 +58,12 @@ def assess(data):
     require(cfg["groups"] >= 40 and cfg["groups"] * cfg["batch"] >= 241,
             "Need at least 40 groups covering all audit positions")
     trials = data["trials"]
+    if "orbit" in cfg["scenes"] and "rigid" in data["manifest"]:
+        layout = data["manifest"]["rigid"]
+        require(layout in ("grouped", "separate"), "Unknown rigid layout")
+        draws = {a["draws"] for t in trials for a in t["audit"]
+                 if t["engine"] != "stream" or layout == "separate"}
+        require(len(draws) == 1, "Mismatched rigid draw counts")
     observed = [(t["repeat"], t["name"], t["engine"]) for t in trials]
     schedule = [(r, scene, e) for r in range(rounds)
                 for i, scene in enumerate(cfg["scenes"]) for e in order(RENDERERS, r, i)]

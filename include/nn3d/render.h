@@ -82,8 +82,17 @@ typedef struct {
     float wind_time_s;
 } render_env_t;
 
-/* Caller-owned GPU copy of one batch's instance records. The private vertex
- * array borrows the mesh buffers. Only its first-record offset changes during drawing.
+/* Pending GPU upload. Do not copy live owners or modify their fields. */
+typedef struct {
+    mesh_t mesh;
+    uint32_t tints;
+    size_t capacity;
+    size_t vertices;
+    size_t indices;
+} render_parts_t;
+
+/* Caller-owned GPU copy of one batch's instance records. A normal resident borrows the
+ * mesh. A parts resident owns the joined mesh and its immutable per-vertex tint buffer.
  * Do not copy live owners or modify their fields. */
 typedef struct {
     mesh_t mesh;
@@ -91,6 +100,7 @@ typedef struct {
     size_t first;
     uint32_t vao;
     uint32_t vbo;
+    uint32_t part_tints;
 } render_resident_t;
 
 /* Borrowed for render_draw only. Cells must be nonempty ascending disjoint spans.
@@ -497,6 +507,22 @@ typedef struct {
  * Fails with RENDER_ERR_ARG for NULL, live storage or an invalid source, RENDER_ERR_LIMIT
  * for oversized data, or RENDER_ERR_GL on device failure. */
 render_status_t render_resident_init(render_resident_t *resident, const render_batch_t *batch);
+
+/* Reserve a zeroed builder for exact vertex and index totals. Append in triangle order.
+ * All parts share local space, visibility, material, light selection and motion. A mesh is
+ * borrowed only during append. Return RENDER_ERR_ARG for invalid data, RENDER_ERR_LIMIT
+ * for capacity or allocation failure and RENDER_ERR_GL for device failure. */
+render_status_t render_parts_init(render_parts_t *parts, size_t vertices, size_t indices);
+render_status_t render_parts_append(render_parts_t *parts, const mesh_cpu_t *mesh, vec3_t tint);
+
+/* Transfer a complete assembly to a zeroed resident. Use resident->mesh, one instance,
+ * unit scale and white root tint. Move and rotate with render_resident_update. Release
+ * with render_resident_deinit. Failed finishes leave the builder owned by the caller. */
+render_status_t render_parts_finish(render_parts_t *parts, render_resident_t *resident,
+                                    const instance_t *root);
+
+/* Release an unfinished assembly. Safe after a successful transfer. */
+void render_parts_deinit(render_parts_t *parts);
 
 /* Submit a contiguous replacement between draws with the original GL context current.
  * first and count are measured in instance records. Items are borrowed for this

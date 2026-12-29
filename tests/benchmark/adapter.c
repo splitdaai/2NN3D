@@ -20,6 +20,10 @@ static appearance_t appearance;
 static render_batch_t batches[BENCH_BATCHES];
 static instance_cell_t cells[BENCH_BATCHES];
 static texture_t white;
+
+/* Register the next draw after either mesh upload path has succeeded. */
+static int bench_store(const bench_counts_t *counts, instance_t *instances);
+
 #ifndef BENCH_STREAM
 static render_resident_t resident[BENCH_BATCHES];
 static const instance_t *streams[BENCH_BATCHES];
@@ -52,17 +56,10 @@ int bench_init(const float *settings)
     return 1;
 }
 
-/* JS fills the packed mesh and instance storage. Only GPU handles outlive the mesh upload. */
-int bench_add(const bench_counts_t *counts, mesh_vertex_t *vertices, uint32_t *indices,
-              instance_t *instances)
+static int bench_store(const bench_counts_t *counts, instance_t *instances)
 {
     size_t i = pass.batch_count;
-    if (i >= BENCH_BATCHES)
-        return 0;
     render_batch_t *batch = batches + i;
-    mesh_cpu_t cpu = {vertices, indices, counts->vertices, counts->indices};
-    if (mesh_upload(&batch->mesh, &cpu) != MESH_OK)
-        return 0;
     batch->texture = white;
     batch->material.tint = vec_make(1, 1, 1);
     batch->count = counts->instances;
@@ -74,7 +71,7 @@ int bench_add(const bench_counts_t *counts, mesh_vertex_t *vertices, uint32_t *i
 #ifndef BENCH_STREAM
     if (counts->dynamic)
         streams[i] = instances;
-    if (render_resident_init(&resident[i], batch) != RENDER_OK)
+    if (!resident[i].vao && render_resident_init(&resident[i], batch) != RENDER_OK)
         return 0;
     batch->resident = &resident[i];
     batch->instances = NULL;
@@ -83,7 +80,46 @@ int bench_add(const bench_counts_t *counts, mesh_vertex_t *vertices, uint32_t *i
     return render_instances_validate(&pass) == RENDER_OK;
 }
 
+/* JS fills packed mesh and instance storage. Only GPU handles outlive the mesh upload. */
+int bench_add(const bench_counts_t *counts, mesh_vertex_t *vertices, uint32_t *indices,
+              instance_t *instances)
+{
+    size_t i = pass.batch_count;
+    mesh_cpu_t cpu = {vertices, indices, counts->vertices, counts->indices};
+    if (i >= BENCH_BATCHES || mesh_upload(&batches[i].mesh, &cpu) != MESH_OK)
+        return 0;
+    return bench_store(counts, instances);
+}
+
 #ifndef BENCH_STREAM
+static render_parts_t assembly;
+
+/* Stream a shared-pose group one piece at a time. Only the largest piece needs staging. */
+int bench_begin(size_t vertices, size_t indices)
+{
+    return pass.batch_count < BENCH_BATCHES &&
+           render_parts_init(&assembly, vertices, indices) == RENDER_OK;
+}
+
+/* The part's display tint follows its unit scale. */
+int bench_piece(const bench_counts_t *counts, mesh_vertex_t *vertices, uint32_t *indices,
+                const instance_t *part)
+{
+    mesh_cpu_t mesh = {vertices, indices, counts->vertices, counts->indices};
+    return render_parts_append(&assembly, &mesh, part->tint) == RENDER_OK;
+}
+
+/* Transfer the completed GPU storage to the resident batch. */
+int bench_end(instance_t *root, uint32_t dynamic)
+{
+    size_t i = pass.batch_count;
+    if (i >= BENCH_BATCHES || render_parts_finish(&assembly, &resident[i], root) != RENDER_OK)
+        return 0;
+    batches[i].mesh = resident[i].mesh;
+    bench_counts_t counts = {.instances = 1, .dynamic = dynamic};
+    return bench_store(&counts, root);
+}
+
 static bool bench_update(const uint32_t *ranges)
 {
     for (size_t i = 0; i < pass.batch_count; i++) {

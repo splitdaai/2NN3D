@@ -436,6 +436,23 @@ Use `render_resident_update(&storage, first, items, count)` between draws for co
 edits. Maintain conservative cell bounds and advance the planar revision after edits.
 Call `render_resident_deinit(&storage)` before freeing the mesh with its context current.
 
+### One pose for several tinted meshes
+
+Use `render_parts_t` for adjacent rigid parts with one material, visibility bound,
+light selection and coordinate system. Start with a zeroed builder and resident.
+Call `render_parts_init(&parts, total_vertices, total_indices)`, then
+`render_parts_append(&parts, &mesh, tint)` for each CPU mesh in draw order.
+The GPU retains the geometry, UVs, tangents and tint. Release each input after
+appending it. Only one part needs to be in CPU memory at a time.
+
+On success `render_parts_finish(&parts, &storage, &root)` transfers the buffers.
+Use `storage.mesh` with `batch.resident = &storage`, a null CPU instance pointer,
+one instance and a conservative cell. Use unit scale and white root tint, move
+or yaw the root with `render_resident_update`, and tint the whole shape through
+the material. Check each result. On failure call `render_parts_deinit(&parts)`.
+Call `render_resident_deinit(&storage)` once to release the mesh and its buffers.
+The [Cybertruck drive](tests/benchmark/ORBIT.md) exercises the upload and movement.
+
 For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
 in `pass.env`. Release the tuft with `grass_deinit` before closing the context. See the

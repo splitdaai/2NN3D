@@ -13,6 +13,7 @@ import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector.pure.js'
 import { Mesh } from '@babylonjs/core/Meshes/mesh.pure.js'
 import { Scene } from '@babylonjs/core/scene.pure.js'
 import { vertex, fragment } from './build/shaders.mjs'
+import { renderBatches } from './rigid.mjs'
 
 export async function setup(canvas, gl, workload) {
     const { width, height } = canvas
@@ -45,7 +46,7 @@ export async function setup(canvas, gl, workload) {
     material.setVector3('u_eye', eye)
 
     const updates = []
-    for (const batch of workload.batches) {
+    for (const batch of renderBatches(workload.batches)) {
         const mesh = new Mesh('batch', scene)
         mesh.material = material
         mesh.alwaysSelectAsActiveMesh = true
@@ -55,11 +56,13 @@ export async function setup(canvas, gl, workload) {
         mesh.setIndices(batch.indices)
 
         // Use Babylon's thin-instance draw path with compact transforms instead of matrices.
-        const instances = new Buffer(engine, batch.data, batch.dynamic, 8, false, true)
+        const pose = batch.root || batch
+        const instances = new Buffer(engine, pose.data, batch.dynamic, 8, false, true)
         mesh.setVerticesBuffer(instances.createVertexBuffer('a_root_yaw', 0, 4))
-        mesh.setVerticesBuffer(instances.createVertexBuffer('a_scale_tint', 4, 4))
-        mesh.forcedInstanceCount = batch.data.length / 8
-        if (batch.dynamic) updates.push({ instances, batch })
+        const colors = batch.tints ? new Buffer(engine, batch.tints, false, 4) : instances
+        mesh.setVerticesBuffer(colors.createVertexBuffer('a_scale_tint', batch.tints ? 0 : 4, 4))
+        mesh.forcedInstanceCount = pose.data.length / 8
+        if (batch.dynamic) updates.push({ instances, batch:pose })
     }
 
     // Compile the shared variant before freezing so readiness polling adds no startup delay.

@@ -52,6 +52,17 @@ static gpu_status_t gpu_instance_scene(gpu_instance_t *test);
 /* Upload a one-sided quad with a constant alpha below the grass cutoff. */
 static gpu_status_t gpu_instance_quad(gpu_instance_t *test);
 
+/* Draw a rigid pair, move it and check that its resident owns the joined mesh. */
+static gpu_status_t gpu_instance_parts(gpu_instance_t *test, game_t *game);
+
+/* Upload the same two triangles as independent meshes and as a two-colour assembly. */
+static bool gpu_parts_upload(render_resident_t *resident, render_batch_t pieces[2],
+                             const instance_t *root);
+
+/* Check exact image agreement and coverage of both colours with one shared pose. */
+static bool gpu_parts_match(game_t *game, render_pass_t pass, render_batch_t pieces[2],
+                            render_resident_t *resident);
+
 /* Compare sequential and indexed draws, including white and textured transitions. */
 static gpu_status_t gpu_instance_plain(gpu_instance_t *test, game_t *game);
 
@@ -102,6 +113,8 @@ gpu_status_t gpu_check_instances(game_t *game)
     gpu_status_t status = gpu_instance_scene(test);
     if (status == GPU_OK)
         status = gpu_instance_quad(test);
+    if (status == GPU_OK)
+        status = gpu_instance_parts(test, game);
     if (status == GPU_OK)
         status = gpu_instance_plain(test, game);
     if (status == GPU_OK)
@@ -198,6 +211,103 @@ static gpu_status_t gpu_instance_quad(gpu_instance_t *test)
     };
     texture_status_t texture = texture_upload_rgba(&test->batch.texture, image, TEXTURE_SRGB);
     return texture == TEXTURE_OK ? GPU_OK : GPU_ERR_ASSET;
+}
+
+static bool gpu_parts_upload(render_resident_t *resident, render_batch_t pieces[2],
+                             const instance_t *root)
+{
+    mesh_vertex_t vertices[] = {
+        {.px = -1, .nz = 1}, {.px = 1, .nz = 1},
+        {.px = 1, .py = 1, .nz = 1}, {.px = -1, .py = 1, .nz = 1}
+    };
+    for (size_t i = 0; i < 4; i++)
+        vertices[i].u = 0.75f;
+    uint32_t indices[][3] = {{0, 1, 2}, {0, 2, 3}};
+    mesh_cpu_t first = {vertices, indices[0], 4, 3};
+    mesh_cpu_t last = {vertices, indices[1], 4, 3};
+    if (mesh_upload(&pieces[0].mesh, &first) != MESH_OK ||
+        mesh_upload(&pieces[1].mesh, &last) != MESH_OK)
+        return false;
+    render_parts_t parts = {0};
+    vec3_t red = pieces[0].material.tint, blue = pieces[1].material.tint;
+    indices[0][2] = 4;
+    bool ok = render_parts_init(&parts, 8, 6) == RENDER_OK &&
+              render_parts_append(&parts, &first, red) == RENDER_ERR_ARG;
+    indices[0][2] = 2;
+    ok = ok && render_parts_append(&parts, &first, red) == RENDER_OK &&
+         render_parts_finish(&parts, resident, root) == RENDER_ERR_ARG &&
+         render_parts_append(&parts, &last, blue) == RENDER_OK &&
+         render_parts_append(&parts, &last, blue) == RENDER_ERR_LIMIT &&
+         render_parts_finish(&parts, resident, root) == RENDER_OK &&
+         !parts.tints && !parts.mesh.vao;
+    render_parts_deinit(&parts);
+    return ok;
+}
+
+static bool gpu_parts_match(game_t *game, render_pass_t pass, render_batch_t pieces[2],
+                            render_resident_t *resident)
+{
+    pass.batches = pieces;
+    pass.batch_count = 2;
+    if (gpu_instance_capture(game, &pass) != GPU_OK || game->renderer.stats.instances_drawn != 2)
+        return false;
+    game->baseline = game->candidate;
+    render_batch_t joined = pieces[0];
+    joined.material.tint = GPU_INSTANCE_WHITE;
+    joined.instances = NULL;
+    joined.resident = resident;
+    joined.mesh = resident->mesh;
+    pass.batches = &joined;
+    pass.batch_count = 1;
+    if (gpu_instance_capture(game, &pass) != GPU_OK || game->renderer.stats.instances_drawn != 1 ||
+        memcmp(&game->candidate, &game->baseline, sizeof(game->baseline)))
+        return false;
+    bool red = false, blue = false;
+    for (size_t i = 0; i < GPU_PIXELS; ++i) {
+        const uint8_t *pixel = game->candidate.pixels[i];
+        red |= pixel[0] > GPU_INSTANCE_BRIGHT && pixel[2] < GPU_INSTANCE_DARK;
+        blue |= pixel[2] > GPU_INSTANCE_BRIGHT && pixel[0] < GPU_INSTANCE_DARK;
+    }
+    return red && blue;
+}
+
+static gpu_status_t gpu_instance_parts(gpu_instance_t *test, game_t *game)
+{
+    render_resident_t resident = {0};
+    instance_t root = test->item;
+    instance_cell_t cell = test->cell;
+    render_batch_t pieces[2] = {test->batch, test->batch};
+    for (size_t i = 0; i < 2; i++) {
+        pieces[i].mesh = mesh_empty();
+        pieces[i].texture = game->white;
+        pieces[i].instances = &root;
+        pieces[i].cells = &cell;
+    }
+    pieces[0].material.tint = vec_make(1, 0, 0);
+    pieces[1].material.tint = vec_make(0, 0, 1);
+    bool ok = gpu_parts_upload(&resident, pieces, &root) &&
+              gpu_parts_match(game, test->pass, pieces, &resident);
+    const uint8_t texels[] = {0, 0, 0, 255, 255, 255, 255, 255};
+    texture_rgba8_t stripe = {texels, sizeof(texels), 2, 1};
+    texture_t texture = {0};
+    ok = ok && texture_upload_rgba(&texture, stripe, TEXTURE_SRGB) == TEXTURE_OK;
+    pieces[0].texture = pieces[1].texture = texture;
+    root.scale = 2;
+    ok = ok && render_resident_update(&resident, 0, &root, 1) == RENDER_ERR_ARG;
+    root.scale = 1;
+    root.position.x = GPU_INSTANCE_HALF;
+    root.yaw_rad = GPU_INSTANCE_HALF;
+    cell.centre = root.position;
+    ok = ok && render_resident_update(&resident, 0, &root, 1) == RENDER_OK &&
+         gpu_parts_match(game, test->pass, pieces, &resident);
+    texture_deinit(&texture);
+    mesh_deinit(&pieces[0].mesh);
+    mesh_deinit(&pieces[1].mesh);
+    render_resident_deinit(&resident);
+    render_resident_deinit(&resident);
+    ok = ok && !resident.mesh.vao && !resident.part_tints;
+    printf("%s rigid parts retain both tints before and after movement\n", ok ? "PASS" : "FAIL");
+    return ok ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static gpu_status_t gpu_instance_plain(gpu_instance_t *test, game_t *game)
