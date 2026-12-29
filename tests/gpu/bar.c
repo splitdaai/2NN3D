@@ -101,6 +101,8 @@ gpu_status_t gpu_check_bar(game_t *game)
     bool passed = bar_upload(&rigid, &skinned);
     if (passed)
         passed = bar_check(game, scene, rigid, skinned);
+    if (passed)
+        passed = gpu_check_crowd(game, scene, skinned);
     mesh_deinit(&skinned);
     mesh_deinit(&rigid);
     printf("%s two-joint bar, palette capacity %zu\n", passed ? "PASS" : "FAIL",

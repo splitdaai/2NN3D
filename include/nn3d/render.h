@@ -147,6 +147,9 @@ typedef struct {
     int32_t actual;
 } render_msaa_t;
 
+/* Created on demand with crowd_create in nn3d/crowd.h. */
+typedef struct crowd crowd_t;
+
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
  * there is none. draw_colliders adds the body wireframe after the meshes. */
@@ -193,6 +196,9 @@ typedef struct {
     const appearance_t *appearance;
     /* Optional flat mirror. NULL or zero strength restores ordinary material shading. */
     const planar_surface_t *planar;
+    /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
+    crowd_t *const *crowds;
+    size_t crowd_count;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */

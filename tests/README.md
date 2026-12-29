@@ -69,6 +69,14 @@ moves the bar into view must produce a colour draw and a caster per slice. The s
 must darken the white floor in both the opaque and cutout passes. Removing the palette
 restores rigid culling on the next frame.
 Short, oversized, stale and duplicate skin bindings must fail before drawing.
+
+The [crowd fixture](gpu/crowd.c) compares 48 individually skinned bars with one
+instanced draw. The reference interpolates palettes on the CPU. Six frames cover
+integer poses, fractional offsets, reverse playback and the loop seam. The RGBA
+images must match byte for byte with identical triangle counts. The fixture also
+checks malformed inputs, hiding and restoring actors and a stationary mirror
+that must refresh when an actor behind the camera bends or moves.
+
 The [CC0 SimpleSkin strip](assets/SimpleSkin/README.md) then plays for 60 fixed ticks
 from the original glTF buffers. Its silhouette and shadow must both move.
 

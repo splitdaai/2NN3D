@@ -255,6 +255,7 @@ add_library(nn3d STATIC
     src/gfx/mesh_gpu.c
     src/gfx/gltf_gpu.c
     src/gfx/grass.c
+    src/gfx/crowd.c
     src/gfx/glsl_instances.c
     src/gfx/render_instances.c
     src/gfx/texture.c

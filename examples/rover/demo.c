@@ -1380,6 +1380,10 @@ static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in)
     DEMO_TRY(demo_path(demo, path, "meshes/pennant.gltf"));
     vec3_t base = demo_rest(demo, DEMO_PENNANT_X_M, DEMO_PENNANT_Z_M, 0);
     pennant_status_t flag = pennant_toggle(&demo->pennant, demo->host.scene, path, base);
+#ifdef NN3D_ROVER_PENNANT_CROWD
+    if (flag == PENNANT_OK && !demo->pennant.line)
+        flag = pennant_add_line(&demo->pennant, demo->host.scene, &demo->terrain);
+#endif
     if (flag == PENNANT_ERR_ASSET || flag == PENNANT_ERR_UPLOAD)
         return DEMO_ERR_IO;
     if (flag != PENNANT_OK && flag != PENNANT_ERR_CAPACITY)

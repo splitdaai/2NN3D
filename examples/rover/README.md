@@ -219,6 +219,11 @@ Watch the base slide sideways during a gust. Each fixed step extracts root motio
 from the [two-joint glTF](assets/meshes/pennant.gltf) and moves the scene node once.
 The renderer blends the last two poses using the camera's frame alpha.
 
+Configure with `-DNN3D_ROVER_PENNANT_CROWD=ON` and rebuild Rover to add eight
+pennants farther along the course. **B** shows or pauses the whole line.
+These flags share 32 samples of the sway clip and draw together at staggered
+phases. Only the original flag casts a shadow and responds to **F2** gusts.
+
 ## Roof windsock
 
 Hold **W** to inflate the striped windsock, then strafe with **A** or **D**. The mouth

@@ -159,6 +159,9 @@ gpu_status_t gpu_profile_frame(game_t *game);
 /* Compare rigid and skinned two-joint bars and measure shadow movement. */
 gpu_status_t gpu_check_bar(game_t *game);
 
+/* Reuse the bar upload in an animated crowd with staggered phases. */
+bool gpu_check_crowd(game_t *game, scene_t *scene, mesh_t mesh);
+
 /* Check HDR bloom, automatic bypass, stage ordering and target lifetimes. */
 gpu_status_t gpu_check_bloom(game_t *game);
 

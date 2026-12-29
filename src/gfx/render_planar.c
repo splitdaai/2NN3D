@@ -3,6 +3,7 @@
 
 #include <assert.h>
 
+#include "render_crowd.h"
 #include "render_planar.h"
 
 static const uint64_t RENDER_HASH_OFFSET = UINT64_C(14695981039346656037);
@@ -79,6 +80,14 @@ uint64_t render_planar_content(const renderer_t *renderer, const render_pass_t *
         hash = render_hash_queue(hash, &renderer->queue, pass, true);
     }
     hash = render_hash_batches(hash, pass);
+    if (pass->crowd_count)
+        RENDER_HASH(pass->crowd_count);
+    for (size_t i = 0; i < pass->crowd_count; ++i) {
+        const crowd_t *group = pass->crowds[i];
+        RENDER_HASH(group->atlas);
+        RENDER_HASH(group->revision);
+        RENDER_HASH(group->frame);
+    }
     return render_hash_queue(hash, &renderer->planar.queue, pass, false);
 }
 

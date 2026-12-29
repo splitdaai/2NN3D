@@ -48,6 +48,10 @@ add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c paus
                preferences.c selftest.c turf.c pennant.c login.c)
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
+option(NN3D_ROVER_PENNANT_CROWD "Draw a line of GPU-animated flags beside the pennant" OFF)
+if(NN3D_ROVER_PENNANT_CROWD)
+    target_compile_definitions(rover PRIVATE NN3D_ROVER_PENNANT_CROWD)
+endif()
 
 if(EMSCRIPTEN)
     option(NN3D_ROVER_DOGEOS_WEB "Bind the optional browser sign-in host" OFF)

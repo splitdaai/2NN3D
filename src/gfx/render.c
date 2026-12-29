@@ -10,6 +10,7 @@
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
+#include "render_crowd.h"
 #include "render_day.h"
 #include "render_instances.h"
 #include "render_material.h"
@@ -561,6 +562,14 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
         glFrontFace(GL_CW);
     if (pass->batch_count)
         render_instances_draw(renderer, pass, view_proj, day);
+    if (pass->crowd_count) {
+        render_crowd_view_t crowd_view = {.pass = pass, .day = day, .view_proj = view_proj};
+        for (size_t i = 0; i < pass->crowd_count; ++i) {
+            const crowd_t *group = pass->crowds[i];
+            if (group->count)
+                group->draw(group, renderer, &crowd_view);
+        }
+    }
     render_scene(renderer, batch, view_proj, day);
     if (batch->capturing)
         glFrontFace(GL_CCW);
@@ -842,6 +851,11 @@ static render_status_t render_validate(const render_pass_t *pass)
         return RENDER_ERR_ARG;
     if (pass->width_px > RENDER_READ_MAX_PX || pass->height_px > RENDER_READ_MAX_PX)
         return RENDER_ERR_ARG;
+    if (pass->crowd_count > SIZE_MAX / sizeof(*pass->crowds))
+        return RENDER_ERR_LIMIT;
+    for (size_t i = 0; i < pass->crowd_count; ++i)
+        if (!pass->crowds || !pass->crowds[i])
+            return RENDER_ERR_ARG;
     return render_instances_validate(pass);
 }
 
