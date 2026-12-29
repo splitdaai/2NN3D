@@ -272,6 +272,18 @@ add_library(nn3d STATIC
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)
 
+# A standalone browser instance pass. Games keep the normal renderer unless explicitly linked.
+if(EMSCRIPTEN)
+    add_library(nn3d_web_instances STATIC EXCLUDE_FROM_ALL src/gfx/web_instances.c)
+    target_compile_options(nn3d_web_instances PRIVATE ${NN3D_WARNINGS})
+    target_link_libraries(nn3d_web_instances PUBLIC nn3d)
+    set(instance_bridge "${CMAKE_CURRENT_SOURCE_DIR}/src/gfx/web_instances.js")
+    target_link_options(nn3d_web_instances INTERFACE "--js-library=${instance_bridge}"
+        -sEXPORTED_RUNTIME_METHODS=GL)
+    set_property(TARGET nn3d_web_instances APPEND PROPERTY INTERFACE_LINK_DEPENDS
+        "${instance_bridge}")
+endif()
+
 # nn3d_main: the process entry point. A game links it and defines the four
 # functions in nn3d/game.h. Kept apart so tools and tests keep their own main.
 add_library(nn3d_main STATIC src/platform/entry.c)

@@ -71,3 +71,27 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME spaceship_audio_test COMMAND spaceship_audio_test "${cue}")
     set_tests_properties(spaceship_audio_test PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
 endif()
+
+# Standalone browser viewer for the optional WebGPU instance backend.
+if(EMSCRIPTEN)
+    add_executable(formation EXCLUDE_FROM_ALL formation.c)
+    target_link_libraries(formation PRIVATE nn3d_web_instances)
+    target_compile_options(formation PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+    set_target_properties(formation PROPERTIES SUFFIX ".mjs")
+    set(formation_files "${CMAKE_CURRENT_SOURCE_DIR}/formation.html"
+        "${PROJECT_SOURCE_DIR}/src/gfx/web_instances.mjs"
+        "${PROJECT_SOURCE_DIR}/src/gfx/web_instances.wgsl")
+    set_property(TARGET formation APPEND PROPERTY LINK_DEPENDS "${meshes}/hull.obj" ${formation_files})
+    set(formation_exports "_formation_init,_formation_draw,_formation_leader")
+    if(NN3D_BUILD_TESTS)
+        target_sources(formation PRIVATE "${PROJECT_SOURCE_DIR}/tests/gpu/web_instances.c")
+        string(APPEND formation_exports ",_formation_check,_formation_visible")
+    endif()
+    target_link_options(formation PRIVATE
+        --no-entry -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web
+        "-sEXPORTED_FUNCTIONS=${formation_exports},_formation_deinit"
+        "--preload-file=${meshes}/hull.obj@/hull.obj")
+    add_custom_command(TARGET formation POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${formation_files}
+                "$<TARGET_FILE_DIR:formation>" VERBATIM)
+endif()

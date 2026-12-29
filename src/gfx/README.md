@@ -185,3 +185,33 @@ Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128
 For emission, set a linear `emissive` colour and a positive `emissive_strength`. An
 optional `TEXTURE_SRGB` emissive map multiplies the result, including in shadow.
 The scene borrows all texture handles. Keep them live until the material is removed.
+
+## Optional browser instance backend
+
+The Emscripten target `nn3d_web_instances` exposes the
+[web_instances API](../../include/nn3d/web_instances.h). It renders one opaque,
+white-albedo batch with directional light, ambient light and per-instance tint.
+It clears a dedicated canvas and writes linear colour directly. The normal renderer
+continues to handle textured materials, grass, shadows, post-processing and HUDs.
+
+Link the target, copy `web_instances.mjs` and `web_instances.wgsl` beside each other
+and import `attachInstanceDevice` from the module. Use a secure origin or localhost.
+
+```js
+import {attachInstanceDevice} from './web_instances.mjs';
+const device = await attachInstanceDevice(engine, canvas, {webgpu:true});
+console.log(device.backend);
+```
+
+The default is WebGL 2. An unavailable adapter, device or pipeline falls back to the
+engine's WebGL 2 instance renderer before acquiring a WebGPU canvas. Each module owns
+one device. Create batches after attachment and use `web_instances_update` between draws.
+Destroy every batch before calling `device.close()`. If a device is lost after attachment,
+draws fail and the host must recreate the device and batches on a fresh canvas.
+
+WebGPU tests scaled mesh spheres against all six planes, computes stable offsets and
+compacts visible IDs on the GPU. The GPU writes the instance count for `drawIndexedIndirect`.
+Only the diagnostic `device.selection()` reads the IDs back. The raster pass uses WebGL's
+bottom-up orientation to match subpixel rounding. This costs one additional full-size
+colour texture and a fullscreen pass that copies rows in reverse order without filtering.
+See the [formation viewer](../../examples/spaceship/README.md#formation-viewer).
