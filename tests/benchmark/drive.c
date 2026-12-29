@@ -5,6 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include "nn3d/color.h"
 #include "nn3d/game.h"
 #include "nn3d/host.h"
@@ -35,6 +40,7 @@ struct game {
     float frames[FRAMES][FRAME_FLOATS];
     timing_t times[FRAMES];
     const char *directory;
+    bool stream;
 };
 
 static const window_cfg_t WINDOW = {.title = "Orbit", .width_px = WIDTH, .height_px = HEIGHT};
@@ -89,6 +95,9 @@ static bool drive_render(game_t *game, size_t frame);
 
 /* Rerender one untimed checkpoint, writing upright RGB rows. */
 static bool drive_capture(game_t *game, size_t frame, uint8_t *rgba);
+
+/* Repeat the route outside the timed interval and pipe raw RGBA frames to the verifier. */
+static bool drive_stream(game_t *game, uint8_t *pixels);
 
 /* Write the timings once the entire run and all screenshots have succeeded. */
 static bool drive_report(const game_t *game);
@@ -329,6 +338,20 @@ static bool drive_capture(game_t *game, size_t frame, uint8_t *rgba)
     return fclose(file) == 0 && ok;
 }
 
+static bool drive_stream(game_t *game, uint8_t *pixels)
+{
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+        return false;
+#endif
+    for (size_t i = 0; i < FRAMES; i++) {
+        if (!drive_render(game, i) || render_read_rgba(pixels, WIDTH, HEIGHT) != RENDER_OK ||
+            !render_device_is_ok() || fwrite(pixels, WIDTH * HEIGHT * RGBA, 1, stdout) != 1)
+            return false;
+    }
+    return fflush(stdout) == 0;
+}
+
 static bool drive_report(const game_t *game)
 {
     char path[PATH_BYTES];
@@ -368,8 +391,9 @@ static bool drive_sample(game_t *game, size_t frame)
 game_status_t game_create(game_t **out, int argc, char **argv)
 {
     *out = NULL;
-    if (argc != 3) {
-        fprintf(stderr, "Usage: orbit_drive FILE OUTDIR\n");
+    bool stream = argc == 4 && strcmp(argv[3], "--stream-rgba") == 0;
+    if (argc != 3 && !stream) {
+        fprintf(stderr, "Usage: orbit_drive FILE OUTDIR [--stream-rgba]\n");
         return GAME_ERR;
     }
     game_t *g = *out = calloc(1, sizeof(*g));
@@ -397,7 +421,9 @@ game_status_t game_create(game_t **out, int argc, char **argv)
         return GAME_ERR;
     }
     g->directory = argv[2];
-    printf("Renderer %s, %d x %d\n", render_device_name(), WIDTH, HEIGHT);
+    g->stream = stream;
+    fprintf(stream ? stderr : stdout, "Renderer %s, %d x %d\n",
+            render_device_name(), WIDTH, HEIGHT);
     return GAME_OK;
 }
 
@@ -421,10 +447,13 @@ game_status_t game_frame(game_t *game)
     bool ok = pixels != NULL;
     for (size_t i = 0; i < sizeof(CAPTURES) / sizeof(*CAPTURES) && ok; ++i)
         ok = drive_capture(game, CAPTURES[i], pixels);
+    if (ok && game->stream)
+        ok = drive_stream(game, pixels);
     free(pixels);
     if (!ok || !drive_report(game))
         return GAME_ERR;
-    printf("Wrote %d frames, %dx scene MSAA\n", FRAMES, game->renderer.scene_samples);
+    fprintf(game->stream ? stderr : stdout, "Wrote %d frames, %dx scene MSAA\n",
+            FRAMES, game->renderer.scene_samples);
     return GAME_DONE;
 }
 

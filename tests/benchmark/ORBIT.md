@@ -93,3 +93,23 @@ pixels. Its exit code is 0 for exact matches, 1 for visual differences and 2
 for invalid inputs. A single run per build checks compatibility. Repeat in
 balanced order to investigate timing differences. The test cannot establish
 performance of features it never activates.
+
+### Full native image replay
+
+Use the same harness from this checkout to build both drivers as above.
+To check every RGBA frame, run the following with a new output directory.
+
+```sh
+python3 -B drive_replay.py build/orbit.bin build/base/orbit_drive build/change/orbit_drive \
+  --out results/full
+```
+
+The drivers run one at a time. Each repeats the route after timing and sends
+640 uncompressed frames through a pipe. The verifier hashes them as they arrive
+and keeps the five ordinary screenshots, timings, device logs and `replay.json`.
+The comparison checks that the inputs and drivers stay unchanged. It matches
+the device, sample count, saved RGB checkpoints and all 640 RGBA digests.
+Exit code 1 means a visual mismatch.
+Invalid evidence, incomplete streams and runs over two minutes per executable
+produce exit code 2. The driver's `--stream-rgba` option writes binary output
+and is intended for this wrapper. Keep the resulting captures local.
