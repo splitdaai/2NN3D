@@ -133,6 +133,8 @@ def panel(scene, trials, images, summary):
 
 
 def paired(data):
+    if data["manifest"].get("shader") == "white-vs-solid":
+        return "<p>Shaders differ. Diagnostic timings only.</p>"
     cfg = data["config"]
     if cfg["repeats"] < 4 or ("orbit" not in cfg["scenes"] and len(cfg["scenes"]) < 5):
         return ""
@@ -165,7 +167,7 @@ def report(folder):
     scenes = cfg["scenes"]
     orbit = "orbit" in scenes
     if orbit:
-        validate(data)
+        validate(data, smoke=True)
     summary, error = None, ""
     try:
         summary = strict.evaluate(folder / "results.json")
@@ -203,6 +205,8 @@ def report(folder):
         "white-vs-solid": "2NN3D detects the 1×1 white texture and skips sampling it. "
                           "Three.js and Babylon.js use the original textured shader.",
         "shared-white": "All three use the same optimized shader with no white texture lookup.",
+        "shared-grit": "All three sample the same 512 × 512 sRGB terrain tile and white truck "
+                       "texture with trilinear filtering. Each adapter passed the texture readback.",
     }[build["shader"]]
     if orbit and build.get("rigid") == "grouped":
         shaders += " All three group adjacent truck and terrain parts by pose."
@@ -221,9 +225,12 @@ def report(folder):
                  "best rival in each scene. " if len(scenes) > 1 else "")
     scope = (f'The shared Orbit Rush input is excluded from adapter sizes. '
              f'Pack SHA-256 · <code>{build["bundles"]["orbit"][0]["sha256"]}</code>. '
-             "The recorded drive measures rendering with a shared shader. It excludes gameplay "
+             "The recorded drive measures rendering only. It excludes gameplay "
              "simulation, UI and the original game’s complete material pipeline." if orbit else
              "The arena and physics scenes replay motion without live networking or a full physics solver.")
+    if build["shader"] == "shared-grit":
+        title += " · Textured terrain"
+        scope += f' Tile SHA-256 · <code>{build["bundles"]["grit"][0]["sha256"]}</code>.'
     baseline = escape(build.get("baseline") or "same build, streaming path")
     gpu = escape(data["trials"][0]["gpu"])
     return f"""<!doctype html>

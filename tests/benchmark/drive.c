@@ -22,8 +22,10 @@
 #include "nn3d/render.h"
 #include "nn3d/window.h"
 
+#include "grit.h"
+
 enum {
-    WIDTH = 960, HEIGHT = 540, TILE = 512, FACE = 128, FRAMES = 640, WARMUP = 48,
+    WIDTH = 960, HEIGHT = 540, FACE = 128, FRAMES = 640, WARMUP = 48,
     MAX_MESHES = 56, MAX_VERTICES = 1000000, MAX_INDICES = 3000000,
     RGB = 3, RGBA = 4, VERTEX_FLOATS = 6, FRAME_FLOATS = 11
 };
@@ -86,9 +88,6 @@ static bool drive_face(const char *path, size_t face);
 
 /* Load the six generated PPM files once outside the timed replay, then remove them. */
 static bool drive_probe(skybox_t *probe, const char *directory);
-
-/* Generate a repeatable sample on one octave of the seamless grit tile. */
-static float drive_grain(unsigned x, unsigned y, unsigned mask);
 
 /* Blend coarse mineral streaks with fine grains in a reusable, mipmapped surface map. */
 static bool drive_grit(texture_t *texture);
@@ -203,40 +202,16 @@ static bool drive_probe(skybox_t *probe, const char *directory)
     return ok;
 }
 
-static float drive_grain(unsigned x, unsigned y, unsigned mask)
-{
-    uint32_t n = (x & mask) + TILE * (y & mask);
-    n ^= n >> 13;
-    n *= 0x85ebca6bu;
-    n ^= n >> 16;
-    n *= 0xc2b2ae35u;
-    return (float)(n >> 24) / 255 - 0.5f;
-}
-
 static bool drive_grit(texture_t *texture)
 {
-    uint8_t *pixels = malloc(TILE * TILE * RGBA);
+    uint8_t *pixels = malloc(GRIT_BYTES);
     if (!pixels)
         return false;
-    for (unsigned y = 0; y < TILE; ++y) {
-        for (unsigned x = 0; x < TILE; ++x) {
-            float value = 0;
-            for (unsigned step = 1; step <= 128; step *= 2) {
-                unsigned a = x / step, b = y / step, mask = TILE / step - 1;
-                float u = (float)(x % step) / (float)step;
-                float v = (float)(y % step) / (float)step;
-                float lo = (1 - u) * drive_grain(a, b, mask) + u * drive_grain(a + 1, b, mask);
-                float hi = (1 - u) * drive_grain(a, b + 1, mask);
-                hi += u * drive_grain(a + 1, b + 1, mask);
-                value += (1 - v) * lo + v * hi;
-            }
-            uint8_t *p = pixels + (y * TILE + x) * RGBA;
-            p[0] = p[1] = p[2] = (uint8_t)fminf(255, 184 + 39 * value);
-            p[3] = 255;
-        }
+    texture_rgba8_t image = {pixels, GRIT_BYTES, GRIT_EDGE, GRIT_EDGE};
+    bool ok = grit_pixels(pixels, GRIT_BYTES);
+    if (ok) {
+        ok = texture_upload_rgba(texture, image, TEXTURE_SRGB) == TEXTURE_OK;
     }
-    texture_rgba8_t image = {pixels, TILE * TILE * RGBA, TILE, TILE};
-    bool ok = texture_upload_rgba(texture, image, TEXTURE_SRGB) == TEXTURE_OK;
     free(pixels);
     return ok;
 }

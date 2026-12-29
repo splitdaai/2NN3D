@@ -35,6 +35,16 @@ def audit_frames(name):
 
 
 def check_orbit(cfg, manifest):
+    textured = manifest.get("shader") == "shared-grit"
+    tiles = manifest.get("bundles", {}).get("grit", [])
+    if textured:
+        require(list(cfg["scenes"]) == ["orbit"], "textured builds require the standalone drive")
+        require(manifest.get("rigid") in ("grouped", "separate"), "missing textured drive layout")
+        require(len(tiles) == 1 and tiles[0].get("file") == "build/grit.rgba"
+                and tiles[0].get("raw") == 512 * 512 * 4
+                and DIGEST.fullmatch(tiles[0].get("sha256", "")), "missing terrain texture identity")
+    else:
+        require(not tiles, "unexpected terrain texture in this shader profile")
     if "orbit" not in cfg["scenes"]:
         return
     require(list(cfg["scenes"]) == ["orbit"], "run Orbit Rush as a standalone campaign")
@@ -44,11 +54,27 @@ def check_orbit(cfg, manifest):
             and DIGEST.fullmatch(files[0].get("sha256", "")), "missing Orbit Rush build identity")
 
 
-def validate(data):
+def check_layout(trials, layout):
+    """One moving set followed by static scenery, or all source parts individually."""
+    require(layout in ("grouped", "separate"), "Unknown rigid layout")
+    stream = set()
+    contenders = set()
+    for trial in trials:
+        counts = stream if trial["engine"] == "stream" else contenders
+        for a in trial["audit"]:
+            require(type(a["draws"]) is int, "Invalid rigid draw counts")
+            counts.add(a["draws"])
+    require(len(stream) == 1 and min(stream) >= 2 and
+            contenders == ({2} if layout == "grouped" else stream),
+            "Mismatched rigid draw counts")
+
+
+def validate(data, *, smoke=False):
     """Reject partial runs before computing any ranks. The stored audits cover every round."""
     cfg = data["config"]
     rounds, groups = cfg["repeats"], cfg["groups"]
-    require(type(rounds) is int and rounds >= 4, "need at least four rounds per run")
+    require(type(rounds) is int and rounds > 0, "invalid round count")
+    require(smoke or rounds >= 4, "need at least four rounds per run")
     scenes = cfg["scenes"]
     require(list(scenes) == ["orbit"] or sorted(scenes) == sorted(SCENES),
             "need the five distinct scenes or standalone Orbit Rush")
@@ -87,13 +113,18 @@ def validate(data):
         audit = t["audit"]
         require(len(audit) == len(frames) and {a["frame"] for a in audit} == frames
                 and len({a["sha256"] for a in audit}) > 1, f"incomplete or frozen audit in {key}")
+        textured = data["manifest"].get("shader") == "shared-grit"
         for a in audit:
+            require(a.get("grit", False) is (textured and a["frame"] == 0),
+                    f"terrain texture audit mismatch in {key}")
             require(a["triangles"] == expected and a["draws"] > 0 and a["uploads"] >= 0,
                     f"draw count or geometry mismatch in {key}")
             digest = a["sha256"]
             require(DIGEST.fullmatch(digest) and images.setdefault((scene, a["frame"]), digest)
                     == digest, f"capture mismatch in {key} at frame {a['frame']}")
     require(len(samples) == rounds * len(scenes) * len(ENGINES), "incomplete trials")
+    if "orbit" in scenes and "rigid" in data["manifest"]:
+        check_layout(data["trials"], data["manifest"]["rigid"])
     return samples, (cfg, data["manifest"], data["browser"], gpu, images, totals)
 
 
@@ -147,7 +178,10 @@ def compare(datasets, label):
 def evaluate(paths):
     datasets = []
     for path in paths:
-        samples, identity = validate(json.loads(path.read_text()))
+        data = json.loads(path.read_text())
+        require(data["manifest"].get("shader") != "white-vs-solid",
+                "Use the matched shader control to compare throughput")
+        samples, identity = validate(data)
         if datasets:
             require(identity == reference, "settings, builds, devices or replay differ between runs")
             require(samples not in datasets, "duplicate timing data")

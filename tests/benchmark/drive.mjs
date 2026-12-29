@@ -1,10 +1,12 @@
 // ORB1 is generated locally from a trusted source checkout. All four adapters
 // consume the same ordered geometry, 60 Hz path and camera samples.
+export const ORBIT_MESH_LIMIT = 56; // Match the full renderer's MAX_MESHES in drive.c.
+
 export function driveScene(buffer, aspect, camera) {
     const u = new Uint32Array(buffer), f = new Float32Array(buffer);
     let at = 3;
     const count = u[1], frames = u[2], stride = 11;
-    if (u[0] !== 0x3142524f || !count || count > 64 || frames !== 640)
+    if (u[0] !== 0x3142524f || !count || count > ORBIT_MESH_LIMIT || frames !== 640)
         throw Error('Invalid ORB1 header');
     const scene = {
         batches: [], clip:new Float32Array(16), eye:new Float32Array(3), aspect,
@@ -20,14 +22,15 @@ export function driveScene(buffer, aspect, camera) {
         const vehicle = u[at++], n = u[at++], size = u[at++];
         if (vehicle > 1 || !n || !size || size%3 || at+5+n*6+size > u.length)
             throw Error('Invalid ORB1 mesh dimensions');
-        const color = f.subarray(at, at+3);
+        const finish = f.subarray(at, at+5);
+        const color = finish.subarray(0,3);
         at += 5; // Native rendering also consumes roughness and metalness.
         const vertices = f.subarray(at, at+n*6);
         at += n*6;
         const indices = u.subarray(at, at+size);
         at += size;
         if (indices.some(v => v >= n) || !vertices.every(Number.isFinite) ||
-            !color.every(Number.isFinite)) throw Error('Invalid ORB1 geometry');
+            !finish.every(Number.isFinite)) throw Error('Invalid ORB1 geometry');
         const batch = {vertices, indices, dynamic:!!vehicle, first:0, end:1,
                        data:new Float32Array([0,0,0,0,1,...color])};
         batch.rigid = vehicle ? truck : terrain;
@@ -36,6 +39,8 @@ export function driveScene(buffer, aspect, camera) {
     }
     if (!moving.length || moving.length === count || at + stride*frames !== f.length ||
         !f.subarray(at).every(Number.isFinite)) throw Error('Invalid ORB1 trajectory');
+    for (let i = at + 10; i < f.length; i += stride)
+        if (f[i] <= 0 || f[i] >= 180) throw Error('Invalid ORB1 field of view');
     moving.push(truck);
     scene.update = frame => {
         const i = at + stride * (frame % frames);

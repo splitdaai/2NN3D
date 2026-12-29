@@ -1,5 +1,6 @@
 import createEngine from 'benchmark-wasm';
 import { draws } from './rigid.mjs';
+import { gritUV } from './grit.mjs';
 
 export async function setup(canvas, gl, w, stream) {
     const m = await createEngine({canvas});
@@ -15,10 +16,23 @@ export async function setup(canvas, gl, w, stream) {
     const settings = copy([...w.clear, ...w.sun, ...w.light, w.ambient, w.fog]);
     if (!m._bench_init(settings)) throw Error('Instance renderer initialization');
     m._free(settings);
+    if (BENCH_TEXTURED) {
+        const tile = copy(new Uint32Array(w.grit.buffer), true);
+        const ok = m._bench_grit(tile);
+        m._free(tile);
+        if (!ok) throw Error('Terrain texture upload');
+    }
     function vertices(b) {
         const mesh = new Float32Array(b.vertices.length * 2);
         for (let i=0; i<b.vertices.length; i+=6)
             mesh.set(b.vertices.subarray(i,i+6), i*2);
+        if (BENCH_TEXTURED) {
+            const uv = gritUV(b.vertices);
+            for (let i=0; i<uv.length; i+=2) {
+                mesh[i*6+6] = uv[i];
+                mesh[i*6+7] = uv[i+1];
+            }
+        }
         return copy(mesh);
     }
     function addParts({parts,dynamic}, instances) {
