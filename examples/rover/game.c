@@ -39,6 +39,7 @@ enum {
 };
 
 static const char GAME_MULTIPLAYER_FLAG[] = "--multiplayer";
+static const char GAME_JOIN_FLAG[] = "--join";
 static const char GAME_TRUCK_FLAG[] = "--vehicle=cybertruck";
 static const char GAME_CLASSIC_FLAG[] = "--vehicle=classic";
 static const char GAME_CLASSIC_SHORT[] = "--classic";
@@ -105,6 +106,7 @@ typedef struct {
     bool grayscale;
     rover_indirect_t indirect;
     bool multiplayer;
+    bool join;
     bool offline_login;
     bool preview;
     bool lean;
@@ -309,6 +311,8 @@ static void game_parse_flag(game_args_t *args, const char *arg)
         args->self_test = true;
     } else if (strcmp(arg, GAME_MULTIPLAYER_FLAG) == 0) {
         args->multiplayer = true;
+    } else if (strcmp(arg, GAME_JOIN_FLAG) == 0) {
+        args->join = true;
     } else if (strcmp(arg, GAME_LOGIN_FLAG) == 0) {
         args->offline_login = true;
     } else if (strcmp(arg, GAME_REWIND_FLAG) == 0) {
@@ -404,6 +408,17 @@ static size_t game_parse_hold(const char *value)
 
 static game_status_t game_validate_args(game_args_t args)
 {
+    if (args.join && (args.offline_login || args.multiplayer || args.run ||
+                      args.self_test || args.rewind || runner_requested())) {
+        fprintf(stderr, "rover: --join requires interactive online sign-in\n");
+        return GAME_ERR;
+    }
+#ifndef NN3D_ROVER_MATCH
+    if (args.join) {
+        fprintf(stderr, "rover: --join requires DogeOS sign-in and WSS\n");
+        return GAME_ERR;
+    }
+#endif
     if (args.truck && (args.multiplayer || args.rewind)) {
         fprintf(stderr, "rover: multiplayer and rewind require --vehicle=classic\n");
         return GAME_ERR;
@@ -484,6 +499,10 @@ static game_status_t game_start(game_t *game)
         status = rollback_create(&game->rollback, &game->rover);
     else if (game->args.offline_login)
         status = rover_login_init(&game->rover.login);
+#if defined(NN3D_ROVER_DOGEOS_WEB) || defined(NN3D_ROVER_DOGEOS_DESKTOP)
+    else if (!game->args.run && !game->args.self_test && !runner_requested())
+        status = rover_login_bind(&game->rover.login, game->args.join);
+#endif
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
     rover_indirect_t indirect = game->args.indirect;

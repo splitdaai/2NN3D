@@ -1,12 +1,14 @@
 #ifndef NN_SERVER_H
 #define NN_SERVER_H
 
+#include "nn3d/delivery.h"
 #include "nn3d/handshake.h"
 #include "nn3d/id.h"
 #include "nn3d/timestep.h"
 
 enum {
     SERVER_DATA = 1,
+    CLIENT_RELIABLE = SERVER_DATA + 1,
     SERVER_CONTROL_BYTES = PACKET_ROUTE_BYTES + HANDSHAKE_BYTES,
     SERVER_CARRIERS = 2,
     SERVER_PENDING = SERVER_CARRIERS * NET_MAX_PEERS
@@ -24,7 +26,8 @@ typedef enum {
     SERVER_ERR_POLL = -5,
     SERVER_ERR_CLOCK = -6,
     SERVER_ERR_SLEEP = -7,
-    SERVER_ERR_SETUP = -8
+    SERVER_ERR_SETUP = -8,
+    SERVER_ERR_DELIVERY = -9
 } server_status_t;
 
 typedef enum {
@@ -84,6 +87,7 @@ typedef struct {
 typedef struct {
     server_client_t client;
     handshake_t session;
+    delivery_t *delivery;
     packet_ack_t receipts;
     uint16_t next;
     uint64_t last_message;
@@ -115,7 +119,8 @@ typedef struct {
 server_status_t server_init(server_t *server, server_cfg_t cfg);
 
 /* Feed elapsed monotonic seconds, including time dropped by the simulation clamp.
- * Each fixed step renews budgets, polls, expires idle sessions, then emits SERVER_TICK.
+ * Each fixed step renews budgets, polls, expires idle sessions, sends at most one due
+ * reliable frame per attached client, then emits SERVER_TICK.
  * Keep one input_t per player. Feed validated messages through input_script_axis
  * and input_script_press. On SERVER_TICK run control_drive per player followed by
  * physics_step per world using timestep.step_s. Use separate servers for independent
@@ -127,10 +132,21 @@ server_status_t server_advance(server_t *server, float elapsed_s);
  * a validated response admits a player. SERVER_FULL leaves refusal to the caller.
  * SERVER_DATA carries one packet_frame with the negotiated identity. Deliver new
  * nonempty packets once within the receipt window, including reordered packets.
- * Invalid, stale and duplicate packets are ignored. SERVER_LIMIT drops a message
+ * Invalid, stale and duplicate data packets are ignored. Valid CLIENT_RELIABLE frames
+ * share the message budgets, including retries and acknowledgements. Only game data
+ * refreshes idle_ticks. SERVER_LIMIT drops a message
  * without refreshing idle time. Reserve capacity times messages_per_client in
  * messages_per_tick for full allowances. Bound polling separately. */
 server_status_t server_receive(server_t *server, server_source_t source, const net_event_t *event);
+
+/* Call once on SERVER_JOIN to initialize a CLIENT_RELIABLE route. The server borrows
+ * dedicated caller storage until SERVER_LEAVE. Queue with delivery_send and drain with
+ * delivery_take using (uint64_t)server->elapsed_ms. A full send queue loses a frame.
+ * Other send failures and transfer faults stay on this route. Check delivery->fault
+ * or delivery_take on SERVER_TICK and decide whether to kick the player. server_receive
+ * reports ERR_DELIVERY on a failed route. server_advance continues serving every player. */
+server_status_t server_attach_delivery(server_t *server, nn_ref_t ref, delivery_t *delivery,
+                                        delivery_cfg_t cfg);
 
 /* Copy a live session to out. Stale or foreign handles return ERR_PEER. */
 server_status_t server_resolve(const server_t *server, server_client_t *out, nn_ref_t ref);

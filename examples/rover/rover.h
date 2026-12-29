@@ -6,6 +6,12 @@
 
 #include "demo.h"
 #include "nn3d/dogeos.h"
+#ifdef NN3D_ROVER_MATCH
+#include "nn3d/dogeos_match.h"
+#endif
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+#include "nn3d/dogeos_desktop.h"
+#endif
 #include "nn3d/id.h"
 #include "nn3d/menu.h"
 #include "nn3d/path.h"
@@ -76,7 +82,18 @@ typedef struct {
 
 /* A closing event supplies the static notice shown while idle. */
 typedef struct {
-    dogeos_fixture_t fixture;
+    bool live;
+#ifdef NN3D_ROVER_MATCH
+    dogeos_match_t *match;
+    dogeos_match_phase_t phase;
+#endif
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+    dogeos_desktop_t *desktop;
+#endif
+    union {
+        dogeos_fixture_t fixture;
+        dogeos_t online;
+    };
     const char *notice;
 } rover_login_t;
 
@@ -183,10 +200,15 @@ rover_status_t rover_draw(rover_t *rover, bool colliders);
 /* Start the offline fixture in required caller storage. NULL gives ROVER_ERR_ARG. */
 rover_status_t rover_login_init(rover_login_t *login);
 
-/* Clear the fixture before releasing the game. NULL is harmless. */
+#if defined(NN3D_ROVER_DOGEOS_WEB) || defined(NN3D_ROVER_DOGEOS_DESKTOP)
+/* Bind the configured host when available. Missing hosts leave solo play unchanged. */
+rover_status_t rover_login_bind(rover_login_t *login, bool join);
+#endif
+
+/* Detach sign-in before releasing the game. NULL is harmless. */
 void rover_login_deinit(rover_login_t *login);
 
-/* Handle the current frame on the game thread. Both pointers are required.
+/* Handle the current frame. A NULL input pumps a live host while paused.
  * A failed sign-in transition gives ROVER_ERR_STEP. */
 rover_status_t rover_login_step(rover_login_t *login, const input_t *input);
 

@@ -21,8 +21,7 @@ extern const float CONVOY_PI;
 typedef struct {
     net_t *ends[CONVOY_ENDS];
     client_t client;
-    net_peer_t host_peer;
-    packet_identity_t identity; /* The host's session. Its salt is zero until the client joins. */
+    packet_identity_t game;
     delivery_t guide;           /* The host's end of the reliable route. */
     uint8_t outgoing[CONVOY_GUIDE_BYTES];
     uint8_t storage[CONVOY_GUIDE_BYTES];
@@ -34,14 +33,14 @@ typedef struct {
     size_t bytes_per_s;
 } convoy_link_t;
 
-/* Build an isolated, lossy in-process connection. Set identity to the game's protocol and
+/* Build an isolated, lossy in-process connection. Set game to the game's protocol and
  * version first. Always deinit on failure. */
 rover_status_t convoy_link_init(convoy_link_t *link, uint32_t seed);
 
 /* Destroy any endpoints acquired during init. */
 void convoy_link_deinit(convoy_link_t *link);
 
-/* Advance the simulated link, the client session and the host's guide by one tick. */
+/* Advance the simulated link and the client session by one tick. */
 rover_status_t convoy_link_advance(convoy_link_t *link, uint64_t now_ms);
 
 /* Decode the guide once it has arrived. Call after draining the client endpoint. */
@@ -49,6 +48,9 @@ rover_status_t convoy_link_update(convoy_link_t *link);
 
 /* Refresh the traffic rate. Call once per second. */
 void convoy_link_measure(convoy_link_t *link);
+
+/* Attach the reliable route and queue the guide on SERVER_JOIN. */
+rover_status_t convoy_link_queue(convoy_link_t *link, server_t *server, nn_ref_t ref);
 
 /* Feed one host event into the appropriate route. Borrow the game context for the session. */
 rover_status_t convoy_link_host(convoy_link_t *link, server_t *server, void *context,

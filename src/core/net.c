@@ -2,6 +2,11 @@
 
 #include "net_internal.h"
 
+bool net_is_wss(const net_t *net)
+{
+    return net && net->wss;
+}
+
 net_status_t net_poll(net_t *net, net_event_t *out)
 {
     if (net == NULL || out == NULL)

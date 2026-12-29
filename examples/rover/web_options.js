@@ -4,6 +4,7 @@ if (typeof window !== 'undefined') {
     const args = [...(Module['arguments'] || [])];
     if (query.get('dogeos') === 'offline') args.push('--dogeos-offline');
     if (query.get('multiplayer') === '1') args.push('--multiplayer');
+    if (query.get('join') === '1') args.push('--join');
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');
     const vehicle = query.get('vehicle');

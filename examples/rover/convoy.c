@@ -14,6 +14,7 @@
 
 enum {
     CONVOY_DRIVERS = 2,
+    CONVOY_MESSAGES = 2, /* One input and one guide acknowledgement per tick. */
     CONVOY_SEED = 719,
     CONVOY_PROTOCOL = 107,
     CONVOY_STARTUP = 3,
@@ -235,7 +236,8 @@ static rover_status_t convoy_start(convoy_t *convoy, float step_s)
     server_cfg_t cfg = {
         .timestep = {.step_s = step_s, .max_steps = 1, .max_frame_s = step_s},
         .hooks = &hooks, .context = convoy, .capacity = CONVOY_DRIVERS,
-        .messages_per_client = 1, .messages_per_tick = CONVOY_DRIVERS,
+        .messages_per_client = CONVOY_MESSAGES,
+        .messages_per_tick = CONVOY_MESSAGES * CONVOY_DRIVERS,
         .admission = {.game = {.protocol = CONVOY_PROTOCOL, .version = 1}, .cookie = convoy_cookie}
     };
     server_status_t started = server_init(&convoy->server, cfg);
@@ -256,7 +258,7 @@ static rover_status_t convoy_start(convoy_t *convoy, float step_s)
         driver->index = i;
         driver->motion = (convoy_motion_t){.step_s = step_s, .spawn = demo->player.spawn};
         driver->motion.spawn.x += (float)i * CONVOY_SEPARATION;
-        driver->link.identity = cfg.admission.game;
+        driver->link.game = cfg.admission.game;
         rover_status_t status = convoy_driver_init(driver, layout);
         if (status != ROVER_OK)
             return status;
@@ -339,7 +341,7 @@ static void convoy_event(void *context, const server_event_t *event)
     if (convoy->status != ROVER_OK)
         return;
     if (event->kind == SERVER_JOIN)
-        driver->link.identity = event->client.identity;
+        convoy->status = convoy_link_queue(&driver->link, &convoy->server, event->client.ref);
     if (event->kind == SERVER_MESSAGE) {
         prediction_status_t result = prediction_buffer_receive(&driver->commands, event->bytes,
                                                                  event->size);

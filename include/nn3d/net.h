@@ -67,6 +67,10 @@ net_status_t net_disconnect(net_t *net, net_peer_t peer);
 /* Releases one owned endpoint. NULL is harmless. */
 void net_destroy(net_t *net);
 
+/* True only for outbound WebSocket endpoints restricted to verified TLS. Wait for
+ * NET_CONNECTED before sending. Listeners behind a proxy cannot attest to its TLS. */
+bool net_is_wss(const net_t *net);
+
 /* TCP servers speak plain ws. Terminate TLS at a reverse proxy for HTTPS pages.
  * A server borrows its exact Origin allowlist for its lifetime. A native WebSocket client
  * sends origin. Browsers supply their own Origin and use secure=true for wss.
@@ -81,12 +85,14 @@ typedef struct {
     bool secure;
     /* Listener limit per source IP. Zero selects NET_PER_ADDRESS. Maximum is NET_MAX_PEERS. */
     size_t max_peers_per_address;
+    const char *ca_file; /* Optional native WSS trust bundle. NULL uses system trust. */
 } net_config_t;
 
 /* Opens a native listener, returning the actual bound port. Browser builds are client-only. */
 net_status_t net_listen(net_t **out, uint16_t *out_port, const net_config_t *config);
 
-/* Starts an outbound connection. Poll for CONNECTED or DISCONNECTED. Native DNS is synchronous. */
+/* Starts an outbound connection. Poll for CONNECTED or DISCONNECTED. Native WSS needs
+ * NN3D_WSS and uses asynchronous DNS. Native plain WS and UDP resolve synchronously. */
 net_status_t net_connect(net_t **out, const net_config_t *config);
 
 #endif

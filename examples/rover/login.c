@@ -1,8 +1,11 @@
-/* login.c: binds the offline sign-in fixture to Rover controls and HUD labels. */
+/* login.c: binds sign-in to Rover controls and HUD labels. */
 
 #include <assert.h>
 #include <stdio.h>
 
+#ifdef NN3D_ROVER_DOGEOS_WEB
+#include "nn3d/dogeos_web.h"
+#endif
 #include "rover.h"
 
 static const dogeos_fixture_config_t LOGIN_CONFIG = {
@@ -32,6 +35,15 @@ static const char *const LOGIN_NOTICES[] = {
 
 _Static_assert((int)DEMO_ACTION_COUNT <= (int)INPUT_MAX_ACTIONS, "Input action capacity");
 
+/* Format a live host's public state and current controls. */
+static rover_status_t login_live_prompt(char *out, size_t capacity, const rover_login_t *login,
+                                        const input_map_t *map);
+
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+/* Apply a game binding if playing and pump the shared client even while paused. */
+static dogeos_status_t login_desktop_step(rover_login_t *login, const input_t *input);
+#endif
+
 /* Apply at most one mapped action to the required fixture, with cancel taking precedence. */
 static dogeos_status_t login_action(dogeos_fixture_t *fixture, const input_t *input);
 
@@ -48,22 +60,88 @@ rover_status_t rover_login_init(rover_login_t *login)
     dogeos_status_t status = dogeos_fixture_init(&login->fixture, &LOGIN_CONFIG);
     if (status != DOGEOS_OK)
         return ROVER_ERR_BOOT;
+    login->live = false;
     login->notice = NULL;
     return ROVER_OK;
 }
+
+#if defined(NN3D_ROVER_DOGEOS_WEB) || defined(NN3D_ROVER_DOGEOS_DESKTOP)
+rover_status_t rover_login_bind(rover_login_t *login, bool join)
+{
+    if (!login)
+        return ROVER_ERR_ARG;
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+    const dogeos_desktop_config_t config = {
+        .origin = ROVER_LOGIN_ORIGIN, .pair_path = ROVER_LOGIN_PATH, .chain = ROVER_LOGIN_CHAIN
+    };
+    dogeos_status_t status = dogeos_desktop_create(&login->desktop, &login->online, &config);
+#else
+    dogeos_status_t status = dogeos_web_init(&login->online);
+#endif
+    if (status == DOGEOS_UNAVAILABLE && !join)
+        return ROVER_OK;
+    if (status != DOGEOS_OK)
+        return ROVER_ERR_BOOT;
+    login->live = true;
+    login->notice = NULL;
+#ifdef NN3D_ROVER_MATCH
+    if (join) {
+        dogeos_match_config_t match = {
+            .session = &login->online, .match = ROVER_MATCH_ID,
+            .connection = {.carrier = NET_WEBSOCKET, .secure = true}
+        };
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+        match.desktop = login->desktop;
+        match.connection.origin = ROVER_LOGIN_ORIGIN;
+        match.connection.host = ROVER_MATCH_HOST;
+        match.connection.port = ROVER_MATCH_PORT;
+#endif
+        if (dogeos_match_create(&login->match, &match) != DOGEOS_OK) {
+            rover_login_deinit(login);
+            return ROVER_ERR_BOOT;
+        }
+    }
+#endif
+    return ROVER_OK;
+}
+#endif
 
 void rover_login_deinit(rover_login_t *login)
 {
     if (login == NULL)
         return;
-    dogeos_fixture_deinit(&login->fixture);
     login->notice = NULL;
+    if (login->live) {
+#ifdef NN3D_ROVER_MATCH
+        dogeos_match_destroy(login->match);
+        login->match = NULL;
+#endif
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+        dogeos_desktop_destroy(login->desktop);
+        login->desktop = NULL;
+#elif defined(NN3D_ROVER_DOGEOS_WEB)
+        dogeos_web_deinit(&login->online);
+#endif
+        login->live = false;
+        return;
+    }
+    dogeos_fixture_deinit(&login->fixture);
 }
 
 rover_status_t rover_login_step(rover_login_t *login, const input_t *input)
 {
-    if (login == NULL || input == NULL)
+    if (!login || (!input && !login->live))
         return ROVER_ERR_ARG;
+    if (login->live) {
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+        if (login_desktop_step(login, input) != DOGEOS_OK)
+            return ROVER_ERR_STEP;
+#endif
+#ifdef NN3D_ROVER_MATCH
+        login->phase = dogeos_match_update(login->match);
+#endif
+        return login_drain(login);
+    }
     dogeos_event_t state = {0};
     if (dogeos_current(&login->fixture.session, &state) != DOGEOS_OK)
         return ROVER_ERR_STEP;
@@ -82,6 +160,8 @@ rover_status_t rover_login_prompt(char *out, size_t capacity, const rover_login_
         return ROVER_ERR_ARG;
     if (capacity == 0)
         return ROVER_ERR_DRAW;
+    if (login->live)
+        return login_live_prompt(out, capacity, login, map);
     dogeos_event_t state = {0};
     if (dogeos_current(&login->fixture.session, &state) != DOGEOS_OK)
         return ROVER_ERR_DRAW;
@@ -112,6 +192,67 @@ rover_status_t rover_login_prompt(char *out, size_t capacity, const rover_login_
     return bytes >= 0 && (size_t)bytes < capacity ? ROVER_OK : ROVER_ERR_DRAW;
 }
 
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+static dogeos_status_t login_desktop_step(rover_login_t *login, const input_t *input)
+{
+    assert(login && login->desktop);
+    dogeos_event_t state = {0};
+    dogeos_current(&login->online, &state);
+    dogeos_status_t status = DOGEOS_OK;
+    if (input && input_is_pressed(input, DEMO_ACTION_LOGIN_CANCEL)) {
+        if (state.kind == DOGEOS_PENDING || state.kind == DOGEOS_PAIRING)
+            status = dogeos_cancel(&login->online, state.request);
+    } else if (input && input_is_pressed(input, DEMO_ACTION_LOGIN_ADVANCE)) {
+        if (state.kind == DOGEOS_IDLE)
+            status = dogeos_begin(&login->online, &state.request);
+        else if (state.kind == DOGEOS_SIGNED_IN)
+            status = dogeos_logout(&login->online, state.request);
+    }
+    return status == DOGEOS_OK ? dogeos_desktop_update(login->desktop) : status;
+}
+#endif
+
+static rover_status_t login_live_prompt(char *out, size_t capacity, const rover_login_t *login,
+                                        const input_map_t *map)
+{
+    assert(out && capacity && login && map);
+    dogeos_event_t state = {0};
+    dogeos_current(&login->online, &state);
+#ifdef NN3D_ROVER_MATCH
+    static const char *const phases[] = {
+        [DOGEOS_MATCH_IDLE] = "SIGNED IN", [DOGEOS_MATCH_CONNECTING] = "JOINING MATCH",
+        [DOGEOS_MATCH_JOINED] = "MATCH JOINED", [DOGEOS_MATCH_REFUSED] = "JOIN FAILED"
+    };
+    const char *signed_in = phases[login->phase];
+#else
+    const char *signed_in = "SIGNED IN";
+#endif
+#ifdef NN3D_ROVER_DOGEOS_DESKTOP
+    const char *advance = login_label(map, DEMO_ACTION_LOGIN_ADVANCE);
+    const char *cancel = login_label(map, DEMO_ACTION_LOGIN_CANCEL);
+    int bytes = 0;
+    if (state.kind == DOGEOS_IDLE) {
+        const char *notice = login->notice ? login->notice : "DOGEOS";
+        bytes = snprintf(out, capacity, "%s   %s SIGN IN", notice, advance);
+    } else if (state.kind == DOGEOS_SIGNED_IN) {
+        bytes = snprintf(out, capacity, "%s   %s LOG OUT", signed_in, advance);
+    } else {
+        const char *code = state.kind == DOGEOS_PAIRING ? state.text : "WAITING";
+        bytes = snprintf(out, capacity, "DOGEOS   %s   %s CANCEL", code, cancel);
+    }
+#else
+    (void)map;
+    const char *label = state.kind == DOGEOS_IDLE ? login->notice : signed_in;
+    if (state.kind == DOGEOS_PENDING || state.kind == DOGEOS_CONNECTED)
+        label = state.kind == DOGEOS_PENDING ? "CONNECTING" : "WALLET LINKED";
+    out[0] = '\0';
+    if (!label)
+        return ROVER_OK;
+    int bytes = snprintf(out, capacity, "DOGEOS   %s", label);
+#endif
+    return bytes >= 0 && (size_t)bytes < capacity ? ROVER_OK : ROVER_ERR_DRAW;
+}
+
 static dogeos_status_t login_action(dogeos_fixture_t *fixture, const input_t *input)
 {
     assert(fixture != NULL);
@@ -126,14 +267,15 @@ static dogeos_status_t login_action(dogeos_fixture_t *fixture, const input_t *in
 static rover_status_t login_drain(rover_login_t *login)
 {
     assert(login != NULL);
+    dogeos_t *session = login->live ? &login->online : &login->fixture.session;
     dogeos_event_t event = {0};
     for (size_t i = 0; i <= DOGEOS_QUEUE_CAPACITY; ++i) {
-        dogeos_status_t status = dogeos_poll(&login->fixture.session, &event);
+        dogeos_status_t status = dogeos_poll(session, &event);
         if (status == DOGEOS_EMPTY)
             return ROVER_OK;
         if (status != DOGEOS_OK)
             return ROVER_ERR_STEP;
-        assert(event.fixture && event.kind <= DOGEOS_SIGNED_OUT);
+        assert(event.fixture != login->live && event.kind <= DOGEOS_SIGNED_OUT);
         login->notice = LOGIN_NOTICES[event.kind];
     }
     return ROVER_ERR_STEP;

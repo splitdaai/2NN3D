@@ -13,6 +13,7 @@
 
 enum {
     FLIGHT_SEATS = 2,
+    FLIGHT_MESSAGES = 2, /* One input and one guide acknowledgement per tick. */
     FLIGHT_SEED = 719,
     FLIGHT_PROTOCOL = 107,
     FLIGHT_STARTUP = 6, /* Buffer 40 ms of latency plus one redundant command. */
@@ -122,7 +123,8 @@ bool spaceship_test_multiplayer(const gate_course_t *gates, spaceship_pilot_t *l
     for (size_t i = 0; ok && flight->tick < FLIGHT_TICKS && i < FLIGHT_TIMEOUT; i++)
         ok = formation_step(flight);
     ok = ok && flight->tick == FLIGHT_TICKS && flight->active == 1 &&
-         flight->seats[0].link.identity.salt != flight->seats[1].link.identity.salt;
+         flight->seats[0].link.client.session.identity.salt !=
+         flight->seats[1].link.client.session.identity.salt;
     for (size_t i = 0; ok && i < FLIGHT_SEATS; i++)
         ok = flight_check(flight, &flight->seats[i]);
     if (ok)
@@ -142,7 +144,8 @@ static bool flight_start(formation_t *flight)
     server_cfg_t cfg = {
         .timestep = {.step_s = FLIGHT_STEP_S, .max_steps = 1, .max_frame_s = FLIGHT_STEP_S},
         .hooks = &hooks, .context = flight, .capacity = FLIGHT_SEATS,
-        .messages_per_client = 1, .messages_per_tick = FLIGHT_SEATS,
+        .messages_per_client = FLIGHT_MESSAGES,
+        .messages_per_tick = FLIGHT_MESSAGES * FLIGHT_SEATS,
         .admission = {.game = {.protocol = FLIGHT_PROTOCOL, .version = 1}, .cookie = flight_cookie}
     };
     snapshot_layout_t layout = {0};
@@ -155,7 +158,7 @@ static bool flight_start(formation_t *flight)
     for (size_t i = 0; i < FLIGHT_SEATS; i++) {
         flight_seat_t *seat = &flight->seats[i];
         seat->index = i;
-        seat->link.identity = cfg.admission.game;
+        seat->link.game = cfg.admission.game;
         spaceship_pilot_reset(&seat->local);
         seat->local.state.motion.position.x = FLIGHT_LANE_M[i];
         seat->authority = seat->local;
@@ -200,8 +203,8 @@ static void flight_event(void *context, const server_event_t *event)
     if (flight->failed)
         return;
     if (event->kind == SERVER_JOIN) {
-        seat->link.identity = event->client.identity;
         seat->ref = event->client.ref;
+        flight->failed = flight_link_queue(&seat->link, &flight->server, seat->ref) != LINK_OK;
     } else if (event->kind == SERVER_MESSAGE) {
         prediction_status_t status = prediction_buffer_receive(&seat->commands, event->bytes,
                                                                  event->size);

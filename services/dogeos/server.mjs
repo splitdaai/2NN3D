@@ -8,11 +8,13 @@ const MAX_BYTES = 4096;
 function credential(req, site, cookieName) {
   const headers = req.headers;
   if (headers.host !== site.host) throw new Failure(403, 'wrong_host');
-  if (req.url.startsWith('/auth/desktop/')) {
+  if (req.url.startsWith('/auth/desktop/') || req.url === '/auth/match/redeem') {
     if (headers.origin !== undefined || headers.cookie !== undefined ||
         headers['sec-fetch-site'] !== undefined) throw new Failure(403, 'native_only');
     if (req.url === '/auth/desktop/start') return null;
     const match = /^Bearer ([\w-]{43})$/.exec(headers.authorization ?? '');
+    // Charge absent or malformed server credentials to the address before rejecting them.
+    if (!match && req.url === '/auth/match/redeem') return null;
     if (!match) throw new Failure(401, 'unauthorized');
     return match[1];
   }
@@ -64,12 +66,13 @@ function send(res, cookieName, { status = 200, data, cookie, retryAfter }) {
   res.end(JSON.stringify(data));
 }
 
-export function createAuthServer({ game, origin, key, cert, trustedProxy, clock = Date.now }) {
+export function createAuthServer({ game, origin, key, cert, trustedProxy, clock = Date.now,
+                                   matchKeys }) {
   const site = new URL(origin);
   if (site.protocol !== 'https:' || origin !== site.origin) {
     throw new Error('AUTH_ORIGIN must be a canonical HTTPS origin without a trailing slash');
   }
-  const { dispatch, exemptFromAddressLimit } = createService(site, game, clock);
+  const { dispatch, exemptFromAddressLimit } = createService(site, game, clock, matchKeys);
   const cookieName = '__Host-' + game.id;
   const limit = createLimiter(clock, trustedProxy);
   const tls = { key, cert, minVersion: 'TLSv1.2', requestTimeout: 15_000, headersTimeout: 10_000 };
@@ -79,8 +82,15 @@ export function createAuthServer({ game, origin, key, cert, trustedProxy, clock 
       if (!/^\/auth\/[a-z/]+$/.test(req.url)) throw new Failure(404, 'not_found');
       const token = credential(req, site, cookieName);
       if (!exemptFromAddressLimit(req.url, token)) limit(req);
+      if (req.url === '/auth/match/redeem' && !token) throw new Failure(401, 'unauthorized');
       const body = await readBody(req);
-      send(res, cookieName, await dispatch(req.url, token, body));
+      const result = await dispatch(req.url, token, body);
+      // Client clocks can disagree with ours. Include only the time still available
+      // after verification, including any shorter deadline inherited from a pairing.
+      if (result.data.expiresAt !== undefined) {
+        result.data.expiresInMs = Math.max(0, result.data.expiresAt - clock());
+      }
+      send(res, cookieName, result);
     } catch (error) {
       if (res.headersSent || res.destroyed) return res.destroy();
       if (!req.complete) res.setHeader('Connection', 'close');
@@ -107,9 +117,18 @@ if (import.meta.main) {
     origin: required('AUTH_ORIGIN'),
     key: readFileSync(required('AUTH_KEY')),
     cert: readFileSync(required('AUTH_CERT')),
+    matchKeys: process.env.AUTH_MATCH_KEYS ? parseMatchKeys(process.env.AUTH_MATCH_KEYS) : {},
     trustedProxy: AUTH_TRUSTED_PROXY !== undefined || AUTH_CLIENT_IP_HEADER !== undefined
       ? { address: AUTH_TRUSTED_PROXY, header: AUTH_CLIENT_IP_HEADER }
       : undefined,
   });
   server.listen(Number(AUTH_PORT), '127.0.0.1');
+}
+
+function parseMatchKeys(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error('Invalid AUTH_MATCH_KEYS JSON');
+  }
 }

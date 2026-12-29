@@ -54,7 +54,7 @@ net_status_t net_connect(net_t **out, const net_config_t *config)
         return NET_ERR_UNSUPPORTED;
     bool ipv6 = strchr(config->host, ':') != NULL;
     char url[BROWSER_URL_BYTES];
-    if (*config->host == '\0' || strpbrk(config->host, "/?#@[] \t\r\n") != NULL)
+    if (*config->host == '\0' || strpbrk(config->host, "/\\?#@[]% \t\r\n") != NULL)
         return NET_ERR_ARG;
     int n = snprintf(url, sizeof(url), "%s://%s%s%s:%u/", config->secure ? "wss" : "ws",
                      ipv6 ? "[" : "", config->host, ipv6 ? "]" : "", (unsigned)config->port);
@@ -64,6 +64,7 @@ net_status_t net_connect(net_t **out, const net_config_t *config)
     if (b == NULL)
         return NET_ERR_ALLOC;
     b->base.ops = &BROWSER_OPS;
+    b->base.wss = config->secure;
     b->peer.id = nn_issue_generation();
     if (b->peer.id == 0) {
         free(b);

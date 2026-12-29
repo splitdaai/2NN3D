@@ -216,9 +216,10 @@ static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, 
     bool visible = mat_is_sphere_visible(mat_mul(frame->clip, model), radius);
     if (!visible && !caster)
         return DRAW_OK;
+    /* Wind changes visibility, but distance and detail follow the unbent node. */
     draw_bounds_t bounds = {
-        .centre = mat_mul_point(frame->view.view, mat_translation(model)),
-        .radius_m = radius, .focal_px = frame->focal_px, .model = model
+        .centre = mat_mul_point(frame->view.view, mat_translation(node->world)),
+        .radius_m = radius, .focal_px = frame->focal_px, .model = node->world
     };
     mesh_t mesh = node->mesh;
     bool keep = draw_select_mesh(&queue->history[index], &mesh, node, bounds);

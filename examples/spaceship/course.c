@@ -78,23 +78,6 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
     return true;
 }
 
-bool spaceship_course_wind(const spaceship_course_t *course, scene_t *scene)
-{
-    static const vec3_t anchor = {0, 0.1f, 1.25f};
-    static const float cube_half = 0.5f;
-    assert(course && scene);
-    windsock_pose_t pose = windsock_pose(&course->wind, anchor);
-    for (size_t i = 0; i < WINDSOCK_BANDS; ++i) {
-        size_t node = course->bands[i];
-        windsock_transform_t band = pose.bands[i];
-        if (scene_set_position_immediate(scene, node, band.position) != SCENE_OK ||
-            scene_set_rotation_immediate(scene, node, band.rotation) != SCENE_OK ||
-            scene_set_scale(scene, node, vec_scale(band.scale, cube_half)) != SCENE_OK)
-            return false;
-    }
-    return true;
-}
-
 void spaceship_course_deinit(spaceship_course_t *course)
 {
     assert(course);

@@ -21,9 +21,16 @@ within five seconds, fit within 4,096 bytes and contain at most 32 headers. Prov
 with a list of exact allowed Origin values and keep the list alive for its lifetime. A native
 client supplies its Origin explicitly. Chrome and other browsers supply their page's Origin.
 
-Native WebSocket endpoints speak plain `ws`. To connect from an HTTPS page, terminate TLS at a
-reverse proxy, forward WebSocket upgrades and Origin to the listener, and set `secure = true`
-on the browser client. Players behind the same proxy or NAT share one source IP. Set the
+For `wss`, set `secure = true` on a WebSocket client. Browsers provide TLS directly. For a
+native client configure CMake with `-DNN3D_WSS=ON` and libcurl 7.87+ with HTTPS and asynchronous
+DNS. This uses HTTP/1.1 over TLS 1.2 or later and the engine's own WebSocket upgrade. The
+client checks the hostname and certificate against system trust or a configured `ca_file`.
+Poll until `NET_CONNECTED` before sending. Failure reports `NET_DISCONNECTED` without a
+plaintext retry. The default native build rejects secure connections.
+
+Native listeners speak plain `ws`. Terminate TLS at a reverse proxy, forward upgrades at
+`/` and the Origin to a loopback listener on the same host. Keep the plaintext listener
+private. Players behind the same proxy or NAT share one source IP. Set the
 listener's `max_peers_per_address` to the number of players it should admit from that IP,
 up to `NET_MAX_PEERS`. Zero selects the default of four.
 
@@ -48,10 +55,16 @@ while (client_take(&client, &message) == CLIENT_OK)
 ```
 
 `client_send` carries inputs that a newer one can replace. `client_queue` carries messages of
-up to 64 KiB that must arrive in order. To send these from the server, start one
-[`delivery_t`](../../include/nn3d/delivery.h) per player on `SERVER_JOIN` with the route
-`CLIENT_RELIABLE`. Pass datagrams on that route to `delivery_read` and send what
-`delivery_write` returns each tick.
+up to 64 KiB that must arrive in order. On `SERVER_JOIN`, call
+[`server_attach_delivery`](../../include/nn3d/server.h) with the new reference, a dedicated
+[`delivery_t`](../../include/nn3d/delivery.h) and a configuration using `CLIENT_RELIABLE`.
+Keep that storage until `SERVER_LEAVE`. Queue messages with `delivery_send` and drain
+`delivery_take` each tick using the server's elapsed milliseconds. Feed every transport
+event to `server_receive`. Allow room in both receive budgets for reliable pieces and
+acknowledgements alongside game inputs. `server_advance` sends at most one reliable frame
+per player per tick, including retries and acknowledgements. A full send queue counts
+as packet loss. Check each route's `fault` on `SERVER_TICK` so the game can remove a
+player whose transfer failed while other players continue.
 
 To reconnect, open a new endpoint and call `client_init` with a fresh unpredictable nonce.
 Reliable messages from the old session do not carry over. The session has no encryption or

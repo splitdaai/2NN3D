@@ -18,8 +18,6 @@ enum {
     TURF_GRASS_SIDE = 16,
     TURF_STONE_SIDE = 4,
     TURF_REED_FACES = 12,
-    TURF_REED_CORNERS = 4,
-    TURF_REED_INDICES = 6,
     TURF_REED_BUDGET = 3072,
     TURF_ITEMS = TURF_CELLS * (TURF_GRASS_SIDE * TURF_GRASS_SIDE +
                                TURF_STONE_SIDE * TURF_STONE_SIDE)
@@ -50,7 +48,8 @@ static const scatter_kind_t TURF_KIND[TURF_KINDS] = {
 /* Both batches borrow disjoint spans of the sample and cell tables. */
 struct turf {
     grass_t tuft;
-    scene_node_t reed; /* Independent root copied into the presentation graph. */
+    nn_ref_t reed;
+    vec3_t position;
     scene_detail_t detail;
     mesh_cache_t cache;
     mesh_slot_t fine;
@@ -110,7 +109,7 @@ turf_status_t turf_create(turf_t **out, const demo_t *demo)
     turf_bind_materials(turf, demo);
     if (!turf_reed_init(turf, demo)) {
         turf_destroy(turf);
-        return TURF_ERR_ALLOC;
+        return TURF_ERR_ARG;
     }
     *out = turf;
     return TURF_OK;
@@ -128,29 +127,29 @@ void turf_apply(turf_t *turf, render_pass_t *pass, float elapsed_s, float fog_pe
     pass->batch_count = TURF_KINDS;
 }
 
-void turf_present(turf_t *turf, scene_t *scene, const renderer_t *previous)
+bool turf_present(turf_t *turf, scene_t *scene, const renderer_t *previous)
 {
     assert(turf && scene && previous);
-    if (!turf->reed.occupied || scene->count == SCENE_MAX_NODES)
-        return;
-    size_t slot = scene->count;
-    const draw_history_t *main_view = &previous->queue.history[slot];
-    const draw_history_t *mirror = &previous->planar.queue.history[slot];
-    uint64_t id = turf->reed.generation;
-    bool wanted = (main_view->generation == id && main_view->requested == 0) ||
-                  (previous->planar.target.framebuffer && mirror->generation == id &&
-                   mirror->requested == 0);
+    const render_batch_t *grass = &turf->batches[TURF_GRASS];
+    if (!grass->count)
+        return true;
+    scene_status_t added = scene_present_root(scene, &turf->reed, turf->position);
+    if (added != SCENE_OK)
+        return added == SCENE_ERR_FULL;
+
+    bool wanted = render_requested_level(previous, turf->reed) == 0;
     if (wanted && !mesh_is_live(turf->fine.mesh) && !turf->upload_failed)
         turf->upload_failed = !turf_reed_load(turf);
     if (!wanted && mesh_is_live(turf->fine.mesh)) {
         mesh_t old = mesh_cache_evict(&turf->cache, 0);
         mesh_deinit(&old);
     }
-    /* A copy of this independent root retains its allocation identity and LOD history.
-     * scene_interpolate replaces the presentation graph before the next call. */
-    scene->nodes[slot] = turf->reed;
-    scene->nodes[slot].material.fog_per_m = turf->batches[TURF_GRASS].material.fog_per_m;
-    ++scene->count;
+    scene_material_t leaves = grass->material;
+    leaves.tint = TURF_REED_TINT;
+    size_t root = turf->reed.slot;
+    return scene_set_drawable(scene, root, grass->mesh, grass->texture) == SCENE_OK &&
+           scene_set_material(scene, root, leaves) == SCENE_OK &&
+           scene_set_detail(scene, root, &turf->detail) == SCENE_OK;
 }
 
 void turf_destroy(turf_t *turf)
@@ -188,63 +187,22 @@ static bool turf_reed_init(turf_t *turf, const demo_t *demo)
         return true;
     vec3_t target = vec_add(vec_make(demo->course.player_x, 0, demo->course.player_z),
                             TURF_REED_OFFSET);
-    vec3_t position = turf_nearest(grass, target);
+    turf->position = turf_nearest(grass, target);
     turf->detail = (scene_detail_t){
         .cache = &turf->cache, .count = 1, .levels = {{.slot = 0, .error_m = TURF_REED_ERROR_M}},
         .max_error_px = TURF_REED_ERROR_PX, .radius_m = TURF_REED_RADIUS_M,
         .wind_response = 1, .max_distance_m = TURF_DISTANCE_M
     };
-    scene_material_t leaves = grass->material;
-    leaves.tint = TURF_REED_TINT;
-    scene_t *plant = calloc(1, sizeof(*plant));
-    if (!plant)
-        return false;
-    size_t root = NN_NONE;
-    bool ready = mesh_cache_init(&turf->cache, &turf->fine, 1, TURF_REED_BUDGET) == MESH_OK &&
-                 scene_init(plant) == SCENE_OK && scene_add(plant, &root, NN_NONE) == SCENE_OK &&
-                 scene_set_position(plant, root, position) == SCENE_OK &&
-                 scene_set_drawable(plant, root, grass->mesh, grass->texture) == SCENE_OK &&
-                 scene_set_material(plant, root, leaves) == SCENE_OK &&
-                 scene_set_detail(plant, root, &turf->detail) == SCENE_OK;
-    if (ready) {
-        scene_update(plant);
-        turf->reed = plant->nodes[root];
-    }
-    free(plant);
-    return ready;
+    return mesh_cache_init(&turf->cache, &turf->fine, 1, TURF_REED_BUDGET) == MESH_OK;
 }
 
 static bool turf_reed_load(turf_t *turf)
 {
     assert(turf && !mesh_is_live(turf->fine.mesh));
-    mesh_vertex_t vertices[TURF_REED_FACES * TURF_REED_CORNERS] = {0};
-    uint32_t indices[TURF_REED_FACES * TURF_REED_INDICES] = {0};
-    static const uint32_t corners[] = {0, 1, 2, 0, 2, 3};
-    static const float uv[][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
-    for (uint32_t i = 0; i < TURF_REED_FACES; ++i) {
-        float yaw = MAT_PI * (float)i / ((float)TURF_REED_FACES * TURF_HALF);
-        float c = cosf(yaw);
-        float s = sinf(yaw);
-        uint32_t base = i * TURF_REED_CORNERS;
-        for (size_t j = 0; j < TURF_REED_CORNERS; ++j) {
-            float x = uv[j][0] - TURF_HALF;
-            vertices[base + j] = (mesh_vertex_t){
-                .px = c * x, .py = uv[j][1], .pz = -s * x,
-                .nx = s, .nz = c, .u = uv[j][0], .v = uv[j][1]
-            };
-        }
-        for (size_t j = 0; j < TURF_REED_INDICES; ++j)
-            indices[i * TURF_REED_INDICES + j] = base + corners[j];
-    }
-    mesh_cpu_t cpu = {
-        .vertices = vertices, .indices = indices,
-        .vertex_count = TURF_REED_FACES * TURF_REED_CORNERS,
-        .index_count = TURF_REED_FACES * TURF_REED_INDICES
-    };
     mesh_t mesh = {0};
-    if (mesh_upload(&mesh, &cpu) != MESH_OK)
+    size_t bytes = 0;
+    if (grass_upload_cards(&mesh, &bytes, TURF_REED_FACES) != RENDER_OK)
         return false;
-    size_t bytes = sizeof(vertices) + sizeof(indices);
     if (mesh_cache_admit(&turf->cache, 0, mesh, bytes) == MESH_OK)
         return true;
     mesh_deinit(&mesh);

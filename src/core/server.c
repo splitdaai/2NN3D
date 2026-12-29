@@ -15,6 +15,11 @@ static server_status_t server_step(server_t *server);
 static void server_expire_pending(server_t *server);
 /* Maintain one live session on the unclamped clock. */
 static void server_maintain(server_t *server, server_slot_t *slot);
+/* Send one due piece, retry or acknowledgement for a live session. */
+static void server_flush(server_slot_t *slot, uint64_t now_ms);
+/* Read a reliable frame for an attached client within the shared receive budgets. */
+static server_status_t server_reliable(server_t *server, server_slot_t *slot,
+                                       const net_event_t *event);
 /* Find a live slot on a borrowed endpoint, or NULL. */
 static server_slot_t *server_find(server_t *server, net_t *endpoint, net_peer_t peer);
 /* Resolve an unadmitted peer or register a new transport. */
@@ -89,6 +94,10 @@ server_status_t server_receive(server_t *server, server_source_t source, const n
         (size_t)event->kind > NET_DISCONNECTED || event->size > NET_DATAGRAM_BYTES)
         return SERVER_ERR_ARG;
     server_slot_t *slot = server_find(server, source.endpoint, event->peer);
+    bool reliable = event->kind == NET_DATAGRAM && event->size &&
+                    event->bytes[0] == CLIENT_RELIABLE;
+    if (reliable && (!slot || !slot->delivery))
+        return SERVER_IGNORED;
     if (!slot)
         return server_pending(server, source, event);
     if (event->kind == NET_CONNECTED)
@@ -101,12 +110,32 @@ server_status_t server_receive(server_t *server, server_source_t source, const n
         return SERVER_IGNORED;
     if (event->bytes[0] == PACKET_CONTROL)
         return server_control(server, slot, event);
-    if (event->bytes[0] != SERVER_DATA)
+    if (!reliable && event->bytes[0] != SERVER_DATA)
         return SERVER_IGNORED;
     if (slot->messages >= server->cfg.messages_per_client ||
         server->messages >= server->cfg.messages_per_tick)
         return SERVER_LIMIT;
-    return server_deliver(server, slot, event);
+    return reliable ? server_reliable(server, slot, event) : server_deliver(server, slot, event);
+}
+
+server_status_t server_attach_delivery(server_t *server, nn_ref_t ref, delivery_t *delivery,
+                                        delivery_cfg_t cfg)
+{
+    server_client_t client = {0};
+    server_status_t status = server_resolve(server, &client, ref);
+    if (status != SERVER_OK)
+        return status;
+    server_slot_t *slot = &server->slots[ref.slot];
+    if (!delivery || slot->delivery || cfg.route != CLIENT_RELIABLE)
+        return SERVER_ERR_ARG;
+    for (size_t i = 0; i < server->cfg.capacity; i++) {
+        if (server->slots[i].delivery == delivery)
+            return SERVER_ERR_ARG;
+    }
+    if (delivery_init(delivery, cfg) != DELIVERY_OK)
+        return SERVER_ERR_ARG;
+    slot->delivery = delivery;
+    return SERVER_OK;
 }
 
 server_status_t server_resolve(const server_t *server, server_client_t *out, nn_ref_t ref)
@@ -236,6 +265,42 @@ static void server_maintain(server_t *server, server_slot_t *slot)
     }
     if (send)
         (void)server_reply(&slot->client, wire); /* Best effort until the next keepalive. */
+    if (slot->delivery)
+        server_flush(slot, (uint64_t)server->elapsed_ms);
+}
+
+static void server_flush(server_slot_t *slot, uint64_t now_ms)
+{
+    assert(slot && slot->delivery);
+    const server_client_t *client = &slot->client;
+    delivery_session_t session = {.identity = client->identity, .now_ms = now_ms};
+    delivery_frame_t frame = {0};
+    delivery_status_t status = delivery_write(slot->delivery, &frame, session);
+    if (status != DELIVERY_OK)
+        return; /* Nothing due, or this route has latched its fault for delivery_take. */
+    /* A full queue loses one frame. The normal retry or a duplicate will answer it. */
+    net_status_t sent = net_send(client->source.endpoint, client->peer, frame.bytes, frame.size);
+    if (sent != NET_OK && sent != NET_DROPPED)
+        slot->delivery->fault = DELIVERY_ERR_SEND;
+}
+
+static server_status_t server_reliable(server_t *server, server_slot_t *slot,
+                                       const net_event_t *event)
+{
+    assert(server && slot && slot->delivery && event);
+    delivery_session_t session = {
+        .identity = slot->client.identity, .now_ms = (uint64_t)server->elapsed_ms
+    };
+    delivery_status_t status = delivery_read(slot->delivery, event, session);
+    if (status == DELIVERY_IGNORED)
+        return SERVER_IGNORED;
+    if (status != DELIVERY_OK)
+        return SERVER_ERR_DELIVERY;
+    if (!handshake_activity(&slot->session, event->peer, session.identity, session.now_ms))
+        return SERVER_IGNORED;
+    slot->messages++;
+    server->messages++;
+    return SERVER_OK;
 }
 
 static server_slot_t *server_find(server_t *server, net_t *endpoint, net_peer_t peer)

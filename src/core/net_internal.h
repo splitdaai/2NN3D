@@ -12,6 +12,7 @@ typedef struct {
 } net_ops_t;
 struct net {
     const net_ops_t *ops;
+    bool wss;
 };
 
 #endif

@@ -1,0 +1,35 @@
+{
+  "name": "dogeos-game-web",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.2.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@dogeos/dogeos-sdk": "4.1.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "protobufjs@7": "7.6.6",
+    "bitcoinjs-lib@6": "6.1.10",
+    "axios@1": "1.23.0",
+    "ws@8": "8.23.4",
+    "es-toolkit@1": "1.54.0",
+    "semver@7": "7.8.6",
+    "bn.js@4": "4.12.5",
+    "bn.js@5": "5.2.5",
+    "uuid@13": "13.0.2",
+    "jayson@4": {
+      "uuid": "11.1.1"
+    }
+  }
+}

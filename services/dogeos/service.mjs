@@ -1,10 +1,11 @@
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { createWallet } from './wallet.mjs';
 
 const MINUTE = 60_000;
 const CHALLENGE = 2 * MINUTE;
 const PAIRING = 5 * MINUTE;
 const SESSION = 60 * MINUTE;
+const PASS_MS = 30_000;
 const INTERVAL = 5; // Seconds between polls.
 const CAPACITY = 4096;
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -25,6 +26,11 @@ function key(token) {
   return createHash('sha256').update(token).digest('hex');
 }
 
+function authenticates(token, expected) {
+  return expected !== undefined && typeof token === 'string' && /^[\w-]{43}$/.test(token) &&
+    timingSafeEqual(expected, Buffer.from(token));
+}
+
 function displayCode() {
   const group = () => Array.from({ length: 5 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
   return group() + '-' + group();
@@ -35,8 +41,22 @@ function requireMatch(state, type) {
 }
 
 // One process owns all transitions. Never cross an await between checking and consuming a grant.
-export function createService(site, game, clock = Date.now) {
+export function createService(site, game, clock = Date.now, matchKeys = {}) {
   const { account, challenge, player, provesWallet } = createWallet(site, game);
+  if (!matchKeys || typeof matchKeys !== 'object' || Array.isArray(matchKeys))
+    throw new Error('Expected a match key map');
+  const matches = new Map();
+  const servers = new Map(); // Check server credentials before reading the match from the body.
+  for (const [match, value] of Object.entries(matchKeys)) {
+    if (!/^[A-Za-z0-9_-]{1,48}$/.test(match) || typeof value !== 'string' ||
+        !/^[\w-]{43}$/.test(value)) throw new Error('Invalid match configuration');
+    const digest = key(value);
+    if (servers.has(digest)) throw new Error('Use a separate key for each match');
+    const bytes = Buffer.from(value);
+    matches.set(match, bytes);
+    servers.set(digest, bytes);
+  }
+  const passes = new Map(); // One outstanding pass per live session, stored by digest.
   const tickets = new Map(); // Hashed cookie or session token -> challenge, approval or session.
   const devices = new Map(); // Hashed private code -> pairing.
   const displays = new Map(); // Public code -> same pairing, for browser lookup only.
@@ -50,17 +70,21 @@ export function createService(site, game, clock = Date.now) {
   function revoke(id) {
     const state = tickets.get(id);
     if (state?.pair) state.pair.status = 'denied';
+    if (state?.pass) passes.delete(state.pass);
     tickets.delete(id);
   }
 
   function sweep(now) {
+    for (const [digest, pass] of passes) {
+      if (now >= pass.expiresAt) passes.delete(digest);
+    }
     for (const pair of devices.values()) {
       if (now >= pair.expiresAt) removePair(pair);
     }
     for (const [id, state] of tickets) {
       if (now < state.expiresAt) continue;
       if (state.pair) removePair(state.pair);
-      else tickets.delete(id);
+      else revoke(id);
     }
   }
 
@@ -106,6 +130,29 @@ export function createService(site, game, clock = Date.now) {
     tickets.set(key(token), { type, address, expiresAt });
     const data = { ...player(address), expiresAt };
     return type === 'web' ? { data, cookie: token } : { data: { ...data, token } };
+  }
+
+  function issuePass(state, type, { match, playerId }, now) {
+    requireMatch(state, type);
+    if (!matches.has(match)) throw new Failure(404, 'unknown_match');
+    const owner = player(state.address).playerId;
+    if (playerId !== owner) throw new Failure(401, 'account_changed');
+    const pass = secret();
+    const expiresAt = Math.min(now + PASS_MS, state.expiresAt);
+    if (state.pass) passes.delete(state.pass);
+    state.pass = key(pass);
+    passes.set(state.pass, { match, playerId: owner, expiresAt });
+    return { data: { pass, expiresAt } };
+  }
+
+  function redeemPass(token, { match, pass }) {
+    if (!authenticates(token, matches.get(match))) throw new Failure(401, 'unauthorized');
+    if (typeof pass !== 'string' || !/^[\w-]{43}$/.test(pass)) throw new Failure(410, 'invalid_pass');
+    const digest = key(pass);
+    const grant = passes.get(digest);
+    if (!grant || grant.match !== match) throw new Failure(410, 'invalid_pass');
+    passes.delete(digest);
+    return { data: { playerId: grant.playerId } };
   }
 
   async function verify(id, state, body, now) {
@@ -167,6 +214,8 @@ export function createService(site, game, clock = Date.now) {
   function exemptFromAddressLimit(path, token) {
     if (!token) return false;
     const id = key(token);
+    // Many players share a server address. Redemption still checks the specific match key.
+    if (path === '/auth/match/redeem') return authenticates(token, servers.get(id));
     if (path === '/auth/desktop/redeem' || path === '/auth/desktop/cancel') {
       const pair = devices.get(id);
       return pair !== undefined && clock() < pair.expiresAt;
@@ -188,6 +237,12 @@ export function createService(site, game, clock = Date.now) {
       throw new Failure(401, 'unauthorized');
     }
     switch (path) {
+      case '/auth/pass':
+        return issuePass(state, 'web', body, now);
+      case '/auth/desktop/pass':
+        return issuePass(state, 'desktop', body, now);
+      case '/auth/match/redeem':
+        return redeemPass(token, body);
       case '/auth/challenge':
         return begin(id, body, now);
       case '/auth/verify':

@@ -1,6 +1,7 @@
 /* test_queue.c: the sort, culls and persistent LOD selection require no GL context. */
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,8 +36,28 @@ static void test_queue_cache(test_queue_fixture_t *fixture);
 static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,
                                  draw_view_t view);
 
+/* Exercise both sources of the common bound and reject an oversized resident. */
+static void test_queue_cache_bounds(test_queue_fixture_t *fixture);
+
+/* Bracket the expected local pixel density with two narrow level transitions. */
+static void test_queue_density(test_queue_fixture_t *fixture, vec3_t position, float scale,
+                               float expected);
+
 /* Check the anchored local plane and camera-independent motion in a reflected view. */
 static void test_queue_wind(test_queue_fixture_t *fixture);
+
+/* Compare wind directions and responses, including invalid slopes. */
+static void test_queue_direction(test_queue_fixture_t *fixture, draw_view_t view, vec3_t bent);
+
+/* Moving a root in either horizontal axis changes phase. A gust can enter the frustum. */
+static void test_queue_phase(test_queue_fixture_t *fixture, draw_view_t view, vec3_t bent);
+
+/* A gust must not move a stationary node across a detail or culling threshold. */
+static void test_queue_wind_limits(test_queue_fixture_t *fixture);
+
+/* Sample a full wind cycle, checking the requested level or an expected cull. */
+static bool test_queue_cycle(test_queue_fixture_t *fixture, const scene_detail_t *detail,
+                             size_t expected);
 
 /* Compare a reflection with the direct view's tip, then advance and stop the wind. */
 static void test_queue_reflection(test_queue_fixture_t *fixture, draw_view_t view, vec3_t bent);
@@ -107,7 +128,12 @@ void test_queue_run(void)
     test_queue_detail(fixture);
     test_queue_presets(fixture);
     test_queue_cache(fixture);
+    test_queue_cache_bounds(fixture);
+    /* At 4 m near depth and 3 m radial extent the perspective multiplier is 5/4. */
+    test_queue_density(fixture, vec_make(1.2f, 1.6f, -5), 1, 31.25f);
+    test_queue_density(fixture, vec_make(0, 0, -7), 3, 93.75f);
     test_queue_wind(fixture);
+    test_queue_wind_limits(fixture);
     test_queue_shadows(fixture);
     test_queue_pose(fixture);
     free(fixture);
@@ -545,6 +571,17 @@ static void test_queue_pose_levels(test_queue_fixture_t *fixture, size_t slot, d
     ++coarse->joint_count;
     result = draw_collect(queue, scene, view);
     test_check(result == DRAW_ERR_ARG && !queue->count, "reject an incompatible coarse mesh");
+    --coarse->joint_count;
+    mesh_slot_t level;
+    mesh_cache_t cache;
+    detail.cache = &cache;
+    detail.radius_m = 2;
+    detail.max_error_px = 1;
+    detail.levels[0].error_m = 1;
+    test_check(mesh_cache_init(&cache, &level, 1, 0) == MESH_OK &&
+               scene_set_detail(scene, slot, &detail) == SCENE_OK &&
+               draw_collect(queue, scene, view) == DRAW_ERR_ARG && !queue->count,
+               "a compatible palette still cannot use a cached detail table");
     test_check(scene_set_detail(scene, slot, NULL) == SCENE_OK, "release skinned levels");
 }
 
@@ -642,6 +679,68 @@ static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *ca
                test_queue_mesh(fixture, view, 5) == UINT32_MAX, "evict without stale draws");
 }
 
+static void test_queue_cache_bounds(test_queue_fixture_t *fixture)
+{
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    draw_view_t view = test_queue_view();
+    mesh_slot_t slot;
+    mesh_cache_t cache;
+    scene_detail_t detail = {
+        .count = 1, .cache = &cache, .radius_m = 2, .max_error_px = 1000,
+        .levels = {{.error_m = 1}}
+    };
+    mesh_t large = TEST_QUEUE_LEVELS.levels[0].mesh;
+    large.radius_m = 3;
+    if (!test_check(mesh_cache_init(&cache, &slot, 1, 100) == MESH_OK &&
+                    mesh_cache_admit(&cache, 0, large, 100) == MESH_OK &&
+                    test_queue_item(scene, 1, 1, SCENE_OPAQUE) &&
+                    scene_set_detail(scene, 0, &detail) == SCENE_OK, "shared bounds setup"))
+        return;
+    test_check(test_queue_mesh(fixture, view, 1) == UINT32_MAX &&
+               queue->history[0].requested == 0 && queue->history[0].level == 1,
+               "eye inside sphere requests finest but skips an oversized resident");
+    /* Side plane distance is (x - depth) / sqrt(2), first 1.77 m and then 2.47 m. */
+    test_check(scene_set_position(scene, 0, vec_make(7.5f, 0, -5)) == SCENE_OK, "place at edge");
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].radius_m == 2, "shared bound extends past the coarse mesh");
+    test_check(scene_set_drawable(scene, 0, large, scene->nodes[0].texture) == SCENE_OK &&
+               scene_set_position(scene, 0, vec_make(8.5f, 0, -5)) == SCENE_OK,
+               "replace the permanent mesh with a larger one");
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].radius_m == 3, "replacement can extend past the shared bound");
+}
+
+static void test_queue_density(test_queue_fixture_t *fixture, vec3_t position, float scale,
+                               float expected)
+{
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    mesh_slot_t slots[2];
+    mesh_cache_t cache;
+    const float margin = 0.01f;
+    scene_detail_t detail = {
+        .count = 2, .cache = &cache, .radius_m = 1, .max_error_px = 1,
+        .levels = {{.slot = 0, .error_m = 1 / (expected + margin)},
+                   {.slot = 1, .error_m = 1 / (expected - margin)}}
+    };
+    if (!test_check(mesh_cache_init(&cache, slots, 2, 0) == MESH_OK &&
+                    test_queue_item(scene, 1, 1, SCENE_OPAQUE) &&
+                    scene_set_position(scene, 0, position) == SCENE_OK &&
+                    scene_set_scale(scene, 0, vec_make(1, scale, 1)) == SCENE_OK &&
+                    scene_set_detail(scene, 0, &detail) == SCENE_OK, "pixel density setup"))
+        return;
+    scene_update(scene);
+    test_check(draw_collect(queue, scene, test_queue_view()) == DRAW_OK && queue->count == 1 &&
+               queue->history[0].requested == 1, "density falls between expected thresholds");
+}
+
 static void test_queue_wind(test_queue_fixture_t *fixture)
 {
     assert(fixture);
@@ -672,6 +771,8 @@ static void test_queue_wind(test_queue_fixture_t *fixture)
                test_near(mat_mul_point(first, vec_zero()).x, bent.x / 2),
                "fixed root, proportional motion and shared caster");
     test_queue_reflection(fixture, view, bent);
+    test_queue_phase(fixture, view, bent);
+    test_queue_direction(fixture, view, bent);
 }
 
 static void test_queue_reflection(test_queue_fixture_t *fixture, draw_view_t view, vec3_t bent)
@@ -700,6 +801,111 @@ static void test_queue_reflection(test_queue_fixture_t *fixture, draw_view_t vie
     view.wind_time_s = NAN;
     test_check(draw_collect(queue, scene, view) == DRAW_ERR_ARG && !queue->count,
                "reject nonfinite foliage phase without submitting invalid transforms");
+}
+
+static void test_queue_direction(test_queue_fixture_t *fixture, draw_view_t view, vec3_t bent)
+{
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    scene_detail_t strong = {.wind_root_m = -1, .wind_response = 2};
+    view.wind_dir = vec_make(0, 0, 3);
+    if (!test_check(scene_set_detail(scene, 0, &strong) == SCENE_OK &&
+                    test_queue_mesh(fixture, view, 4) == UINT32_MAX, "draw wind along Z"))
+        return;
+    mat4_t original = scene->nodes[0].world;
+    vec3_t tip = mat_mul_point(queue->entries[0].model, vec_make(0, 1, 0));
+    test_check(test_near_vec(tip, vec_make(0, bent.y, bent.z + 2 * bent.x)),
+               "normalise wind direction and double the response along Z");
+    view.wind_dir = vec_zero();
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               !memcmp(&original, &queue->entries[0].model, sizeof(original)),
+               "positive strength without direction leaves the model rigid");
+    view.wind_dir.x = 1;
+    view.wind_strength_m = -1;
+    test_check(draw_collect(queue, scene, view) == DRAW_ERR_ARG && !queue->count,
+               "reject negative wind strength");
+    view.wind_strength_m = FLT_MAX;
+    test_check(draw_collect(queue, scene, view) == DRAW_ERR_ARG && !queue->count,
+               "reject overflowing bend before submission");
+}
+
+static void test_queue_phase(test_queue_fixture_t *fixture, draw_view_t view, vec3_t bent)
+{
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    const vec3_t positions[] = {{1, 0, -4}, {0, 0, -5}};
+    for (size_t i = 0; i < sizeof(positions) / sizeof(positions[0]); ++i) {
+        test_check(scene_set_position(scene, 0, positions[i]) == SCENE_OK, "shift wind root");
+        scene_update(scene);
+        test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+                   !test_near(mat_up_axis(queue->entries[0].model).x, bent.x / 2),
+                   "roots separated along X or Z sample different phases");
+    }
+    test_check(scene_set_position(scene, 0, vec_make(5.6f, 0, -4)) == SCENE_OK,
+               "place the unbent sphere outside the right plane");
+    scene_update(scene);
+    view.shadows = false;
+    view.wind_strength_m = 0;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && !queue->count,
+               "rest pose misses the frustum");
+    view.wind_strength_m = 0.25f;
+    view.wind_time_s = 2;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK && queue->count == 1 &&
+               queue->entries[0].visible, "frustum test includes the bent pose");
+}
+
+static void test_queue_wind_limits(test_queue_fixture_t *fixture)
+{
+    if (!test_queue_reset(fixture))
+        return;
+    mesh_slot_t slot;
+    mesh_cache_t cache;
+    if (!test_check(mesh_cache_init(&cache, &slot, 1, 0) == MESH_OK &&
+                    test_queue_item(&fixture->scene, 16.75f, 1, SCENE_CUTOUT),
+                    "stationary windy node near a transition"))
+        return;
+    scene_update(&fixture->scene);
+    scene_detail_t cached = {
+        .count = 1, .cache = &cache, .radius_m = 1.12f, .max_error_px = 18,
+        .levels = {{.error_m = 0.26f}}, .wind_response = 1
+    };
+    /* The rest pose projects to about 63 px/m and its unit sphere to 59 px. */
+    scene_detail_t levels = {.count = 1, .wind_response = 1};
+    levels.levels[0].mesh = TEST_QUEUE_LEVELS.levels[0].mesh;
+    levels.levels[0].below_px = 63;
+    scene_detail_t small = {.min_radius_px = 63, .wind_response = 1};
+    scene_detail_t limit = {.max_distance_m = 16.8f, .wind_root_m = -1, .wind_response = 1};
+    test_check(test_queue_cycle(fixture, &cached, 1), "gusts preserve the cache request");
+    test_check(test_queue_cycle(fixture, &levels, 1), "gusts preserve projected radius level");
+    test_check(test_queue_cycle(fixture, &small, NN_NONE), "gusts preserve minimum size cull");
+    test_check(test_queue_cycle(fixture, &limit, 0), "gusts preserve distance to node origin");
+}
+
+static bool test_queue_cycle(test_queue_fixture_t *fixture, const scene_detail_t *detail,
+                             size_t expected)
+{
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    mat_perspective_t lens = {.fov_y_rad = 1, .aspect = 1, .near_m = 0.1f, .far_m = 100};
+    draw_view_t view = {.view = mat_identity(), .height_px = 1080,
+                        .wind_dir = {0, 0, 1}, .wind_strength_m = 0.3f};
+    if (scene_set_detail(scene, 0, detail) != SCENE_OK ||
+        mat_perspective(&view.projection, lens) != MAT_OK)
+        return false;
+    /* Three seconds at 30 Hz cover a full gust. */
+    for (int frame = 0; frame <= 90; ++frame) {
+        view.wind_time_s = (float)frame / 30;
+        if (draw_collect(queue, scene, view) != DRAW_OK)
+            return false;
+        if (expected == NN_NONE) {
+            if (queue->count)
+                return false;
+        } else if (queue->count != 1 ||
+                   (detail->count && queue->history[0].requested != expected)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static void test_queue_presets(test_queue_fixture_t *fixture)

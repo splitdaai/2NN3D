@@ -1,0 +1,82 @@
+/* Fixed-step scene poses and frame-by-frame chase view, shared by play and headless checks. */
+#include "view.h"
+
+static const camera_flight_cfg_t FLIGHT_CAMERA = {
+    .close_arm = {.distance_m = 8.8f, .height_m = 2.45f},
+    .wide_arm = {.distance_m = 13, .height_m = 3.8f},
+    .speed_s = 0.02f, .lead_m = 4, .look_height_m = 0.8f, .floor_m = 2
+};
+
+/* Write the current hull and three connected bands in their local spaces. */
+static bool view_pose(scene_t *scene, const spaceship_course_t *course,
+                      const flight_state_t *state);
+
+bool spaceship_view_init(spaceship_view_t *view)
+{
+    static const camera_cfg_t camera = {
+        .lens = {0.91f, 0.18f, 6500},
+        .chase = {.min_length_m = 0.2f, .terrain_samples = 1}
+    };
+    size_t node = NN_NONE;
+    return scene_init(&view->scene) == SCENE_OK &&
+           scene_add(&view->scene, &node, NN_NONE) == SCENE_OK &&
+           camera_init(&view->camera, camera) == CAMERA_OK &&
+           scene_capture_ref(&view->scene, &view->camera.node, node) == SCENE_OK;
+}
+
+bool spaceship_view_snap(spaceship_view_t *view, const spaceship_course_t *course,
+                         const spaceship_pilot_t *pilot)
+{
+    view->previous_speed_mps = pilot->state.motion.speed_mps;
+    return view_pose(&view->scene, course, &pilot->state) &&
+           scene_snapshot(&view->scene) == SCENE_OK;
+}
+
+bool spaceship_view_step(spaceship_view_t *view, spaceship_course_t *course,
+                         spaceship_pilot_t *pilot, flight_t *controller)
+{
+    view->previous_speed_mps = pilot->state.motion.speed_mps;
+    return scene_snapshot(&view->scene) == SCENE_OK &&
+           spaceship_tick(pilot, controller, &course->route.course, SHIP_CLOCK.step_s) &&
+           spaceship_wind(&course->wind, &pilot->state, SHIP_CLOCK.step_s) &&
+           view_pose(&view->scene, course, &pilot->state);
+}
+
+bool spaceship_view_present(spaceship_view_t *view, const spaceship_course_t *course,
+                            const spaceship_pilot_t *pilot, const timestep_t *clock)
+{
+    float alpha = timestep_alpha(clock);
+    float previous = view->previous_speed_mps;
+    camera_flight_t target = {
+        .speed_mps = previous + alpha * (pilot->state.motion.speed_mps - previous),
+        .toggle = pilot->wide != view->camera.flight_wide
+    };
+    scene_t *display = &view->display;
+    if (scene_interpolate(&view->scene, display, alpha) != SCENE_OK ||
+        scene_world_position(display, &target.position_m, course->ship) != SCENE_OK ||
+        scene_euler(display, &target.euler_rad, course->ship) != SCENE_OK ||
+        camera_step_flight(&view->camera, display, FLIGHT_CAMERA, target) != CAMERA_OK)
+        return false;
+    scene_update(display);
+    return true;
+}
+
+static bool view_pose(scene_t *scene, const spaceship_course_t *course,
+                      const flight_state_t *state)
+{
+    static const vec3_t anchor = {0, 0.1f, 1.25f};
+    static const float cube_half = 0.5f;
+    if (scene_set_position(scene, course->ship, state->motion.position) != SCENE_OK ||
+        scene_set_rotation(scene, course->ship, flight_rotation(state)) != SCENE_OK)
+        return false;
+    windsock_pose_t pose = windsock_pose(&course->wind, anchor);
+    for (size_t i = 0; i < WINDSOCK_BANDS; ++i) {
+        size_t node = course->bands[i];
+        windsock_transform_t band = pose.bands[i];
+        if (scene_set_position(scene, node, band.position) != SCENE_OK ||
+            scene_set_rotation(scene, node, band.rotation) != SCENE_OK ||
+            scene_set_scale(scene, node, vec_scale(band.scale, cube_half)) != SCENE_OK)
+            return false;
+    }
+    return true;
+}

@@ -12,7 +12,8 @@ typedef enum {
     DELIVERY_ERR_ARG = -1,
     DELIVERY_ERR_TIMEOUT = -2, /* An incoming message did not finish within transfer_ms. */
     DELIVERY_ERR_SPACE = -3,   /* An incoming message is larger than the storage. */
-    DELIVERY_ERR_FORMAT = -4   /* The peer sent malformed or conflicting pieces. */
+    DELIVERY_ERR_FORMAT = -4,  /* The peer sent malformed or conflicting pieces. */
+    DELIVERY_ERR_SEND = -5     /* An attached server route lost its transport. */
 } delivery_status_t;
 
 typedef struct {

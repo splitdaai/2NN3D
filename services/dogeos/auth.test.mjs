@@ -59,7 +59,7 @@ afterEach(close);
 
 async function post(path, options = {}) {
   const { body = {}, cookie, token, headers, status = 200, raw, method = 'POST' } = options;
-  const native = path.startsWith('/auth/desktop/');
+  const native = path.startsWith('/auth/desktop/') || path === '/auth/match/redeem';
   const req = request({
     hostname: '127.0.0.1', port: server.address().port, servername: site.hostname,
     method, path, ca: tls.cert, agent: false,
@@ -140,6 +140,7 @@ test('server issues a scoped SIWE message and rotates the browser cookie on sign
   assert.match(message.nonce, /^[a-f0-9]{48}$/);
   assert.equal(message.issuedAt.getTime(), now);
   assert.equal(message.expirationTime.getTime(), now + 120_000);
+  assert.equal(attempt.data.expiresInMs, 120_000);
   const body = await proof(attempt);
   await post('/auth/verify', {
     cookie: attempt.cookie, body, headers: { Origin: 'https://other.example' }, status: 403,
@@ -151,11 +152,13 @@ test('server issues a scoped SIWE message and rotates the browser cookie on sign
   assert.match(signed.data.playerId, /^[a-zA-Z0-9_-]{1,64}$/);
   assert.equal(signed.data.token, undefined);
   assert.equal(signed.data.expiresAt, now + 3_600_000);
+  assert.equal(signed.data.expiresInMs, 3_600_000);
   const identity = 'orbit:' + account.address.toLowerCase();
   assert.equal(signed.data.playerId, createHash('sha256').update(identity).digest('base64url'));
   await post('/auth/verify', { cookie: attempt.cookie, body, status: 401 });
+  now += 30_000;
   const check = await post('/auth/session', { cookie: signed.cookie, body: account });
-  assert.deepEqual(check.data, signed.data);
+  assert.deepEqual(check.data, { ...signed.data, expiresInMs: 3_570_000 });
   const logout = await post('/auth/logout', { cookie: signed.cookie });
   assert.ok(logout.cleared);
   await post('/auth/session', { cookie: signed.cookie, body: account, status: 401 });
@@ -223,7 +226,10 @@ test('one verification wins, and cancellation or expiry during verification wins
 });
 
 test('a matching browser approves the desktop, and only one redemption succeeds', async () => {
-  const { code, deviceCode: token, interval } = (await post(start)).data;
+  const { code, deviceCode: token, interval, expiresInMs } = (await post(start)).data;
+  assert.equal(expiresInMs, 300_000);
+  const typo = (code.startsWith('A') ? 'B' : 'A') + code.slice(1);
+  await post('/auth/challenge', { body: { ...account, code: typo }, status: 410 });
   assert.match(code, /^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
   assert.match(token, /^[\w-]{43}$/);
   const cookie = await review(code);
@@ -252,11 +258,13 @@ test('a matching browser approves the desktop, and only one redemption succeeds'
   assert.deepEqual(attempts.map(r => r.status).sort(), [200, 410]);
   const session = attempts.find(r => r.status === 200).data;
   assert.ok(session.token && session.token !== token);
+  assert.equal(session.expiresInMs, 3_600_000);
   await post(redeem, { token, status: 410 });
   const web = await login();
   assert.equal(session.playerId, web.data.playerId);
   const live = await post('/auth/desktop/session', { token: session.token });
   assert.equal(live.data.playerId, web.data.playerId);
+  assert.equal(live.data.expiresInMs, session.expiresInMs);
   assert.equal(live.data.token, undefined);
   await post('/auth/desktop/session', { token: web.cookie.split('=')[1], status: 401 });
   await post('/auth/desktop/logout', { token: web.cookie.split('=')[1], status: 401 });
@@ -408,6 +416,10 @@ test('cancel removes the display code, and challenge lifetime is bounded by the 
   now += 240_000;
   const attempt = await challenge(pair.code);
   assert.equal(attempt.data.expiresAt, pair.expiresAt);
+  assert.equal(attempt.data.expiresInMs, 60_000);
+  now += 15_000;
+  const verified = await post('/auth/verify', { cookie: attempt.cookie, body: await proof(attempt) });
+  assert.equal(verified.data.expiresInMs, 45_000);
   now = pair.expiresAt;
   await post(redeem, { token: pair.deviceCode, status: 410 });
 });
@@ -549,4 +561,115 @@ test('browser and desktop credentials stay out of logs, including on error paths
   const session = (await post(redeem, { token })).data;
   await post('/auth/desktop/logout', { token: session.token });
   assert.equal(writes, 0);
+});
+
+const matchKeys = { ridge: 'a'.repeat(43), valley: 'b'.repeat(43) };
+const redemption = '/auth/match/redeem';
+
+test('match configuration rejects short keys, invalid names and shared credentials', () => {
+  for (const keys of [{ ridge: 'short' }, { 'bad/name': matchKeys.ridge },
+                      { ridge: matchKeys.ridge, valley: matchKeys.ridge }]) {
+    assert.throws(() => createService(site, game, Date.now, keys), /match/);
+  }
+});
+
+test('only the selected server can redeem a web pass and concurrent redemption wins once', async () => {
+  await listen({ matchKeys });
+  const { cookie, data: { playerId } } = await login();
+  const body = { match: 'ridge', playerId };
+  await post('/auth/pass', { body, status: 401 });
+  await post('/auth/pass', { cookie, body: { ...body, playerId: 'someone' }, status: 401 });
+  await post('/auth/pass', { cookie, body: { ...body, match: 'other' }, status: 404 });
+  const { data } = await post('/auth/pass', { cookie, body });
+  assert.equal(data.expiresInMs, 30_000);
+  assert.match(data.pass, /^[\w-]{43}$/);
+  const join = { token: matchKeys.ridge, body: { match: 'ridge', pass: data.pass } };
+  await post(redemption, { body: join.body, status: 401 });
+  await post(redemption, { ...join, headers: { Origin: site.origin }, status: 403 });
+  await post(redemption, { ...join, cookie, status: 403 });
+  await post(redemption, { ...join, token: matchKeys.valley, status: 401 });
+  await post(redemption, {
+    token: matchKeys.valley, body: { match: 'valley', pass: data.pass }, status: 410,
+  });
+  const results = await Promise.all([1, 2].map(() => post(redemption, { ...join, status: [200, 410] })));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 410]);
+  assert.deepEqual(results.find(r => r.status === 200).data, { playerId });
+  await post(redemption, { ...join, status: 410 });
+});
+
+test('server redemption stays available when player address budgets fill', async () => {
+  await listen({ matchKeys });
+  const { cookie, data: { playerId } } = await login();
+  const match = 'ridge';
+  const { data: { pass } } = await post('/auth/pass', { cookie, body: { match, playerId } });
+  const server = { token: matchKeys.ridge, body: { match, pass: 'z'.repeat(43) } };
+  for (let i = 0; i < 65; ++i) await post(redemption, { ...server, status: 410 });
+  const joined = await post(redemption, { ...server, body: { match, pass } });
+  assert.deepEqual(joined.data, { playerId });
+  // The exemption is specific to the redemption route and still checks the named match.
+  await post(redemption, { ...server, token: matchKeys.valley, status: 401 });
+  await post('/auth/desktop/session', { token: matchKeys.ridge, status: 401 });
+});
+
+test('unknown and missing server keys use the address budget, known keys do not', async () => {
+  await listen({ matchKeys });
+  const body = { match: 'ridge', pass: 'z'.repeat(43) };
+  const token = 'w'.repeat(43);
+  for (let i = 0; i < 60; ++i) await post(redemption, { body, token, status: 401 });
+  await post(redemption, { body, token, status: 429 });
+  await post(redemption, { body, status: 429 });
+  await post('/auth/desktop/session', { token: matchKeys.ridge, status: 429 });
+  await post(redemption, { body, token: matchKeys.ridge, status: 410 });
+  await post(redemption, { body, token: matchKeys.valley, status: 401 });
+});
+
+test('a pass cannot outlive the session that issued it', async () => {
+  await listen({ matchKeys });
+  const { cookie, data: { playerId, expiresAt } } = await login();
+  now = expiresAt - 1000;
+  const match = 'ridge';
+  const { data } = await post('/auth/pass', { cookie, body: { match, playerId } });
+  assert.equal(data.expiresAt, expiresAt);
+  assert.equal(data.expiresInMs, 1000);
+  now = expiresAt;
+  await post(redemption, {
+    token: matchKeys.ridge, body: { match, pass: data.pass }, status: 410,
+  });
+});
+
+test('replacement, expiry and logout invalidate outstanding passes', async () => {
+  await listen({ matchKeys });
+  const { cookie, data: { playerId } } = await login();
+  const issue = async () => (await post('/auth/pass', { cookie, body: { match: 'ridge', playerId } })).data;
+  const refused = pass => post(redemption, {
+    token: matchKeys.ridge, body: { match: 'ridge', pass }, status: 410,
+  });
+  const first = await issue();
+  const second = await issue();
+  await refused(first.pass);
+  now += second.expiresInMs;
+  await refused(second.pass);
+  const last = await issue();
+  await post('/auth/logout', { cookie });
+  await refused(last.pass);
+});
+
+test('desktop credentials issue a pass only after approval and private redemption', async () => {
+  await listen({ matchKeys });
+  const { data: { deviceCode, code, interval } } = await post(start);
+  const cookie = await review(code);
+  await post('/auth/pass', { cookie, body: { match: 'ridge' }, status: 401 });
+  await post('/auth/desktop/pass', { token: deviceCode, status: 401 });
+  await post('/auth/approve', { cookie, body: { ...account, code } });
+  now += interval * 1000;
+  const { data: { token, playerId } } = await post(redeem, { token: deviceCode });
+  const body = { match: 'ridge', playerId };
+  const { data: { pass } } = await post('/auth/desktop/pass', { token, body });
+  const joined = await post(redemption, { token: matchKeys.ridge, body: { match: 'ridge', pass } });
+  assert.deepEqual(joined.data, { playerId });
+  const fresh = await post('/auth/desktop/pass', { token, body });
+  await post('/auth/desktop/logout', { token });
+  await post(redemption, {
+    token: matchKeys.ridge, body: { match: 'ridge', pass: fresh.data.pass }, status: 410,
+  });
 });

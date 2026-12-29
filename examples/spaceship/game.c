@@ -13,7 +13,7 @@
 #include "nn3d/render.h"
 #include "nn3d/window.h"
 
-#include "course.h"
+#include "view.h"
 #ifdef SPACESHIP_TESTS
 #include "scenario.h"
 #endif
@@ -43,12 +43,6 @@ enum {
 static const double FLIGHT_NS_TO_S = 1e-9;
 static const float FLIGHT_TEST_MIN_SPEED_MPS = 10;
 static const float FLIGHT_TEST_MIN_TRAVEL_M = 2;
-static const camera_flight_cfg_t FLIGHT_CAMERA = {
-    .close_arm = {.distance_m = 8.8f, .height_m = 2.45f},
-    .wide_arm = {.distance_m = 13, .height_m = 3.8f},
-    .speed_s = 0.02f, .lead_m = 4, .look_height_m = 0.8f, .floor_m = 2
-};
-
 static const render_env_t FLIGHT_LIGHT = {
     .clear_color = {0.009f, 0.016f, 0.034f},
     .light_dir = {0.3f, -0.9f, -0.3f},
@@ -72,10 +66,8 @@ typedef struct {
 
 struct game {
     renderer_t renderer;
-    scene_t scene;
-    camera_t camera;
+    spaceship_view_t view;
     window_t *window;
-    size_t camera_node;
     input_t input;
     spaceship_pilot_t pilot;
     flight_t controller;
@@ -120,7 +112,7 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed);
 /* Expose current speed and course progress in the native and browser title. */
 static void flight_update_title(game_t *game);
 
-/* Drive scene transforms from the current pilot and render the playable view. */
+/* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
 
 /* Overlay the flight instruments after the optional grayscale pass. */
@@ -282,16 +274,10 @@ static bool flight_setup(game_t *game)
 
 static bool flight_scene(game_t *game)
 {
-    static const camera_cfg_t camera = {
-        .lens = {0.91f, 0.18f, 6500},
-        .chase = {.min_length_m = 0.2f, .terrain_samples = 1}
-    };
     assert(game);
-    return scene_init(&game->scene) == SCENE_OK &&
-           scene_add(&game->scene, &game->camera_node, NN_NONE) == SCENE_OK &&
-           camera_init(&game->camera, camera) == CAMERA_OK &&
-           scene_capture_ref(&game->scene, &game->camera.node, game->camera_node) == SCENE_OK &&
-           spaceship_course_place(&game->course, &game->scene);
+    return spaceship_view_init(&game->view) &&
+           spaceship_course_place(&game->course, &game->view.scene) &&
+           spaceship_view_snap(&game->view, &game->course, &game->pilot);
 }
 
 static bool ship_frame(game_t *game, float elapsed)
@@ -302,11 +288,12 @@ static bool ship_frame(game_t *game, float elapsed)
     if (game->self_test) {
 #ifdef SPACESHIP_TESTS
         if (game->frames == 0 &&
-            !scenario_simulate(game->scenario, &game->pilot, &game->course, &game->scene))
+            !scenario_simulate(game->scenario, &game->pilot, &game->course, &game->view.scene))
             return false;
         if (game->scenario == SCENARIO_MULTIPLAYER || game->scenario == SCENARIO_REWIND) {
             windsock_t *wind = &game->course.wind;
-            return spaceship_wind(wind, &game->pilot.state, SHIP_CLOCK.step_s);
+            return spaceship_wind(wind, &game->pilot.state, SHIP_CLOCK.step_s) &&
+                   spaceship_view_snap(&game->view, &game->course, &game->pilot);
         }
         scenario_input(game->scenario, game->frames, &scripted);
 #endif
@@ -338,9 +325,7 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
         timestep_advance(&game->clock, &steps, elapsed) != TIMESTEP_OK)
         return false;
     for (size_t i = 0; i < steps; ++i) {
-        if (!spaceship_tick(&game->pilot, &game->controller, &game->course.route.course,
-                            SHIP_CLOCK.step_s) ||
-            !spaceship_wind(wind, &game->pilot.state, SHIP_CLOCK.step_s))
+        if (!spaceship_view_step(&game->view, &game->course, &game->pilot, &game->controller))
             return false;
     }
     if (wide != game->pilot.wide && !game->self_test && game->camera_cue &&
@@ -373,33 +358,23 @@ static void flight_update_title(game_t *game)
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
 {
     assert(game);
-    scene_t *scene = &game->scene;
-    const spaceship_pilot_t *pilot = &game->pilot;
-    physics_kinematic_t motion = pilot->state.motion;
-    vec3_t attitude = vec_make(motion.pitch_rad, motion.yaw_rad, pilot->state.roll_rad);
-    camera_flight_t target = {
-        .position_m = motion.position, .euler_rad = attitude, .speed_mps = motion.speed_mps,
-        .toggle = pilot->wide != game->camera.flight_wide
-    };
-    if (!spaceship_course_wind(&game->course, scene) ||
-        scene_set_position_immediate(scene, game->course.ship, motion.position) != SCENE_OK ||
-        scene_set_euler_immediate(scene, game->course.ship, attitude) != SCENE_OK ||
-        camera_step_flight(&game->camera, scene, FLIGHT_CAMERA, target) != CAMERA_OK)
+    spaceship_view_t *view = &game->view;
+    if (!spaceship_view_present(view, &game->course, &game->pilot, &game->clock))
         return false;
-    scene_update(scene);
     render_pass_t pass = {
-        .scene = scene, .camera = &game->camera, .env = FLIGHT_LIGHT,
+        .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
         .post = game->monochrome ? &game->grayscale : NULL,
         .width_px = width_px, .height_px = height_px
     };
-    pass.env.shadow.center = motion.position;
+    if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
+        return false;
     pass.env.shadow.filtered = game->filtered;
-    hud_view_t view = {width_px, height_px, window_display_scale(game->window)};
-    if (render_draw(&game->renderer, &pass) != RENDER_OK || !flight_hud(game, view))
+    hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
+    if (render_draw(&game->renderer, &pass) != RENDER_OK || !flight_hud(game, hud))
         return false;
 #ifdef SPACESHIP_TESTS
     if (game->scenario == SCENARIO_FLIGHT &&
-        !scenario_check(game->frames, pilot, &game->course, &pass)) {
+        !scenario_check(game->frames, &game->pilot, &game->course, &pass)) {
         fprintf(stderr, "Spaceship manoeuvre failed on frame %zu.\n", game->frames);
         return false;
     }

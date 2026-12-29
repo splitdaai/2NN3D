@@ -13,8 +13,11 @@ typedef struct {
     float dielectric_f0;
 } surface_response_t;
 
-/* Relative receiver weights in [0, 1]. Sky controls ambient and probe contributions.
- * These weights leave the background, fog, shadow map and emission alone. */
+/* Mesh lighting weights in [0, 1]. Sun scales direct sunlight and local scales points
+ * and spots. Sky scales ambient, probes, baked light, live bounce and local proxy
+ * reflections. Proxies receive unweighted sunlight even when sun is zero.
+ * Grass and, when light_props is false, instanced props use unweighted sun and ambient.
+ * The weights leave the background, fog, shadow map and material emission alone. */
 typedef struct {
     float sun;
     float sky;

@@ -2,7 +2,7 @@ set(route "${CMAKE_CURRENT_SOURCE_DIR}/assets/route.txt")
 
 # Use the same pilot, route loader and wind response in native and Node checks.
 if(NN3D_BUILD_TESTS)
-    add_executable(spaceship_pilot_test tests/test_pilot.c pilot.c)
+    add_executable(spaceship_pilot_test tests/test_pilot.c pilot.c view.c wind.c)
     add_executable(spaceship_course_test tests/test_course.c route.c)
     add_executable(spaceship_windsock_test tests/test_wind.c wind.c)
     add_executable(spaceship_session_test tests/test_session.c tests/multiplayer.c
@@ -31,7 +31,7 @@ if(NN3D_HEADLESS)
     return()
 endif()
 
-add_executable(spaceship game.c course.c pilot.c route.c wind.c)
+add_executable(spaceship game.c course.c pilot.c route.c view.c wind.c)
 target_link_libraries(spaceship PRIVATE nn3d_main)
 target_compile_options(spaceship PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 

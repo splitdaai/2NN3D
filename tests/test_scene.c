@@ -21,6 +21,9 @@ static void test_scene_material(scene_t *scene, size_t first);
 /* Bad arguments and bad links are reported, not applied. */
 static void test_scene_errors(void);
 
+/* Only a display graph gains the extra root, with a stable identity across frames. */
+static void test_scene_presentation(void);
+
 /* The graph refuses a node past its capacity. */
 static void test_scene_capacity(void);
 
@@ -36,6 +39,15 @@ static void test_scene_reference(void);
 /* Normals follow rotations and use reciprocal scale. */
 static void test_scene_normal(void);
 
+/* Check the wind parameters and the cached detail ladder against a valid baseline. */
+static void test_scene_detail(void);
+
+/* A cached ladder always needs a drawable fallback within its bounds. */
+static void test_scene_coarse(scene_t *scene, size_t node, const scene_detail_t *detail);
+
+/* Reject missing level and slot storage independently. */
+static void test_scene_slots(scene_t *scene, size_t node, scene_detail_t detail);
+
 void test_scene_run(void)
 {
     test_scene_normal();
@@ -44,7 +56,86 @@ void test_scene_run(void)
     test_scene_errors();
     test_scene_rotation();
     test_scene_capacity();
+    test_scene_presentation();
     test_scene_reuse();
+    test_scene_detail();
+}
+
+static void test_scene_detail(void)
+{
+    scene_t scene;
+    size_t node = 0;
+    mesh_slot_t slots[2];
+    mesh_cache_t cache = {0};
+    scene_detail_t detail = {
+        .count = 2, .cache = &cache, .radius_m = 1, .max_error_px = 1,
+        .levels = {{.slot = 0, .error_m = 0.5f}, {.slot = 1, .error_m = 1}}
+    };
+    if (!test_check(scene_init(&scene) == SCENE_OK && test_add_root(&scene, &node, vec_zero()) &&
+                    mesh_cache_init(&cache, slots, 2, 0) == MESH_OK, "detail test node"))
+        return;
+    test_scene_coarse(&scene, node, &detail);
+    mesh_t point = {.vao = 1, .index_count = 3, .radius_m = 0};
+    if (!test_check(scene_set_drawable(&scene, node, point, (texture_t){0}) == SCENE_OK &&
+                    scene_set_detail(&scene, node, &detail) == SCENE_OK, "valid cached detail"))
+        return;
+    test_scene_slots(&scene, node, detail);
+    scene_detail_t bad = detail;
+    bad.wind_root_m = NAN;
+    test_check(scene_set_detail(&scene, node, &bad) == SCENE_ERR_ARG, "NaN wind root");
+    bad = detail;
+    bad.wind_response = NAN;
+    test_check(scene_set_detail(&scene, node, &bad) == SCENE_ERR_ARG, "NaN wind response");
+    bad.wind_response = -1;
+    test_check(scene_set_detail(&scene, node, &bad) == SCENE_ERR_ARG, "negative wind response");
+    bad = detail;
+    bad.radius_m = 0;
+    test_check(scene_set_detail(&scene, node, &bad) == SCENE_ERR_ARG, "zero detail radius");
+    bad.radius_m = INFINITY;
+    test_check(scene_set_detail(&scene, node, &bad) == SCENE_ERR_ARG, "infinite detail radius");
+    bad = detail;
+    bad.max_error_px = FLT_MAX;
+    test_check(scene_set_detail(&scene, node, &bad) == SCENE_ERR_ARG, "error threshold overflow");
+    bad = detail;
+    bad.levels[1].slot = bad.levels[0].slot;
+    test_check(scene_set_detail(&scene, node, &bad) == SCENE_ERR_ARG, "repeated cache slot");
+    test_check(scene.nodes[node].detail == &detail, "invalid ladder preserves previous detail");
+}
+
+static void test_scene_slots(scene_t *scene, size_t node, scene_detail_t detail)
+{
+    mesh_cache_t cache = *detail.cache;
+    detail.cache = &cache;
+    cache.slots = NULL;
+    test_check(scene_set_detail(scene, node, &detail) == SCENE_ERR_ARG, "missing cache slots");
+    mesh_slot_t slot = {0};
+    cache.slots = &slot;
+    cache.count = 0;
+    detail.count = 1;
+    test_check(scene_set_detail(scene, node, &detail) == SCENE_ERR_ARG, "empty cache table");
+    cache.count = 1;
+    detail.count = 0;
+    test_check(scene_set_detail(scene, node, &detail) == SCENE_ERR_ARG, "empty cached ladder");
+}
+
+static void test_scene_coarse(scene_t *scene, size_t node, const scene_detail_t *detail)
+{
+    test_check(scene_set_detail(scene, node, detail) == SCENE_ERR_ARG, "drawable comes first");
+    const struct {
+        mesh_t mesh;
+        const char *label;
+    } cases[] = {
+        {{.index_count = 3, .radius_m = 1}, "coarse mesh missing handle"},
+        {{.vao = 1, .index_count = 0, .radius_m = 1}, "coarse mesh missing indices"},
+        {{.vao = 1, .index_count = 3, .radius_m = NAN}, "coarse mesh NaN radius"},
+        {{.vao = 1, .index_count = 3, .radius_m = -1}, "coarse mesh negative radius"},
+        {{.vao = 1, .index_count = 3, .radius_m = 2}, "coarse mesh exceeds detail radius"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        test_check(scene_set_drawable(scene, node, cases[i].mesh, (texture_t){0}) == SCENE_OK &&
+                   scene_set_detail(scene, node, detail) == SCENE_ERR_ARG &&
+                   !scene->nodes[node].detail, cases[i].label);
+    }
 }
 
 static void test_scene_normal(void)
@@ -157,6 +248,43 @@ static void test_scene_errors(void)
     test_check(scene_world_position(NULL, &out, first) == SCENE_ERR_ARG, "world null scene");
 }
 
+static void test_scene_presentation(void)
+{
+    static scene_t scene;
+    static scene_t view;
+    nn_ref_t root = {0};
+    vec3_t point = vec_make(1, 2, -3);
+    vec3_t world;
+    size_t slot = NN_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &slot, vec_make(1, 0, 0)) &&
+                    scene_interpolate(&scene, &view, 0) == SCENE_OK &&
+                    scene_present_root(&view, &root, point) == SCENE_OK,
+                    "append independent presentation root"))
+        return;
+    nn_ref_t first = root;
+    test_check(scene.count == 1 && view.count == 2 && root.slot == 1 &&
+               scene_resolve_ref(&scene, &slot, root) == SCENE_ERR_STALE &&
+               scene_world_position(&view, &world, root.slot) == SCENE_OK &&
+               test_near_vec(world, point), "presentation root is ready without a scene update");
+    test_check(scene_present_root(&view, &root, point) == SCENE_ERR_ARG && view.count == 2,
+               "cannot insert one presentation root twice");
+    test_check(scene_interpolate(&scene, &view, 1) == SCENE_OK &&
+               scene_resolve_ref(&view, &slot, first) == SCENE_ERR_STALE &&
+               scene_present_root(&view, &root, vec_zero()) == SCENE_OK &&
+               scene_resolve_ref(&view, &slot, first) == SCENE_OK && slot == root.slot,
+               "a fresh display copy reuses the decoration identity");
+    test_check(test_add_root(&scene, &slot, point) &&
+               scene_interpolate(&scene, &view, 1) == SCENE_OK &&
+               scene_present_root(&view, &root, point) == SCENE_OK &&
+               root.generation != first.generation && root.slot == 2 &&
+               scene_resolve_ref(&view, &slot, first) == SCENE_ERR_STALE,
+               "a new simulation node displaces the decoration safely");
+    test_check(scene_present_root(NULL, &root, point) == SCENE_ERR_ARG &&
+               scene_present_root(&view, NULL, point) == SCENE_ERR_ARG && view.count == 3,
+               "presentation requires a graph and a reference");
+}
+
 static void test_scene_capacity(void)
 {
     scene_t scene;
@@ -171,6 +299,10 @@ static void test_scene_capacity(void)
     }
     test_check(added == (size_t)SCENE_MAX_NODES, "scene fills to capacity");
     test_check(scene_add(&scene, &node, NN_NONE) == SCENE_ERR_FULL, "scene full");
+    nn_ref_t root = NN_REF_NONE;
+    test_check(scene_present_root(&scene, &root, vec_zero()) == SCENE_ERR_FULL &&
+               nn_ref_is_none(root) && scene.count == SCENE_MAX_NODES,
+               "a full presentation preserves the reference and scene");
 }
 
 static void test_scene_reuse(void)

@@ -1,19 +1,24 @@
-/* grass.c: six triangles and a small tapered alpha mask. No external assets. */
+/* grass.c: crossed cards and a small tapered alpha mask. No external assets. */
 
 #include <assert.h>
+#include <math.h>
 #include <string.h>
 
 #include "gl.h"
 #include "nn3d/grass.h"
+#include "nn3d/mat.h"
 #include "nn3d/mesh_gpu.h"
 
 enum {
+    GRASS_CARD_VERTICES = 4,
+    GRASS_CARD_INDICES = 6,
     GRASS_SIDE = 8,
     GRASS_RGBA = 4,
     GRASS_ALPHA = GRASS_RGBA - 1
 };
 
 const float GRASS_CUTOFF = 0.45f;
+static const float GRASS_HALF = 0.5f;
 
 /* Creates a clamped texture with mipmaps. The first row meets ground level. */
 static bool grass_texture(texture_t *out);
@@ -51,6 +56,39 @@ render_status_t grass_init(grass_t *grass)
         grass_deinit(grass);
         return RENDER_ERR_GL;
     }
+    return RENDER_OK;
+}
+
+render_status_t grass_upload_cards(mesh_t *out, size_t *out_bytes, size_t count)
+{
+    if (!out || !out_bytes || !count || count > GRASS_MAX_CARDS)
+        return RENDER_ERR_ARG;
+    mesh_vertex_t vertices[GRASS_MAX_CARDS * GRASS_CARD_VERTICES];
+    uint32_t indices[GRASS_MAX_CARDS * GRASS_CARD_INDICES];
+    static const uint32_t corners[] = {0, 1, 2, 0, 2, 3};
+    static const float uv[][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    for (uint32_t i = 0; i < count; ++i) {
+        float yaw = MAT_PI * (float)i / ((float)count * GRASS_HALF);
+        float c = cosf(yaw);
+        float s = sinf(yaw);
+        uint32_t base = i * GRASS_CARD_VERTICES;
+        for (size_t j = 0; j < GRASS_CARD_VERTICES; ++j) {
+            float x = uv[j][0] - GRASS_HALF;
+            vertices[base + j] = (mesh_vertex_t){
+                .px = c * x, .py = uv[j][1], .pz = -s * x,
+                .nx = s, .nz = c, .u = uv[j][0], .v = uv[j][1]
+            };
+        }
+        for (size_t j = 0; j < GRASS_CARD_INDICES; ++j)
+            indices[i * GRASS_CARD_INDICES + j] = base + corners[j];
+    }
+    mesh_cpu_t cpu = {
+        .vertices = vertices, .indices = indices,
+        .vertex_count = count * GRASS_CARD_VERTICES, .index_count = count * GRASS_CARD_INDICES
+    };
+    if (mesh_upload(out, &cpu) != MESH_OK)
+        return RENDER_ERR_GL;
+    *out_bytes = cpu.vertex_count * sizeof(*vertices) + cpu.index_count * sizeof(*indices);
     return RENDER_OK;
 }
 

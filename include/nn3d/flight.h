@@ -55,16 +55,19 @@ typedef struct {
 } flight_tuning_t;
 
 /* One frame of input. Turn, tilt, lift and throttle range from -1 to 1 and brake from
- * 0 to 1. The look angles are this frame's whole change, positive left and up. */
+ * 0 to 1. The look angles are this frame's whole change, positive left and up.
+ * Set frame_s to bank at the corresponding rate. Zero treats the look as a single step. */
 typedef struct {
     float turn;
     float tilt;
     float lift;
     float throttle;
     float brake;
-    bool boost;
+    bool boost;            /* Held for every step. */
     float look_yaw_rad;
     float look_pitch_rad;
+    float frame_s;
+    bool boost_pressed;    /* An edge for the next step only. */
 } flight_command_t;
 
 /* Motion uses the engine's yaw and pitch. Positive roll banks into a left turn. */
@@ -93,7 +96,8 @@ typedef struct {
     flight_cfg_t cfg;
     flight_state_t state;
     flight_command_t command; /* Input for the next step. */
-    flight_command_t held;    /* The latest frame's input without its look. */
+    flight_command_t held;    /* The latest frame's input without its angles or edge. */
+    double look_yaw_rad_s;    /* Bank from the look rate through all steps of the frame. */
     bool pending;             /* A frame has arrived since the last step. */
 } flight_t;
 
@@ -111,8 +115,8 @@ void flight_reset(flight_t *flight);
 flight_command_t flight_read(const flight_t *flight, const input_t *input, float frame_s);
 
 /* Hand over one frame of input. Call once per frame before its steps. A tap survives frames
- * without a step, and their look angles add up. The first step then applies the whole look.
- * NULL or a command out of range returns ERR_ARG without a change. */
+ * without a step, and their look angles and durations add up. The first step applies the
+ * whole look. NULL, an invalid command or overflow returns ERR_ARG without a change. */
 flight_status_t flight_latch(flight_t *flight, const flight_command_t *command);
 
 /* Advance by the game's fixed step and optionally report the travelled line for course

@@ -39,6 +39,8 @@ static bool join_server(uint16_t port);
 static bool pressure(net_t *server, net_peer_t peer);
 /* Runs a localhost echo fixture for an independent client or a browser. */
 static int serve(const char *origin, size_t max_peers_per_address);
+/* Retry only an unqueued echo. A slow reader can back up both sides of the proxy. */
+static bool serve_echo(net_t *server, const net_event_t *event);
 /* Yields for actual TCP progress between polls. */
 static void pause_poll(void);
 
@@ -79,6 +81,7 @@ static bool round_trip(net_carrier_t carrier, const char *host)
     bool ok = net_listen(&server, &port, &config) == NET_OK;
     config.port = port;
     ok = ok && net_connect(&client, &config) == NET_OK;
+    ok = ok && !net_is_wss(client) && !net_is_wss(server);
     echo_t echo = {0};
     for (size_t n = 0; n < TEST_POLLS && ok && !echo.client_closed; n++) {
         ok = echo_client(&echo, client) && echo_server(&echo, server);
@@ -210,13 +213,26 @@ static int serve(const char *origin, size_t max_peers_per_address)
                 puts(ok ? "backpressure observed" : "backpressure missing");
                 fflush(stdout);
             } else
-                ok = net_send(server, event.peer, event.bytes, event.size) == NET_OK;
+                ok = serve_echo(server, &event);
         } else if (status != NET_OK && status != NET_EMPTY)
             ok = false;
-        pause_poll();
+        if (status == NET_EMPTY)
+            pause_poll();
     }
     net_destroy(server);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}
+
+static bool serve_echo(net_t *server, const net_event_t *event)
+{
+    assert(server && event && event->kind == NET_DATAGRAM);
+    for (size_t i = 0; i < TEST_POLLS; i++) {
+        net_status_t status = net_send(server, event->peer, event->bytes, event->size);
+        if (status != NET_DROPPED)
+            return status == NET_OK;
+        pause_poll();
+    }
+    return false;
 }
 
 static void pause_poll(void)
