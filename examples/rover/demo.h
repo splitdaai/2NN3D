@@ -195,9 +195,10 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host);
 void demo_deinit(demo_t *demo);
 
 /* Loads the preview meshes and cutout texture once. A thin package omits the finest mesh.
+ * In streaming mode load just the slats. The stream owns its own pages.
  * An initialized demo owns all uploads until demo_deinit, including on load errors.
  * Fails with DEMO_ERR_ARG for missing state, DEMO_ERR_IO or DEMO_ERR_LIMIT for assets. */
-demo_status_t demo_load_detail(demo_t *demo, bool fine);
+demo_status_t demo_load_detail(demo_t *demo, bool fine, bool stream);
 
 /* Consumes this frame's input snapshot before the physics steps. */
 demo_status_t demo_begin_frame(demo_t *demo, float frame_s);

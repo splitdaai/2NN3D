@@ -1,0 +1,51 @@
+#ifndef NN_MESH_STREAM_H
+#define NN_MESH_STREAM_H
+
+#include "nn3d/render.h"
+
+typedef struct mesh_stream mesh_stream_t;
+
+/* One independently loadable geometry page. Use a local path on desktop or a
+ * same-origin URL relative to the worker on the web. A nonempty key selects
+ * one OBJ in an asset pack. NULL key selects a standalone OBJ. */
+typedef struct {
+    const char *path;
+    const char *key;
+} mesh_source_t;
+
+/* Work performed between draws, excluding driver overhead. A failed page keeps
+ * the coarser drawable available. A canceled decode is discarded before upload. */
+typedef struct {
+    mesh_status_t status;
+    size_t uploaded_bytes;
+    size_t evicted_bytes;
+    bool discarded;
+    bool pending;
+} mesh_stream_frame_t;
+
+/* Create a stream on the context thread. Copies sources into slots 0..count-1.
+ * Each stream has a single worker and at most one outstanding decode. Paths and
+ * keys including terminators must fit PATH_BYTES and ASSET_PACK_KEY_BYTES.
+ * The positive residency budget covers vertex and index payloads, not worker scratch.
+ * On any failure *out is NULL. */
+mesh_status_t mesh_stream_create(mesh_stream_t **out, const mesh_source_t *sources,
+                                  size_t count, size_t resident_bytes);
+
+/* Assign the borrowed cache to scene_detail_t.cache. Only the stream may write it.
+ * Return NULL for a NULL stream. Keep the stream alive for all borrowing draws. */
+const mesh_cache_t *mesh_stream_cache(const mesh_stream_t *stream);
+
+/* After a successful render_draw, call once with that draw's presentation scene and
+ * current context. Combine main and reflected requests, evict unneeded pages, upload
+ * at most one complete page within upload_bytes and issue at most one new read.
+ * A zero allowance pauses new reads. MESH_ERR_LIMIT retains the fallback until both
+ * budgets permit the full payload. Failed files retry after leaving and returning
+ * to demand. Inputs are borrowed for this call only. */
+mesh_stream_frame_t mesh_stream_step(mesh_stream_t *stream, const renderer_t *renderer,
+                                      const scene_t *scene, size_t upload_bytes);
+
+/* Stop the worker, discard pending work and release resident meshes on the original
+ * context thread. May wait for an active native file read. Safe on NULL. */
+void mesh_stream_destroy(mesh_stream_t *stream);
+
+#endif /* NN_MESH_STREAM_H */

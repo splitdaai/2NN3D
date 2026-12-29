@@ -219,6 +219,11 @@ Watch the base slide sideways during a gust. Each fixed step extracts root motio
 from the [two-joint glTF](assets/meshes/pennant.gltf) and moves the scene node once.
 The renderer blends the last two poses using the camera's frame alpha.
 
+Configure with `-DNN3D_ROVER_PENNANT_CROWD=ON` and rebuild Rover to add eight
+pennants farther along the course. **B** shows or pauses the whole line.
+These flags share 32 samples of the sway clip and draw together at staggered
+phases. Only the original flag casts a shadow and responds to **F2** gusts.
+
 ## Roof windsock
 
 Hold **W** to inflate the striped windsock, then strafe with **A** or **D**. The mouth
@@ -541,6 +546,28 @@ in a separate directory with `emcmake cmake -S . -B build-thin -DCMAKE_BUILD_TYP
 defaults to lean. Full still uses its own trim threshold but starts at trim (`cap=1`).
 Compare the four files `rover.html`, `rover.js`, `rover.wasm` and `rover.data` in both builds,
 then check actual transfer bytes with the same server compression and cache disabled.
+
+### Streamed mesh preview
+
+Run `./build/examples/rover/rover --lod=stream` on desktop. Press **Y** to toggle
+the preview. The 12-triangle box is always available. Visible crates can request
+a trim or fine mesh using a three-pixel screen error threshold. The preview allows
+32 KiB of uploads per frame and 44 KiB of resident optional geometry. The counters
+show what was drawn, including a coarser version while a page loads.
+
+For a dedicated browser package, activate Emscripten and run
+
+```sh
+emcmake cmake -S . -B build-stream -DCMAKE_BUILD_TYPE=Release -DNN3D_ROVER_STREAM=ON
+cmake --build build-stream --target rover
+python3 -m http.server 8765 --bind 127.0.0.1 --directory build-stream/examples/rover
+```
+
+Open [the near camera](http://127.0.0.1:8765/rover.html?lod=full&lod-frame=0).
+The stream build removes both optional meshes from `rover.data` and stages them
+in `assets/meshes` alongside the worker script in the package. The worker requests
+only visible detail. With `?lod=lean` requests stop at trim. Use a separate build
+directory for `NN3D_ROVER_THIN`, which omits the fine file entirely.
 
 ## Terrain pack
 

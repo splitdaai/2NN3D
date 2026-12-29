@@ -1,8 +1,10 @@
 /* pennant.c: one animated flag just off the start of the course. */
 
 #include <assert.h>
+#include <math.h>
 #include <string.h>
 
+#include "nn3d/crowd.h"
 #include "nn3d/gltf_gpu.h"
 #include "pennant.h"
 
@@ -10,6 +12,11 @@ enum {
     PENNANT_SWAY = 0,
     PENNANT_GUST = 1
 };
+
+#ifdef NN3D_ROVER_PENNANT_CROWD
+enum { PENNANT_SAMPLES = 32, PENNANT_LINE = 8 };
+static const float PENNANT_SPACING_M = 1.5f;
+#endif
 
 static const anim_fade_t PENNANT_FADE = {.duration_s = 0.6f, .curve = EASE_SMOOTHSTEP};
 
@@ -40,8 +47,13 @@ pennant_status_t pennant_toggle(pennant_t *flag, scene_t *scene, const char *pat
     if (status != SCENE_OK)
         return PENNANT_ERR_SCENE;
     /* The first frame after a pause may have no fixed step to refresh the endpoints. */
-    if (!flag->visible)
+    if (!flag->visible) {
         memcpy(flag->previous, flag->current, sizeof(flag->previous));
+#ifdef NN3D_ROVER_PENNANT_CROWD
+        flag->line_frame = fmodf(flag->line_frame + flag->line_delta, PENNANT_SAMPLES);
+        flag->line_delta = 0;
+#endif
+    }
     flag->visible = !flag->visible;
     return PENNANT_OK;
 }
@@ -84,6 +96,11 @@ pennant_status_t pennant_step(pennant_t *flag, scene_t *scene, float dt_s)
         if (status != ANIM_OK)
             return PENNANT_ERR_POSE;
     }
+#ifdef NN3D_ROVER_PENNANT_CROWD
+    const anim_clip_t *sway = gltf_asset_clip(flag->asset, PENNANT_SWAY);
+    flag->line_frame = fmodf(flag->line_frame + flag->line_delta, PENNANT_SAMPLES);
+    flag->line_delta = dt_s * (float)PENNANT_SAMPLES / sway->duration_s;
+#endif
     return pennant_move(flag, scene, motion.translation.x);
 }
 
@@ -106,6 +123,13 @@ pennant_status_t pennant_present(pennant_t *flag, render_pass_t *pass, float alp
     status = anim_build_palette(clip->skeleton, palette, frame);
     if (status != ANIM_OK)
         return PENNANT_ERR_POSE;
+#ifdef NN3D_ROVER_PENNANT_CROWD
+    float clock = flag->line_frame + alpha * flag->line_delta;
+    if (pass->crowd_count || crowd_seek(flag->line, clock) != CROWD_OK)
+        return PENNANT_ERR_POSE;
+    pass->crowds = &flag->line;
+    pass->crowd_count = 1;
+#endif
     pass->skins = &flag->skin;
     pass->skin_count = 1;
     return PENNANT_OK;
@@ -115,6 +139,9 @@ void pennant_deinit(pennant_t *flag)
 {
     if (!flag)
         return;
+#ifdef NN3D_ROVER_PENNANT_CROWD
+    crowd_destroy(flag->line);
+#endif
     gltf_gpu_destroy(flag->gpu);
     gltf_asset_destroy(flag->asset);
     *flag = (pennant_t){0};
@@ -187,3 +214,46 @@ static pennant_status_t pennant_move(pennant_t *flag, scene_t *scene, float dx_m
     flag->offset_m = offset_m;
     return PENNANT_OK;
 }
+
+#ifdef NN3D_ROVER_PENNANT_CROWD
+pennant_status_t pennant_add_line(pennant_t *flag, const scene_t *scene, const terrain_t *ground)
+{
+    size_t slot = NN_NONE;
+    if (!flag || flag->line || !ground ||
+        scene_resolve_ref(scene, &slot, flag->skin.node) != SCENE_OK)
+        return PENNANT_ERR_ARG;
+    const scene_node_t *node = &scene->nodes[slot];
+    const anim_clip_t *clip = gltf_asset_clip(flag->asset, PENNANT_SWAY);
+    if (!clip || clip->duration_s <= 0)
+        return PENNANT_ERR_ASSET;
+    mat4_t atlas[PENNANT_SAMPLES * PENNANT_JOINTS], model[PENNANT_JOINTS];
+    anim_local_t local[PENNANT_JOINTS];
+    anim_pose_t pose = {.items = local, .count = PENNANT_JOINTS};
+    for (size_t i = 0; i < PENNANT_SAMPLES; ++i) {
+        float t = clip->duration_s * (float)i / (float)PENNANT_SAMPLES;
+        anim_palette_t out = {model, atlas + i * PENNANT_JOINTS, PENNANT_JOINTS};
+        if (anim_sample(clip, pose, t, true) != ANIM_OK ||
+            anim_build_palette(clip->skeleton, out, local) != ANIM_OK)
+            return PENNANT_ERR_POSE;
+    }
+    crowd_actor_t line[PENNANT_LINE] = {0};
+    for (size_t i = 0; i < PENNANT_LINE; ++i) {
+        vec3_t p = flag->base;
+        p.z -= PENNANT_SPACING_M * (float)(i + 1);
+        if (terrain_surface_height(ground, &p.y, p.x, p.z) != TERRAIN_OK)
+            return PENNANT_ERR_SCENE;
+        line[i].root = (instance_t){.position = p, .tint = node->material.tint, .scale = 1};
+        line[i].phase = (float)(i * PENNANT_SAMPLES) / (float)PENNANT_LINE;
+    }
+    crowd_desc_t desc = {.mesh = node->mesh, .albedo = node->texture,
+                         .matrices = atlas, .matrix_count = PENNANT_SAMPLES * PENNANT_JOINTS};
+    crowd_t *group = NULL;
+    if (crowd_create(&group, desc) != CROWD_OK ||
+        crowd_set_actors(group, line, PENNANT_LINE) != CROWD_OK) {
+        crowd_destroy(group);
+        return PENNANT_ERR_UPLOAD;
+    }
+    flag->line = group;
+    return PENNANT_OK;
+}
+#endif

@@ -14,7 +14,8 @@ typedef enum {
     MESH_ERR_ALLOC = -3,
     MESH_ERR_LIMIT = -4,
     MESH_ERR_PARSE = -5,
-    MESH_ERR_GL = -6
+    MESH_ERR_GL = -6,
+    MESH_ERR_WORKER = -7
 } mesh_status_t;
 
 /* Non-owning GPU handle. This header only names it, so headless code can
@@ -27,6 +28,7 @@ typedef struct {
     float radius_m; /* Local bounding sphere centred on the mesh origin. */
     uint32_t skin_vbo; /* Optional four-influence stream, separate from rigid vertices. */
     size_t joint_count;
+    bool sequential; /* The element stream is exactly 0, 1, ... index_count-1. */
 } mesh_t;
 
 /* Unit tangent and sign. Bitangent = w * cross(unit normal, xyz). */

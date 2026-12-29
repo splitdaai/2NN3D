@@ -43,6 +43,9 @@ static void test_perf_history(void);
 /* Verifies the two middle ranks, strict hitch threshold and oldest-slot eviction. */
 static void test_perf_wrap(void);
 
+/* Keep time and work from the same frame when the worst duration is duplicated. */
+static void test_perf_inspect(void);
+
 /* Checks scope ordering, repeated fixed steps and retention of per-frame measurements. */
 static void test_perf_scopes(void);
 
@@ -84,6 +87,7 @@ void test_perf_run(void)
 {
     test_perf_history();
     test_perf_wrap();
+    test_perf_inspect();
     test_perf_scopes();
     test_perf_overlay();
     test_perf_partial_overlay();
@@ -128,6 +132,29 @@ static void test_perf_wrap(void)
                test_perf_sample(&perf, 4), "hitch threshold history");
     test_check(perf_summarize(&perf, &stats) == PERF_OK && stats.hitches == 0,
                "equal to threshold is not a hitch");
+}
+
+static void test_perf_inspect(void)
+{
+    perf_t perf = {0};
+    perf_summary_t stats = {0};
+    test_check(perf_init(&perf, 20, 2) == PERF_OK, "inspection window");
+    test_check(test_perf_sample(&perf, 1000), "discarded startup spike");
+    for (size_t i = 1; i <= 20; ++i)
+        test_check(test_perf_sample(&perf, i), "ordered samples");
+    test_check(perf_summarize(&perf, &stats) == PERF_OK && stats.p95_ns == 19 &&
+               stats.worst_ns == 20 && stats.worst_index == 19, "nearest-rank p95");
+    perf_render_t draw = {.hud_bytes = 90, .draw_calls = 5, .stream_bytes = 32};
+    test_check(perf_frame_begin(&perf, 1) == PERF_OK &&
+               perf_scope_begin(&perf, PERF_RENDER, 2) == PERF_OK &&
+               perf_scope_end(&perf, PERF_RENDER, 30) == PERF_OK &&
+               perf_frame_end(&perf, 31, 2, draw) == PERF_OK &&
+               test_perf_sample(&perf, 30) && test_perf_sample(&perf, 0), "tied worst frames");
+    test_check(perf_summarize(&perf, &stats) == PERF_OK && stats.worst_index == 17 &&
+               stats.p95_ns == 30 && stats.worst.scope_ns[PERF_RENDER] == 28 &&
+               stats.worst.render.hud_bytes == 90 && stats.worst.render.draw_calls == 5 &&
+               stats.worst.render.stream_bytes == 32 && stats.latest.total_ns == 0,
+               "earliest slow frame retains its own scope and counter data across wrap");
 }
 
 static void test_perf_scopes(void)

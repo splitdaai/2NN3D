@@ -10,7 +10,9 @@ The renderer and the pilot read the same route.
 ## Meshes
 
 [hull.obj](meshes/hull.obj) contains the arrowhead hull with two-sided winglets.
-[rail.obj](meshes/rail.obj) is a cube scaled to form the gate rails and hull band.
+[rail.obj](meshes/rail.obj) is a cube scaled to form the gate rails and windsock bands.
+At load time the course batches eight rails into one mesh shared by the six gates.
+Each gate uses its own route centre and facing. The windsock bands move independently.
 
 The six gate positions and both meshes
 come from [splitdaai's original Spaceship example](https://github.com/splitdaai/2NN3D/blob/46819b86c1324f5e4cf8b1601e62fb745bc74967/examples/spaceship/course.c#L8-L24).
@@ -21,6 +23,16 @@ They use the [project MIT licence](../../../LICENSE).
 [grayscale.frag](grayscale.frag) contains Alex Lewis's
 [Rover luminance shader](https://github.com/StealthDobie/2NN3D/commit/5fa50ab3b039a97b9e5dd92dd1ef9fd4314c4086)
 under the [project MIT licence](../../../LICENSE). Spaceship loads it for `--grayscale`.
+
+## Desktop preview
+
+[hull.material](hull.material) uses nine whitespace-separated numbers for the linear tint
+RGB, emissive RGB, emission strength, metallic and roughness. Metallic and roughness range
+from 0 to 1. The other values must be finite and nonnegative.
+[preview.frag](preview.frag) copies the scene unchanged. Its active uniforms can include
+`float u_time` and `vec2 u_resolution` alongside the required `sampler2D u_scene`. Write
+to `out vec4 f_color` and omit the GLSL version line. Both files were created for this
+example under the [project MIT licence](../../../LICENSE).
 
 ## Camera cue
 

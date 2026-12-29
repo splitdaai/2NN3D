@@ -2,7 +2,9 @@
 
 #include <float.h>
 #include <math.h>
+#include <string.h>
 
+#include "nn3d/reload.h"
 #include "test.h"
 
 static const float SCENE_QUARTER_TURN_RAD = 1.57079633f;
@@ -11,6 +13,24 @@ typedef struct {
     scene_material_t material;
     const char *label;
 } scene_bad_material_t;
+
+/* Verify work counts for a static forest, an edited leaf and propagated root motion. */
+static void test_scene_changed(void);
+
+/* Reparent and fill holes after deleting a dirty leaf. Compare with a full refresh. */
+static void test_scene_changed_links(void);
+
+/* Reuse matrices only when neither interpolation nor an ancestor changes them. */
+static void test_scene_changed_view(void);
+
+/* Keep fixed-step endpoints, affine manual roots, descendants and identities aligned. */
+static void test_scene_rebase(void);
+
+/* An invalid late root must not move earlier roots, the origin or pending edits. */
+static void test_scene_rebase_errors(void);
+
+/* Bad live edits must not replace the material used by the current frame. */
+static void test_scene_reload(void);
 
 /* A child's world position is its parent's plus its own offset. */
 static void test_scene_parenting(void);
@@ -50,6 +70,12 @@ static void test_scene_slots(scene_t *scene, size_t node, scene_detail_t detail)
 
 void test_scene_run(void)
 {
+    test_scene_changed();
+    test_scene_changed_links();
+    test_scene_changed_view();
+    test_scene_rebase();
+    test_scene_rebase_errors();
+    test_scene_reload();
     test_scene_normal();
     test_scene_reference();
     test_scene_parenting();
@@ -59,6 +85,25 @@ void test_scene_run(void)
     test_scene_presentation();
     test_scene_reuse();
     test_scene_detail();
+}
+
+static void test_scene_reload(void)
+{
+    scene_material_t material = {0};
+    test_check(reload_material(&material, "1 2 3\r\n0 1 0\n2 0.5 0.75\n") == RELOAD_OK &&
+               material.tint.z == 3 && material.emissive.y == 1 &&
+               material.emissive_strength == 2 && material.metallic == 0.5f &&
+               material.roughness == 0.75f,
+               "material preview decodes RGBs and physical factors");
+    const char *bad[] = {
+        "", "2 0 0 0 0 0 0 0", "2 0 0 0 0 0 0 0 0 extra", "2+0 0 0 0 0 0 0 0",
+        "2 0 0 0 0 0 0 0 nan", "2 0 0 0 0 0 0 -1 0", "2 0 0 1e38 0 0 10 1 1",
+        "2 0 0 0 0 0 0 1 1.01", "2 1e100 0 0 0 0 0 1 1"
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+        test_check(reload_material(&material, bad[i]) == RELOAD_ERR_MATERIAL &&
+                   material.tint.z == 3 && material.roughness == 0.75f,
+                   "invalid edit preserves the previous material");
 }
 
 static void test_scene_detail(void)
@@ -374,4 +419,168 @@ static void test_scene_reference(void)
     test_check(scene_add(&scene, &slot, NN_NONE) == SCENE_OK, "add after reset");
     test_check(scene_resolve_ref(&scene, &resolved, ref) == SCENE_ERR_STALE &&
                resolved == NN_NONE, "reset invalidates node without changing output");
+}
+
+static void test_scene_changed(void)
+{
+    static scene_t scene;
+    size_t root = NN_NONE;
+    size_t branch = NN_NONE;
+    size_t leaf = NN_NONE;
+    size_t spare = NN_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &root, vec_up()) &&
+                    scene_add(&scene, &branch, root) == SCENE_OK &&
+                    scene_add(&scene, &leaf, branch) == SCENE_OK, "tracked hierarchy"))
+        return;
+    while (scene.count < SCENE_MAX_NODES) {
+        if (!test_check(test_add_root(&scene, &spare, vec_up()), "static root"))
+            return;
+    }
+    test_check(scene_update_changed(&scene) == SCENE_MAX_NODES &&
+               scene_update_changed(&scene) == 0, "clean scene has no transform work");
+    scene_set_position(&scene, root, vec_up());
+    scene_set_rotation(&scene, leaf, quat_identity());
+    scene_set_visible(&scene, leaf, true);
+    test_check(scene_update_changed(&scene) == 0, "same pose and visibility do no matrix work");
+    scene_set_local(&scene, leaf, mat_translate(vec_make(1, 0, 0)));
+    test_check(scene_update_changed(&scene) == 1, "single manual leaf rebuilt");
+    scene_set_position(&scene, root, vec_make(2, 0, 0));
+    scene_set_scale(&scene, branch, vec_make(3, 1, 1));
+    test_check(scene_update_changed(&scene) == 3 &&
+               mat_translation(scene.nodes[leaf].world).x == 5, "only moving subtree rebuilt");
+    scene_set_pose(&scene, leaf, SCENE_POSE_TRS);
+    test_check(scene_update_changed(&scene) == 1 &&
+               mat_translation(scene.nodes[leaf].world).x == 2, "leave manual pose");
+    scene.nodes[root].position.x = 7;
+    scene_update(&scene);
+    test_check(scene_update_changed(&scene) == 0 &&
+               mat_translation(scene.nodes[leaf].world).x == 7, "raw edits refresh cache");
+}
+
+static void test_scene_changed_links(void)
+{
+    static scene_t scene;
+    size_t a = NN_NONE;
+    size_t b = NN_NONE;
+    size_t child = NN_NONE;
+    size_t leaf = NN_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &a, vec_up()) &&
+                    test_add_root(&scene, &b, vec_make(2, 0, 0)) &&
+                    scene_add(&scene, &child, a) == SCENE_OK &&
+                    scene_add(&scene, &leaf, child) == SCENE_OK, "editable hierarchy"))
+        return;
+    scene_update(&scene);
+    scene_set_position(&scene, a, vec_make(5, 0, 0));
+    if (!test_check(scene_set_parent(&scene, child, b) == SCENE_OK &&
+                    scene_remove(&scene, a) == SCENE_OK &&
+                    scene_update_changed(&scene) == 2 &&
+                    mat_translation(scene.nodes[leaf].world).x == 2, "hole after reparenting"))
+        return;
+    size_t replacement = NN_NONE;
+    if (!test_check(test_add_root(&scene, &replacement, vec_up()) && replacement == a &&
+                    scene_update_changed(&scene) == 1, "dirty replacement in first slot"))
+        return;
+    scene_set_parent(&scene, child, replacement);
+    scene_set_position(&scene, replacement, vec_make(0, 0, 9));
+    test_check(scene_update_changed(&scene) == 3, "replacement precedes its subtree");
+    mat4_t incremental = scene.nodes[leaf].world;
+    scene_update(&scene);
+    test_check(!memcmp(&incremental, &scene.nodes[leaf].world, sizeof(incremental)),
+               "tracked world matches exhaustive traversal");
+}
+
+static void test_scene_changed_view(void)
+{
+    static scene_t scene;
+    static scene_t view;
+    static scene_t full;
+    size_t root = NN_NONE;
+    size_t child = NN_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &root, vec_up()) &&
+                    scene_add(&scene, &child, root) == SCENE_OK, "interpolation hierarchy"))
+        return;
+    scene_set_position(&scene, child, vec_up());
+    scene_snapshot(&scene);
+    scene_set_position(&scene, root, vec_make(5, 10, 3));
+    scene_set_euler(&scene, root, vec_make(0, SCENE_QUARTER_TURN_RAD, 0));
+    for (size_t i = 0; i < 2; ++i) {
+        if (i)
+            scene_update_changed(&scene);
+        test_check(scene_interpolate_changed(&scene, &view, 0.25f) == SCENE_OK &&
+                   scene_interpolate(&scene, &full, 0.25f) == SCENE_OK &&
+                   !memcmp(&view.nodes[child].world, &full.nodes[child].world, sizeof(mat4_t)) &&
+                   scene_update_changed(&view) == 0, "pending or clean inherited interpolation");
+    }
+    nn_ref_t decoration = NN_REF_NONE;
+    if (!test_check(scene_present_root(&view, &decoration, vec_zero()) == SCENE_OK &&
+                    scene_set_position(&view, decoration.slot, vec_up()) == SCENE_OK,
+                    "tracked presentation root"))
+        return;
+    test_check(scene_update_changed(&view) == 1 &&
+               mat_translation(view.nodes[decoration.slot].world).y == 1, "move decoration");
+}
+
+static void test_scene_rebase(void)
+{
+    static scene_t scene;
+    static scene_t view;
+    const scene_point_t far = {1e12, -1e12, 1e12};
+    const scene_point_t point = {far.x + 0.125, far.y + 2, far.z - 1};
+    vec3_t pos = {0};
+    size_t root = NN_NONE;
+    size_t child = NN_NONE;
+    size_t manual = NN_NONE;
+    nn_ref_t ref = NN_REF_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK && scene_rebase(&scene, far) == SCENE_OK &&
+                    scene_to_local(&scene, &pos, point) == SCENE_OK && pos.x == 0.125f &&
+                    test_add_root(&scene, &root, pos) &&
+                    scene_add(&scene, &child, root) == SCENE_OK &&
+                    scene_capture_ref(&scene, &ref, child) == SCENE_OK &&
+                    test_add_root(&scene, &manual, vec_zero()), "large-world roots"))
+        return;
+    mat4_t basis = mat_replace_translation(mat_rotate_y(SCENE_QUARTER_TURN_RAD), pos);
+    scene_set_local(&scene, manual, basis);
+    scene_set_position(&scene, child, vec_up());
+    scene_snapshot(&scene);
+    scene_set_position(&scene, root, vec_make(2.125f, 2, -1));
+    scene_point_t next = {far.x + 1, far.y + 2, far.z - 1};
+    if (!test_check(scene_rebase(&scene, next) == SCENE_OK &&
+                    scene_interpolate_changed(&scene, &view, 0.5f) == SCENE_OK &&
+                    scene_resolve_ref(&view, &child, ref) == SCENE_OK, "rebased presentation"))
+        return;
+    scene_point_t actual = {0};
+    pos = mat_translation(view.nodes[child].world);
+    test_check(scene_to_absolute(&view, &actual, pos) == SCENE_OK &&
+               actual.x == point.x + 1 && actual.y == point.y + 1 && actual.z == point.z,
+               "absolute midpoint preserves child offset and both endpoints");
+    mat4_t expected = mat_replace_translation(basis, vec_make(-0.875f, 0, 0));
+    test_check(!memcmp(&scene.nodes[manual].world, &expected, sizeof(expected)) &&
+               scene_update_changed(&scene) == 0, "manual root preserves basis");
+}
+
+static void test_scene_rebase_errors(void)
+{
+    static scene_t scene;
+    static scene_t before;
+    size_t root = NN_NONE;
+    size_t last = NN_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK &&
+                    test_add_root(&scene, &root, vec_up()) &&
+                    test_add_root(&scene, &last, vec_make(FLT_MAX, 0, 0)), "overflow fixture"))
+        return;
+    before = scene;
+    vec3_t out = vec_up();
+    test_check(scene_rebase(&scene, (scene_point_t){.y = NAN}) == SCENE_ERR_ARG &&
+               scene_rebase(&scene, (scene_point_t){.x = -FLT_MAX}) == SCENE_ERR_ARG &&
+               !memcmp(&scene, &before, sizeof(scene)), "invalid origin and late overflow atomic");
+    test_check(scene_to_local(&scene, &out, (scene_point_t){.y = DBL_MAX}) == SCENE_ERR_ARG &&
+               scene_to_local(&scene, &out, (scene_point_t){.z = NAN}) == SCENE_ERR_ARG &&
+               out.y == 1 && out.z == 0, "invalid absolute input preserves output");
+    scene_set_local(&scene, last, (mat4_t){0});
+    before = scene;
+    test_check(scene_rebase(&scene, (scene_point_t){.y = 1}) == SCENE_ERR_ARG &&
+               !memcmp(&scene, &before, sizeof(scene)), "projective manual root rejected");
 }

@@ -546,17 +546,17 @@ void demo_deinit(demo_t *demo)
     terrain_deinit(&demo->terrain);
 }
 
-demo_status_t demo_load_detail(demo_t *demo, bool fine)
+demo_status_t demo_load_detail(demo_t *demo, bool fine, bool stream)
 {
     if (!demo || !demo->host.asset_root || !mesh_is_live(demo->crate_mesh))
         return DEMO_ERR_ARG;
     demo_status_t status = DEMO_OK;
-    if (!mesh_is_live(demo->crate_trim))
+    if (!stream && !mesh_is_live(demo->crate_trim))
         status = demo_load_mesh(demo, &demo->crate_trim, "meshes/crate-trim.obj");
 #ifdef NN3D_ROVER_THIN
     (void)fine;
 #else
-    if (status == DEMO_OK && fine && !mesh_is_live(demo->crate_fine))
+    if (!stream && status == DEMO_OK && fine && !mesh_is_live(demo->crate_fine))
         status = demo_load_mesh(demo, &demo->crate_fine, "meshes/crate-fine.obj");
 #endif
     if (status == DEMO_OK && !texture_is_live(demo->crate_slats))
@@ -1380,6 +1380,10 @@ static demo_status_t demo_apply_pennant_edge(demo_t *demo, const input_t *in)
     DEMO_TRY(demo_path(demo, path, "meshes/pennant.gltf"));
     vec3_t base = demo_rest(demo, DEMO_PENNANT_X_M, DEMO_PENNANT_Z_M, 0);
     pennant_status_t flag = pennant_toggle(&demo->pennant, demo->host.scene, path, base);
+#ifdef NN3D_ROVER_PENNANT_CROWD
+    if (flag == PENNANT_OK && !demo->pennant.line)
+        flag = pennant_add_line(&demo->pennant, demo->host.scene, &demo->terrain);
+#endif
     if (flag == PENNANT_ERR_ASSET || flag == PENNANT_ERR_UPLOAD)
         return DEMO_ERR_IO;
     if (flag != PENNANT_OK && flag != PENNANT_ERR_CAPACITY)

@@ -14,6 +14,7 @@
 #endif
 #include "nn3d/id.h"
 #include "nn3d/menu.h"
+#include "nn3d/mesh_stream.h"
 #include "nn3d/path.h"
 #include "nn3d/preferences.h"
 #include "nn3d/render.h"
@@ -108,6 +109,8 @@ typedef struct {
     scene_t scene;
     scene_t presentation;
     scene_detail_t crate_detail; /* Borrowed by presentation only. */
+    mesh_stream_t *pages;
+    bool stream_lod;
     bool lean_lod;
     float render_alpha;
     quality_t quality;

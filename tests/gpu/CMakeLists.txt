@@ -2,9 +2,12 @@ add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output
     queue.c day.c field.c instances.c material.c mapped.c bar.c lights.c indirect.c timer.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
-target_sources(nn3d_gpu_test PRIVATE texture_memory.c appearance.c planar.c)
+target_sources(nn3d_gpu_test PRIVATE texture_memory.c appearance.c planar.c reload.c temporal.c
+               crowd.c)
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
+list(APPEND fixtures assets/red.material assets/swap.frag assets/wrong.frag assets/copy.frag)
+list(APPEND fixtures assets/green.material assets/block.obj)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
 set(mapped "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/mapped.gltf")
 set(strip "${CMAKE_CURRENT_SOURCE_DIR}/../assets/SimpleSkin")
@@ -41,6 +44,10 @@ if(EMSCRIPTEN)
     target_link_options(nn3d_gpu_test PRIVATE -sSTACK_OVERFLOW_CHECK=2 "--shell-file=${shell}"
         "--preload-file=${CMAKE_CURRENT_BINARY_DIR}/assets@/assets")
 else()
+    target_sources(nn3d_gpu_test PRIVATE stream.c)
+    string(REPEAT "x" 400 long_line)
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:nn3d_gpu_test>/overlong.obj"
+        CONTENT "${long_line}\n")
     nn3d_stage_assets(nn3d_gpu_test nn3d_gpu_assets
         "${block}" "${triangle}" "${mapped}" "${toy}" "${strip}")
     add_test(NAME nn3d_gpu_test COMMAND nn3d_gpu_test)

@@ -325,6 +325,9 @@ static texture_status_t texture_upload_2d(texture_t *out_texture, texture_rgba8_
     texture_upload_image(GL_TEXTURE_2D, image, space);
     glGenerateMipmap(GL_TEXTURE_2D);
     texture_set_repeat(GL_TEXTURE_2D);
+    static const uint8_t white[TEXTURE_CHANNELS] = {255, 255, 255, 255};
+    out_texture->solid_white = image.width_px == 1 && image.height_px == 1 &&
+                                memcmp(image.pixels, white, sizeof(white)) == 0;
     return TEXTURE_OK;
 }
 

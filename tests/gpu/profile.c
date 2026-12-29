@@ -90,7 +90,7 @@ static gpu_status_t gpu_measured_scene(game_t *game)
     if (stats.stages_requested != (timing == GPU_STAGE_TIMES))
         return GPU_ERR_PICTURE;
     if (stats.draw_calls != 6 || stats.triangles != 50 || stats.program_binds != 4 ||
-        stats.texture_binds != binds)
+        stats.texture_binds != binds || stats.hud_draws || stats.hud_bytes)
         return GPU_ERR_PICTURE;
     return GPU_OK;
 }
@@ -112,6 +112,10 @@ static gpu_status_t gpu_show_overlay(game_t *game)
         return GPU_ERR_RENDER;
     if (render_draw_hud_batch(&game->renderer, GPU_VIEW, &text, GPU_TEXT.color) != RENDER_OK)
         return GPU_ERR_RENDER;
+    const perf_render_t *stats = &game->renderer.stats;
+    if (stats->hud_draws != 2 ||
+        stats->hud_bytes != (text.count + HUD_RECT_VERTICES) * sizeof(*text.vertices))
+        return GPU_ERR_PICTURE;
     return GPU_OK;
 }
 

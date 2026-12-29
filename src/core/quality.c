@@ -12,6 +12,7 @@ enum {
     QUALITY_SETTLE_FRAMES = 24,
     QUALITY_CADENCE_FRAMES = 48,
     QUALITY_CADENCE_GAP_FRAMES = 6,
+    QUALITY_MIN_PERCENT = 50,
     QUALITY_PERCENT = 100
 };
 
@@ -54,6 +55,16 @@ static quality_level_t quality_sample_cadence(quality_t *quality, uint64_t caden
 
 /* Record one frame interval. Returns true when a full window misses the target. */
 static bool quality_cadence_missed(quality_t *quality, uint64_t cadence_ns);
+
+int32_t quality_scene_pixels(int32_t pixels, uint8_t percent)
+{
+    if (pixels <= 0 || (percent && (percent < QUALITY_MIN_PERCENT || percent > QUALITY_PERCENT)))
+        return 0;
+    if (!percent)
+        return pixels;
+    int64_t numerator = (int64_t)pixels * percent;
+    return (int32_t)((numerator + QUALITY_PERCENT - 1) / QUALITY_PERCENT);
+}
 
 quality_status_t quality_init(quality_t *quality, quality_cfg_t cfg)
 {

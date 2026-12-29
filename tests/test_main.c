@@ -76,6 +76,7 @@ bool test_add_root(scene_t *scene, size_t *out_node, vec3_t position)
 static void test_ground(const char *dir)
 {
     test_physics_run();
+    test_spatial_run();
     test_terrain_run(dir);
     test_wheel_run();
     test_windsock_run();

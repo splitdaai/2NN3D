@@ -8,6 +8,8 @@
 typedef struct {
     mesh_t hull;
     mesh_t rail;
+    mesh_t gate;
+    scene_material_t gate_material;
     texture_t white;
     spaceship_route_t route;
     windsock_t wind;

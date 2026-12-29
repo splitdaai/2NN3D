@@ -140,6 +140,9 @@ static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
     out_mesh->vbo = (uint32_t)vbo;
     out_mesh->ebo = (uint32_t)ebo;
     out_mesh->index_count = (int32_t)cpu->index_count;
+    out_mesh->sequential = cpu->index_count <= cpu->vertex_count;
+    for (size_t i = 0; out_mesh->sequential && i < cpu->index_count; ++i)
+        out_mesh->sequential = cpu->indices[i] == i;
     assert(out_mesh->index_count > 0);
     return MESH_OK;
 }
@@ -155,15 +158,20 @@ static mesh_status_t mesh_bind_skin(mesh_t *mesh, const anim_weights_t *weights,
     glBindVertexArray(mesh->vao);
     glBindBuffer(GL_ARRAY_BUFFER, name);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * sizeof(*weights)), weights, GL_STATIC_DRAW);
-    GLsizei stride = (GLsizei)sizeof(*weights);
+    mesh_bind_influences();
+    glBindVertexArray(0);
+    return MESH_OK;
+}
+
+void mesh_bind_influences(void)
+{
+    GLsizei stride = (GLsizei)sizeof(anim_weights_t);
     glEnableVertexAttribArray(MESH_ATTRIB_JOINTS);
     glVertexAttribPointer(MESH_ATTRIB_JOINTS, ANIM_INFLUENCES, GL_UNSIGNED_SHORT, GL_FALSE,
                           stride, (void *)offsetof(anim_weights_t, joints));
     glEnableVertexAttribArray(MESH_ATTRIB_WEIGHTS);
     glVertexAttribPointer(MESH_ATTRIB_WEIGHTS, ANIM_INFLUENCES, GL_FLOAT, GL_FALSE,
                           stride, (void *)offsetof(anim_weights_t, weights));
-    glBindVertexArray(0);
-    return MESH_OK;
 }
 
 static void mesh_delete_names(uint32_t vao, uint32_t vbo, uint32_t ebo)

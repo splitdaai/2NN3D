@@ -34,7 +34,15 @@ window_status_t window_create(window_t **out_window, window_cfg_t cfg);
 /* Closes the window. Safe on NULL. */
 void window_destroy(window_t *window);
 
-/* Drawable size in pixels. Writes 0 when the platform reports an empty surface. */
+/* Opt in to rebuilding WebGL resources in place. On loss (restored == false)
+ * discard old handles and keep CPU state. On restoration, reload the GPU assets
+ * and return true. A failed rebuild keeps drawing suspended and offers a reload.
+ * The callback and borrowed user data must outlive the window. Native is a no-op.
+ * Returns ERR_ARG for NULL window or callback, ERR_VIDEO on registration failure. */
+typedef bool (*window_context_fn)(void *user, bool restored);
+window_status_t window_watch_context(window_t *window, window_context_fn notify, void *user);
+
+/* Drawable size in pixels. Writes 0 for an empty surface or suspended context. */
 void window_drawable_size(const window_t *window, int32_t *out_width_px, int32_t *out_height_px);
 
 /* Returns drawable pixels per logical UI unit, or one when no scale is available. */

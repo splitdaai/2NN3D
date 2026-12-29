@@ -313,7 +313,7 @@ mat_status_t mat_normal(float *out_normal, size_t out_len, mat4_t model)
     MAT_TRY(mat_validate_normal(out_normal, out_len));
     mat_linear_t linear = mat_linear(model);
     float det = mat_linear_det(linear);
-    if (fabsf(det) < MAT_DET_MIN)
+    if (!isfinite(det) || fabsf(det) < MAT_DET_MIN)
         return MAT_ERR_DEGENERATE;
     mat_write_normal(out_normal, linear, det);
     return MAT_OK;

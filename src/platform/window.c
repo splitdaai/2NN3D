@@ -7,6 +7,11 @@
 
 #include <SDL3/SDL.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten/em_js.h>
+#include <emscripten/html5.h>
+#endif
+
 #include "nn3d/window.h"
 
 enum {
@@ -51,6 +56,12 @@ struct window {
     bool vsync;
     uint64_t last_swap_ns;
     uint64_t frame_budget_ns;
+#ifdef __EMSCRIPTEN__
+    const char *selector;
+    window_context_fn notify;
+    void *user;
+    bool suspended;
+#endif
 };
 
 static char window_error[WINDOW_ERROR_BYTES];
@@ -67,6 +78,34 @@ static void window_store_error(void);
 
 /* Sleeps out the rest of a fallback-rate frame. Only used without vsync. */
 static void window_pace(window_t *window);
+
+#ifdef __EMSCRIPTEN__
+/* Handle events between frames and opt in to browser restoration. */
+static bool window_context_event(int event, const void *reserved, void *user);
+
+/* Stop browser callbacks before SDL destroys the window. */
+static void window_unwatch_context(window_t *window);
+
+/* The lost canvas cannot draw a status message. Offer an explicit reload instead
+ * of restarting forever on devices unable to finish a restore. */
+EM_JS(void, window_context_notice, (const char *selector, int state), {
+    const canvas = document.querySelector(UTF8ToString(selector));
+    if (!canvas) return;
+    canvas.nn3dNotice?.remove();
+    canvas.nn3dNotice = null;
+    if (!state) return;
+    const notice = document.createElement("div");
+    notice.setAttribute("role", "status");
+    notice.textContent = state > 0 ? "Graphics interrupted. Waiting for recovery. " :
+        "Graphics could not be restored. ";
+    const button = document.createElement("button");
+    button.textContent = "Reload game";
+    button.onclick = () => location.reload();
+    notice.append(button);
+    canvas.before(notice);
+    canvas.nn3dNotice = notice;
+})
+#endif
 
 window_status_t window_create(window_t **out_window, window_cfg_t cfg)
 {
@@ -93,6 +132,9 @@ void window_destroy(window_t *window)
 {
     if (window == NULL)
         return;
+#ifdef __EMSCRIPTEN__
+    window_unwatch_context(window);
+#endif
     if (window->gl != NULL)
         SDL_GL_DestroyContext(window->gl);
     if (window->sdl != NULL)
@@ -100,6 +142,33 @@ void window_destroy(window_t *window)
     if (window->video_started)
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     free(window);
+}
+
+window_status_t window_watch_context(window_t *window, window_context_fn notify, void *user)
+{
+    if (!window || !notify)
+        return WINDOW_ERR_ARG;
+#ifdef __EMSCRIPTEN__
+    SDL_PropertiesID props = SDL_GetWindowProperties(window->sdl);
+    const char *key = SDL_PROP_WINDOW_EMSCRIPTEN_CANVAS_ID_STRING;
+    const char *target = SDL_GetStringProperty(props, key, "#canvas");
+    if (window->selector)
+        return WINDOW_ERR_VIDEO;
+    window->selector = target;
+    window->notify = notify;
+    window->user = user;
+    em_webgl_context_callback handle = window_context_event;
+    if (emscripten_set_webglcontextlost_callback(target, window, false, handle) !=
+            EMSCRIPTEN_RESULT_SUCCESS ||
+        emscripten_set_webglcontextrestored_callback(target, window, false, handle) !=
+            EMSCRIPTEN_RESULT_SUCCESS) {
+        window_unwatch_context(window);
+        return WINDOW_ERR_VIDEO;
+    }
+#else
+    (void)user;
+#endif
+    return WINDOW_OK;
 }
 
 void window_drawable_size(const window_t *window, int32_t *out_width_px, int32_t *out_height_px)
@@ -113,6 +182,11 @@ void window_drawable_size(const window_t *window, int32_t *out_width_px, int32_t
     *out_height_px = 0;
     if (window == NULL || window->sdl == NULL)
         return;
+#ifdef __EMSCRIPTEN__
+    if (window->selector && (window->suspended ||
+        emscripten_is_webgl_context_lost(emscripten_webgl_get_current_context())))
+        return;
+#endif
     if (!SDL_GetWindowSizeInPixels(window->sdl, &width, &height))
         return;
     *out_width_px = (int32_t)width;
@@ -192,6 +266,35 @@ const char *window_last_error(void)
 {
     return window_error;
 }
+
+#ifdef __EMSCRIPTEN__
+static bool window_context_event(int event, const void *reserved, void *user)
+{
+    (void)reserved;
+    window_t *window = user;
+    if (event == EMSCRIPTEN_EVENT_WEBGLCONTEXTLOST) {
+        window->suspended = true;
+        window->notify(window->user, false);
+        window_context_notice(window->selector, 1);
+        return true;
+    }
+    if (window->suspended && event == EMSCRIPTEN_EVENT_WEBGLCONTEXTRESTORED) {
+        window->suspended = !window->notify(window->user, true);
+        window_context_notice(window->selector, window->suspended ? -1 : 0);
+    }
+    return false;
+}
+
+static void window_unwatch_context(window_t *window)
+{
+    if (window->selector) {
+        emscripten_set_webglcontextlost_callback(window->selector, NULL, false, NULL);
+        emscripten_set_webglcontextrestored_callback(window->selector, NULL, false, NULL);
+        window_context_notice(window->selector, 0);
+        window->selector = NULL;
+    }
+}
+#endif
 
 static window_status_t window_open(window_t *window, window_cfg_t cfg)
 {

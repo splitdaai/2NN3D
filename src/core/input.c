@@ -96,9 +96,28 @@ input_status_t input_init(input_t *in, input_map_t map)
     return INPUT_OK;
 }
 
+void input_interrupt(input_t *in)
+{
+    if (!in)
+        return;
+    memset(in->held, 0, sizeof(in->held));
+    memset(in->mouse_held, 0, sizeof(in->mouse_held));
+    input_clear_pad(in);
+    input_end_frame(in);
+    in->interrupted = true;
+}
+
+void input_set_suspended(input_t *in, bool suspended)
+{
+    if (!in || in->suspended == suspended)
+        return;
+    input_interrupt(in);
+    in->suspended = suspended;
+}
+
 void input_feed_key(input_t *in, size_t key, bool down)
 {
-    if (in == NULL || key >= (size_t)INPUT_KEY_COUNT)
+    if (!in || in->suspended || key >= (size_t)INPUT_KEY_COUNT)
         return;
     in->held[key] = down;
     if (down)
@@ -107,7 +126,7 @@ void input_feed_key(input_t *in, size_t key, bool down)
 
 void input_feed_pad_button(input_t *in, input_key_t button, bool down)
 {
-    if (in == NULL || button < INPUT_PAD_SOUTH || button >= INPUT_DIGITAL_COUNT)
+    if (!in || in->suspended || button < INPUT_PAD_SOUTH || button >= INPUT_DIGITAL_COUNT)
         return;
     if (down && !in->held[button])
         in->pressed[button] = true;
@@ -128,8 +147,8 @@ void input_clear_pad(input_t *in)
 
 void input_feed_pad_axis(input_t *in, input_source_t axis, float value)
 {
-    if (in == NULL || axis < INPUT_SOURCE_PAD_LEFT_X || axis >= INPUT_SOURCE_PAD_FORWARD ||
-        !isfinite(value))
+    if (!in || in->suspended || axis < INPUT_SOURCE_PAD_LEFT_X ||
+        axis >= INPUT_SOURCE_PAD_FORWARD || !isfinite(value))
         return;
     size_t i = (size_t)axis - INPUT_SOURCE_PAD_LEFT_X;
     float sample = vec_clampf(value, -1.0f, 1.0f);
@@ -146,7 +165,7 @@ void input_feed_pad_axis(input_t *in, input_source_t axis, float value)
 
 void input_feed_button(input_t *in, size_t button, bool down)
 {
-    if (in == NULL || button < 1 || button > (size_t)INPUT_MOUSE_BUTTONS)
+    if (!in || in->suspended || button < 1 || button > (size_t)INPUT_MOUSE_BUTTONS)
         return;
 
     size_t idx = button - 1;
@@ -157,7 +176,7 @@ void input_feed_button(input_t *in, size_t button, bool down)
 
 void input_feed_motion(input_t *in, input_motion_t motion)
 {
-    if (in == NULL)
+    if (!in || in->suspended)
         return;
     in->cursor_x = motion.x;
     in->cursor_y = motion.y;
@@ -167,7 +186,7 @@ void input_feed_motion(input_t *in, input_motion_t motion)
 
 void input_feed_scroll(input_t *in, float delta_y)
 {
-    if (in == NULL)
+    if (!in || in->suspended)
         return;
     in->scroll_y += delta_y;
 }
@@ -183,6 +202,7 @@ void input_end_frame(input_t *in)
 {
     if (in == NULL)
         return;
+    in->interrupted = false;
     memset(in->pressed, 0, sizeof(in->pressed));
     memset(in->mouse_pressed, 0, sizeof(in->mouse_pressed));
     in->delta_x = 0.0f;

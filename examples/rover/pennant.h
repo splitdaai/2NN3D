@@ -33,7 +33,17 @@ typedef struct {
     mat4_t matrices[PENNANT_JOINTS];
     render_skin_t skin;
     bool visible;
+#ifdef NN3D_ROVER_PENNANT_CROWD
+    crowd_t *line;
+    float line_frame;
+    float line_delta;
+#endif
 } pennant_t;
+
+#ifdef NN3D_ROVER_PENNANT_CROWD
+/* Borrow the original skinned upload for staggered flags beside the starting lane. */
+pennant_status_t pennant_add_line(pennant_t *flag, const scene_t *scene, const terrain_t *ground);
+#endif
 
 /* Load on first use, then toggle visibility. Pass a zero-initialized flag and live scene.
  * A full scene leaves the flag unloaded. Release the flag when discarding its scene. */

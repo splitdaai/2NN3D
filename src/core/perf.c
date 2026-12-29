@@ -6,7 +6,7 @@
 
 #include "nn3d/perf.h"
 
-enum { PERF_MEDIAN_DIVISOR = 2, PERF_PERCENT = 100 };
+enum { PERF_MEDIAN_DIVISOR = 2, PERF_PERCENT = 100, PERF_TAIL_PERCENT = 5 };
 
 /* True for an initialized, non-null history. */
 static bool perf_is_ready(const perf_t *perf);
@@ -92,7 +92,8 @@ perf_status_t perf_summarize(const perf_t *perf, perf_summary_t *out)
     size_t middle = count / PERF_MEDIAN_DIVISOR;
     size_t lower = (count - 1) / PERF_MEDIAN_DIVISOR;
     out->median_ns = ((double)sorted[middle] + (double)sorted[lower]) / (double)PERF_MEDIAN_DIVISOR;
-    /* ceil(0.99 * count) is count - floor(count / 100). */
+    /* ceil(0.95 * count) equals count - floor(5 * count / 100). */
+    out->p95_ns = sorted[count - PERF_TAIL_PERCENT * count / PERF_PERCENT - 1];
     out->p99_ns = sorted[count - count / PERF_PERCENT - 1];
     out->worst_ns = sorted[count - 1];
     double threshold = out->median_ns * perf->hitch_multiple;
@@ -105,6 +106,15 @@ perf_status_t perf_summarize(const perf_t *perf, perf_summary_t *out)
     out->mean_ns = sum / (double)count;
     size_t last = perf->next == 0 ? perf->capacity - 1 : perf->next - 1;
     out->latest = perf->frames[last];
+    size_t first = count < perf->capacity ? 0 : perf->next;
+    for (size_t i = 0; i < count; ++i) {
+        const perf_frame_t *frame = &perf->frames[(first + i) % perf->capacity];
+        if (frame->total_ns == out->worst_ns) {
+            out->worst_index = i;
+            out->worst = *frame;
+            break;
+        }
+    }
     return PERF_OK;
 }
 

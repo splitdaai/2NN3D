@@ -33,6 +33,8 @@ typedef struct {
     instance_cell_t cell;
     render_batch_t batch;
     texture_t edge;
+    texture_t blue;
+    mesh_t expanded;
     render_pass_t pass;
 } gpu_instance_t;
 
@@ -49,6 +51,15 @@ static gpu_status_t gpu_instance_scene(gpu_instance_t *test);
 
 /* Upload a one-sided quad with a constant alpha below the grass cutoff. */
 static gpu_status_t gpu_instance_quad(gpu_instance_t *test);
+
+/* Compare sequential and indexed draws, including white and textured transitions. */
+static gpu_status_t gpu_instance_plain(gpu_instance_t *test, game_t *game);
+
+/* Check distance shrink and its reset on the untextured path against the textured path. */
+static gpu_status_t gpu_instance_plain_size(gpu_instance_t *test, game_t *game);
+
+/* Compare consecutive lighting and material edits against a sampled white texture. */
+static gpu_status_t gpu_instance_plain_edits(gpu_instance_t *test, game_t *game);
 
 /* Compare opaque and two-sided geometry. The fixture owns both scratch frames. */
 static gpu_status_t gpu_instance_faces(gpu_instance_t *test, game_t *game);
@@ -92,6 +103,10 @@ gpu_status_t gpu_check_instances(game_t *game)
     if (status == GPU_OK)
         status = gpu_instance_quad(test);
     if (status == GPU_OK)
+        status = gpu_instance_plain(test, game);
+    if (status == GPU_OK)
+        status = gpu_instance_plain_edits(test, game);
+    if (status == GPU_OK)
         status = gpu_instance_faces(test, game);
     if (status == GPU_OK)
         status = gpu_instance_msaa(test, game);
@@ -105,6 +120,8 @@ gpu_status_t gpu_check_instances(game_t *game)
         status = gpu_instance_cascades(test, game);
     if (status == GPU_OK)
         status = gpu_instance_day(test, game);
+    texture_deinit(&test->blue);
+    mesh_deinit(&test->expanded);
     texture_deinit(&test->edge);
     texture_deinit(&test->batch.texture);
     mesh_deinit(&test->batch.mesh);
@@ -166,12 +183,124 @@ static gpu_status_t gpu_instance_quad(gpu_instance_t *test)
     mesh_status_t uploaded = mesh_upload(&test->batch.mesh, &cpu);
     if (uploaded != MESH_OK)
         return GPU_ERR_ASSET;
+    mesh_vertex_t expanded[6];
+    for (size_t i = 0; i < cpu.index_count; ++i) {
+        expanded[i] = vertices[indices[i]];
+        indices[i] = (uint32_t)i;
+    }
+    cpu.vertices = expanded;
+    cpu.vertex_count = cpu.index_count;
+    if (mesh_upload(&test->expanded, &cpu) != MESH_OK)
+        return GPU_ERR_ASSET;
     const uint8_t pixel[GPU_RGBA] = {255, 255, 255, 96};
     texture_rgba8_t image = {
         .pixels = pixel, .bytes = sizeof(pixel), .width_px = 1, .height_px = 1
     };
     texture_status_t texture = texture_upload_rgba(&test->batch.texture, image, TEXTURE_SRGB);
     return texture == TEXTURE_OK ? GPU_OK : GPU_ERR_ASSET;
+}
+
+static gpu_status_t gpu_instance_plain(gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    const uint8_t blue[GPU_RGBA] = {0, 0, 255, 255};
+    texture_rgba8_t image = {blue, sizeof(blue), 1, 1};
+    if (texture_upload_rgba(&test->blue, image, TEXTURE_SRGB) != TEXTURE_OK)
+        return GPU_ERR_ASSET;
+    if (!game->white.solid_white || test->blue.solid_white || test->batch.texture.solid_white ||
+        !test->expanded.sequential || test->batch.mesh.sequential)
+        return GPU_ERR_ASSET;
+    render_batch_t batches[] = {test->batch, test->batch};
+    render_pass_t pass = test->pass;
+    pass.batches = batches;
+    batches[0].texture = game->white;
+    batches[0].mesh = test->expanded;
+    gpu_status_t status = gpu_instance_capture(game, &pass);
+    if (status != GPU_OK)
+        return status;
+#ifdef __EMSCRIPTEN__
+    if (!game->renderer.instances.plain.shader.program)
+        return GPU_ERR_RENDER;
+#endif
+    game->baseline = game->candidate;
+    /* The second coplanar quad wins the equal-depth test and must sample its blue texel. */
+    batches[1].texture = test->blue;
+    pass.batch_count = 2;
+    status = gpu_instance_capture(game, &pass);
+    if (status != GPU_OK)
+        return status;
+    const uint8_t *pixel = game->candidate.pixels[GPU_INSTANCE_ROW];
+    if (pixel[0] > GPU_INSTANCE_DARK || pixel[1] > GPU_INSTANCE_DARK ||
+        pixel[2] < GPU_INSTANCE_BRIGHT)
+        return GPU_ERR_PICTURE;
+    return gpu_instance_plain_size(test, game);
+}
+
+static gpu_status_t gpu_instance_plain_size(gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    render_batch_t batch = test->batch;
+    render_pass_t pass = test->pass;
+    pass.batches = &batch;
+    /* The reference texel has the same RGB but its low alpha forces texture sampling. */
+    batch.max_distance_m = GPU_INSTANCE_FADE_M;
+    gpu_status_t status = gpu_instance_capture(game, &pass);
+    if (status != GPU_OK)
+        return status;
+    if (!memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return GPU_ERR_PICTURE;
+    game->baseline = game->candidate;
+    batch.texture = game->white;
+    batch.mesh = test->expanded;
+    status = gpu_instance_capture(game, &pass);
+    if (status != GPU_OK)
+        return status;
+    if (memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+        return GPU_ERR_PICTURE;
+    batch.max_distance_m = 0;
+    status = gpu_instance_capture(game, &pass);
+    if (status != GPU_OK)
+        return status;
+    game->baseline = game->candidate;
+    status = gpu_instance_capture(game, &test->pass);
+    if (status != GPU_OK)
+        return status;
+    bool matched = !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+    printf("%s sequential white, mixed albedo and distance fade\n", matched ? "PASS" : "FAIL");
+    return matched ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t gpu_instance_plain_edits(gpu_instance_t *test, game_t *game)
+{
+    assert(test && game);
+    render_batch_t batch = test->batch;
+    render_pass_t pass = test->pass;
+    pass.batches = &batch;
+    for (size_t i = 0; i < 4; ++i) {
+        if (i == 0)
+            pass.env.ambient = 0.6f;
+        if (i == 1)
+            batch.material.tint = vec_make(1, 0.5f, 0.25f);
+        if (i == 2)
+            batch.material.fog_per_m = 0.2f;
+        if (i == 3)
+            pass.env.fog_color = vec_make(0.1f, 0.3f, 0.5f);
+        batch.texture = game->white;
+        gpu_status_t status = gpu_instance_capture(game, &pass);
+        if (status != GPU_OK)
+            return status;
+        if (!memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+            return GPU_ERR_PICTURE;
+        game->baseline = game->candidate;
+        batch.texture = test->batch.texture;
+        status = gpu_instance_capture(game, &pass);
+        if (status != GPU_OK)
+            return status;
+        if (memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)))
+            return GPU_ERR_PICTURE;
+    }
+    printf("PASS instance light, tint and fog edits across program changes\n");
+    return GPU_OK;
 }
 
 static gpu_status_t gpu_instance_faces(gpu_instance_t *test, game_t *game)

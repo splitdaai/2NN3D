@@ -103,7 +103,7 @@ bool mat_is_sphere_visible_at(mat4_t clip, vec3_t centre, float radius);
 
 /* Inverse-transpose of the upper 3x3, column-major, MAT_NORMAL_FLOATS floats.
  * Fails with MAT_ERR_ARG on a NULL or short buffer. Fails with
- * MAT_ERR_DEGENERATE when the linear part is not invertible. */
+ * MAT_ERR_DEGENERATE for a non-finite or nearly zero determinant. */
 mat_status_t mat_normal(float *out_normal, size_t out_len, mat4_t model);
 
 #endif /* NN_MAT_H */

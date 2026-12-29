@@ -1,7 +1,7 @@
 # Compare native replay runs
 
 Use the repository-level comparison tool to replay one fixture twice and measure
-the effect of a single setting. From the repository root, using a native build
+the effect of a single setting or [check repeatability](#inspect-a-replay). From the repository root, using a native build
 of the example:
 
 ```sh
@@ -66,6 +66,7 @@ state unchanged.
 
 Start with the [Rover spec](../examples/rover/compare.json). Its fields
 apply to any native game that configures the nn3d replay runner.
+Choose exactly one of `variable` and `repeat`.
 
 | Field | Value |
 | --- | --- |
@@ -75,6 +76,7 @@ apply to any native game that configures the nn3d replay runner.
 | `action_ids` | Explicit list of game action IDs in recorded slot order. |
 | `settings` | All declared settings that must have the specified values in both records. |
 | `variable` | Setting `name`, distinct `baseline` and `candidate` values, and a `visual` boolean. When `visual` is true, at least one captured pixel must change. |
+| `repeat` | Per-tick work limits as inclusive `[minimum, maximum]` pairs. The game must enable inspection. |
 | `baseline_args`, `candidate_args` | Additional command-line arguments passed to the game as separate strings for each run. |
 | `match_fields` | Additional run record fields to match, with dot notation for nested fields. |
 | `budget_fps` | Optional integer frame rates used to count swap intervals strictly over each frame period. |
@@ -99,3 +101,32 @@ The synthetic tests run without a graphics context:
 ```sh
 python3 -B tools/test_compare_runs.py
 ```
+
+## Inspect a replay
+
+Set `runner_config_t.inspect` and use the same arguments and settings in both runs,
+as in the [Spaceship example](../examples/spaceship/README.md#inspect-a-flight).
+The native runner reserves inspection rows before playback and writes them after
+capture. `replay_buffer_bytes` counts allocated step, sample and inspection arrays.
+It excludes other CPU allocations, driver overhead and GPU memory.
+
+Each report's `inspector` includes stage distributions, peak work per tick and
+the first slowest frame with its zero-based tick, CPU costs and work counters.
+`step_ns` includes applying input and advancing the game. `draw_ns` covers the
+draw callback, including the HUD. `swap_ns` covers submission and waiting in
+the window swap. These three intervals sum to the measured frame time.
+If the renderer requests GPU timing, `gpu_ns` records only fresh asynchronous
+results. A sample describes an earlier draw and can be absent. Distributions
+skip nulls and `fresh_gpu_samples` counts valid results, including zero.
+
+Repeat checks compare device, vsync, replay buffer sizes and every work counter
+at every tick. `draw_calls`, `triangles`, `program_binds` and `texture_binds` cover
+the renderer pass. `stream_bytes` counts streamed vertex and instance buffers,
+excluding texture uploads, static meshes and uniforms. `hud_draws` and
+`hud_bytes` count subsequent HUD draws and vertex uploads separately.
+The spec can constrain any of these counters. Timing is informational.
+
+The two final RGB captures must be nonuniform and pixel-identical. This checks
+the same binary on one device. It cannot detect a visual change shared by
+both runs or a mismatch confined to an earlier frame. Retain reference-image
+and gameplay tests when reviewing changes across revisions.

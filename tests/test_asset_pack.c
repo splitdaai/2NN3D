@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../src/mesh_stream_internal.h"
 #include "nn3d/asset_pack.h"
 #include "nn3d/path.h"
 #include "test.h"
@@ -98,6 +99,9 @@ static const test_pack_case_t PACK_TEST_REJECTS[] = {
       sizeof(PACK_TEST_VALID) + 1, {{0}} }
 };
 
+/* A stream worker may read a single OBJ entry into its private CPU buffers. */
+static void test_pack_page(const char *path);
+
 /* Write the fixture at the requested length. Larger fixtures use sparse padding. */
 static bool test_pack_write(const char *path, const uint8_t *fixture, size_t initial,
                             size_t file_size);
@@ -152,6 +156,7 @@ void test_asset_pack_run(const char *dir)
         }
         asset_pack_destroy(pack);
     }
+    test_pack_page(path);
     test_pack_rejects(path);
     test_pack_limits(path);
     if (test_check(remove(path) == 0, "remove shard fixture"))
@@ -316,4 +321,25 @@ static void test_pack_read_rejects(asset_pack_t *pack)
                memcmp(out, "xxxx", sizeof(out)) == 0, "reject empty read key");
     test_check(asset_pack_read(pack, out, sizeof(out), "missing") == ASSET_PACK_ERR_MISSING &&
                memcmp(out, "xxxx", sizeof(out)) == 0, "reject unknown read key");
+}
+
+static void test_pack_page(const char *path)
+{
+    static const char obj[] = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\n";
+    uint8_t data[PACK_TEST_TABLE_END + 2 + sizeof(obj) - 1] = {0};
+    memcpy(data, PACK_TEST_VALID, sizeof(PACK_TEST_VALID));
+    test_pack_encode(data + PACK_TEST_SECOND_SIZE, sizeof(obj) - 1);
+    memcpy(data + PACK_TEST_TABLE_END + 2, obj, sizeof(obj) - 1);
+    if (!test_pack_write(path, data, sizeof(data), sizeof(data)))
+        return;
+    mesh_file_t file = {.key = "b"};
+    memcpy(file.path, path, strlen(path) + 1);
+    mesh_cpu_t cpu = {0};
+    test_check(mesh_page_read(&cpu, &file) == MESH_OK && cpu.index_count == 3 &&
+               cpu.vertex_count == 3, "decode just the requested OBJ page in the pack");
+    mesh_cpu_deinit(&cpu);
+    file.key[0] = 'c';
+    test_check(mesh_page_read(&cpu, &file) == MESH_ERR_FILE && !cpu.vertices && !cpu.indices,
+               "missing packed page produces no geometry");
+    mesh_cpu_deinit(&cpu);
 }

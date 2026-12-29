@@ -7,6 +7,7 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/shadow.h"
+#include "../src/gfx/render_shadow.h"
 #include "test.h"
 
 enum {
@@ -91,6 +92,12 @@ static void test_shadow_long_range(void);
 /* Original fixed-cube behaviour and validation remain available. */
 static void test_shadow_fixed(void);
 
+/* Exercise exact depth inputs and visibility without a device or heap allocation. */
+static void test_shadow_history(void);
+
+/* A moving caster invalidates both the tile it left and the newly touched tile. */
+static void test_shadow_tiles(renderer_t *renderer, render_pass_t *pass);
+
 void test_shadow_run(void)
 {
     shadow_cfg_t cascades = TEST_SHADOW_CASCADES;
@@ -115,6 +122,7 @@ void test_shadow_run(void)
     test_shadow_invalid_lens();
     test_shadow_long_range();
     test_shadow_fixed();
+    test_shadow_history();
 }
 
 static void test_shadow_corners(const shadow_slice_t *slice, shadow_camera_t camera)
@@ -435,4 +443,74 @@ static void test_shadow_fixed(void)
     cfg.bias = 0;
     cfg.radius_m = 0;
     test_check(!shadow_is_valid(cfg, down), "shadow cube needs positive extent");
+}
+
+static void test_shadow_history(void)
+{
+    static renderer_t renderer;
+    static scene_t scene;
+    scene.count = 1;
+    scene_node_t *node = &scene.nodes[0];
+    node->generation = 1;
+    node->texture.id = 1;
+    render_pass_t pass = {.scene = &scene};
+    renderer.shadow_clip = mat_identity();
+    renderer.queue.count = 1;
+    draw_entry_t *caster = &renderer.queue.entries[0];
+    *caster = (draw_entry_t){.caster = true, .model = mat_identity(), .radius_m = 1,
+                             .mesh = {.vao = 1, .index_count = 3}};
+    test_check(render_shadow_tiles(&renderer, &pass) == 1, "no revision redraws");
+    pass.env.shadow.cache_revision = 1;
+    test_check(render_shadow_tiles(&renderer, &pass) == 1, "first cacheable shadow");
+    pass.env.shadow.filtered = true;
+    pass.env.shadow.bias = 0.1f;
+    node->material.tint.x = 1;
+    test_check(render_shadow_tiles(&renderer, &pass) == 0, "receiver-only edits reuse depth");
+    node->material.blend = SCENE_CUTOUT;
+    test_check(render_shadow_tiles(&renderer, &pass) == 1, "cutout transition");
+    node->material.cutoff = 0.25f;
+    test_check(render_shadow_tiles(&renderer, &pass) == 1, "cutout threshold");
+    node->texture.id++;
+    test_check(render_shadow_tiles(&renderer, &pass) == 1, "cutout upload");
+    caster->mesh.index_count += 3;
+    test_check(render_shadow_tiles(&renderer, &pass) == 1, "LOD using a shared VAO");
+    caster->mesh.vao++;
+    test_check(render_shadow_tiles(&renderer, &pass) == 1, "new resident mesh");
+    node->generation++;
+    test_check(render_shadow_tiles(&renderer, &pass) == 1, "replaced slot");
+    pass.env.shadow.cache_revision++;
+    test_check(render_shadow_tiles(&renderer, &pass) == 1, "new contents under old GL names");
+    test_shadow_tiles(&renderer, &pass);
+}
+
+static void test_shadow_tiles(renderer_t *renderer, render_pass_t *pass)
+{
+    shadow_cfg_t *cfg = &pass->env.shadow;
+    cfg->cascades = 2;
+    cfg->size_px = SHADOW_DEFAULT_SIZE / 2;
+    renderer->shadow_fit.slices[0].clip = mat_identity();
+    renderer->shadow_fit.slices[1].clip = mat_translate(vec_make(-5, 0, 0));
+    test_check(render_shadow_tiles(renderer, pass) == 3, "new layout, same atlas size");
+    test_check(render_shadow_tiles(renderer, pass) == 0, "unchanged atlas");
+    renderer->shadow_fit.slices[0].clip = mat_translate(vec_make(0, 0.1f, 0));
+    test_check(render_shadow_tiles(renderer, pass) == 1, "only first grid shifted");
+    draw_entry_t *caster = &renderer->queue.entries[0];
+    caster->model = mat_translate(vec_make(5, 0, -100));
+    test_check(render_shadow_tiles(renderer, pass) == 3, "move between tiles, near clamped");
+    renderer->queue.skin_by_slot[0] = 1;
+    test_check(render_shadow_tiles(renderer, pass) == 2, "skinned tile");
+    test_check(render_shadow_tiles(renderer, pass) == 2, "palette may have moved in place");
+    renderer->queue.skin_by_slot[0] = 0;
+    test_check(render_shadow_tiles(renderer, pass) == 2, "return to rigid pose");
+    caster->caster = false;
+    test_check(render_shadow_tiles(renderer, pass) == 2, "clear last caster from tile");
+    caster->caster = true;
+    caster->model = mat_translate(vec_make(10, 0, 0));
+    test_check(render_shadow_tiles(renderer, pass) == 0, "distant caster outside both tiles");
+    cfg->size_px *= 2;
+    test_check(render_shadow_tiles(renderer, pass) == 3, "new depth attachment");
+    cfg->cache_revision = 0;
+    test_check(render_shadow_tiles(renderer, pass) == 3, "cache disabled");
+    cfg->cache_revision = 1;
+    test_check(render_shadow_tiles(renderer, pass) == 3, "cache re-enabled");
 }

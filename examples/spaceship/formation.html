@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Spaceship · Formation viewer</title>
+<style>
+body {background:#07101e;color:#ecf6ff;font:1rem system-ui;margin:5vh auto;width:min(95%,1040px)}
+h1 {font-weight:600;letter-spacing:-.04em} canvas {display:block;width:100%;margin:20px 0}
+nav,section {display:flex;align-items:center;gap:20px;flex-wrap:wrap} a,input {accent-color:#54e5b0}
+a {color:#54e5b0} output {margin-left:auto} #pan {width:min(50vw,430px);vertical-align:middle}
+</style>
+<h1>Spaceship formation</h1>
+<nav>
+<a href="?">WebGL 2</a><a href="?webgpu">WebGPU</a>
+<output aria-live="polite">Loading hulls…</output>
+</nav>
+<canvas width="960" height="540" aria-label="A formation of spaceships viewed from above"></canvas>
+<section>
+<label>Camera <input id="pan" type="range" min="-70" max="70" step=".25" value="0"></label>
+<label><input id="lead" type="checkbox" checked> Show orange leader</label>
+</section>
+<script type="module">
+import create from './formation.mjs';
+import {attachInstanceDevice} from './web_instances.mjs';
+
+const canvas = document.querySelector('canvas');
+const output = document.querySelector('output');
+const pan = document.querySelector('#pan');
+const lead = document.querySelector('#lead');
+try {
+    const engine = await create({canvas});
+    const webgpu = new URLSearchParams(location.search).has('webgpu');
+    const device = await attachInstanceDevice(engine, canvas, {webgpu});
+    if (!engine._formation_init()) throw Error('Could not upload formation');
+    output.textContent = device.backend === 'webgpu' ? 'WebGPU · compute + indirect draw'
+        : device.fallback ? 'WebGL 2 · WebGPU unavailable' : 'WebGL 2 · CPU visibility';
+    const draw = () => {
+        if (!engine._formation_draw(pan.valueAsNumber)) output.textContent = 'Device unavailable';
+    };
+    pan.oninput = draw;
+    lead.onchange = () => {
+        if (engine._formation_leader(+lead.checked)) draw();
+        else output.textContent = 'Upload failed';
+    };
+    window.addEventListener('pagehide', event => {
+        if (event.persisted) return;
+        engine._formation_deinit();
+        device.close();
+    });
+    window.addEventListener('pageshow', draw);
+    draw();
+} catch (err) {
+    output.textContent = err.message;
+}
+</script>
+</html>

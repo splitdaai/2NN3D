@@ -38,6 +38,8 @@ _Static_assert((int)INPUT_KEY_RALT == (int)SDL_SCANCODE_RALT, "key numbering");
 /* SDL owns one application per process. Only events from its selected pad count. */
 static SDL_Gamepad *entry_pad;
 static bool entry_pad_started;
+static bool entry_unfocused;
+static bool entry_hidden;
 static const float ENTRY_AXIS_NEGATIVE = 32768.0f;
 static const float ENTRY_AXIS_POSITIVE = 32767.0f;
 
@@ -78,6 +80,8 @@ static void entry_feed_key(input_t *in, const SDL_KeyboardEvent *key);
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 {
     *appstate = NULL;
+    entry_unfocused = false;
+    entry_hidden = false;
     if (runner_parse(&argc, argv) != RUNNER_OK)
         return SDL_APP_FAILURE;
     game_t *game = NULL;
@@ -188,7 +192,7 @@ static void entry_axis(input_t *in, int axis, Sint16 value)
 
 static void entry_sample_axes(input_t *in)
 {
-    if (entry_pad == NULL || in == NULL)
+    if (entry_pad == NULL || in == NULL || in->suspended)
         return;
     for (int i = 0; i < (int)INPUT_PAD_AXES; i++)
         entry_axis(in, i, SDL_GetGamepadAxis(entry_pad, (SDL_GamepadAxis)i));
@@ -241,6 +245,16 @@ static SDL_AppResult entry_result(game_status_t status)
 static void entry_feed(input_t *in, const SDL_Event *event)
 {
     switch (event->type) {
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        entry_unfocused = event->type == SDL_EVENT_WINDOW_FOCUS_LOST;
+        input_set_suspended(in, entry_unfocused || entry_hidden);
+        break;
+    case SDL_EVENT_WINDOW_HIDDEN:
+    case SDL_EVENT_WINDOW_SHOWN:
+        entry_hidden = event->type == SDL_EVENT_WINDOW_HIDDEN;
+        input_set_suspended(in, entry_unfocused || entry_hidden);
+        break;
     case SDL_EVENT_QUIT:
         input_feed_quit(in);
         break;

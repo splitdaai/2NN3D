@@ -1,5 +1,12 @@
 # GPU fixtures
 
+## Reload fixtures
+
+`red.material` and `green.material` tint the ridge and the replacement block.
+`copy.frag` preserves the image, `swap.frag`
+exchanges red and blue, and `wrong.frag` deliberately uses the wrong type for the
+post effect's time uniform. All five were made for nn3d under the repository licence.
+
 ## In-memory texture
 
 Regenerate `memory.png` with `python3 tests/gpu/assets/make_memory.py`. The 2 × 2 RGB

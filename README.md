@@ -89,7 +89,9 @@ can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz tar
 | `tools/` | Reusable asset build tools |
 | `third_party/` | stb_image and cgltf |
 
-Choose the CMake targets your game needs.
+Choose the CMake targets your game needs. For a smaller browser package, see the
+[game and asset compilers](tools/compilation.md) and the
+[Spaceship release profile](examples/spaceship/README.md#compact-web-release).
 
 - `nn3d_core` provides the simulation, asset loaders, multiplayer protocol, and loopback simulator.
 - `nn3d_dogeos` tracks [sign-in attempts](src/dogeos/README.md) reported by a game host.
@@ -100,6 +102,8 @@ Choose the CMake targets your game needs.
   through that approval page. Enable it with `NN3D_DOGEOS_DESKTOP`.
 - `nn3d_dogeos_match` and `nn3d_dogeos_gate` handle [verified match admission](src/dogeos/README.md#match-admission).
   Try [joining a match](examples/rover/README.md#join-a-match) on desktop or web.
+- `nn3d_jobs` runs [independent batches and physics worlds](src/platform/README.md#independent-jobs)
+  with optional native background workers. It also works in headless builds.
 - `nn3d_net` adds network connections and links `nn3d_core`.
 - `nn3d` adds windowing, audio, and rendering to `nn3d_core`.
 - `nn3d_main` provides the client entry point and calls the game's four callbacks.
@@ -174,6 +178,42 @@ keep the eye above a minimum world height.
 
 The engine includes built-in shaders. Use `shader_build` or `shader_build_files` to add your own.
 
+### Updating a scene
+
+Use the [scene setters](include/nn3d/scene.h) with `scene_update_changed` to rebuild
+only affected world matrices. It returns the number rebuilt. A parent change propagates
+to descendants, and a clean frame returns zero immediately. The graph keeps a dense
+parent-first index separate from material data, preserving node slots across edits.
+After direct writes to node fields, call `scene_update` for a complete refresh.
+
+`scene_interpolate_changed` builds a separate display graph, borrowing clean transforms
+from the simulation and rebuilding interpolated poses and their descendants. The
+[Spaceship view](examples/spaceship/view.c) updates its chase camera on this graph.
+
+To place distant objects, keep absolute metres in double-precision `scene_point_t`
+values. `scene_to_local` subtracts the origin before converting to a float vector.
+`scene_to_absolute` converts back. Call `scene_rebase` between steps to move the origin,
+shift all roots and previous positions together, and rebuild world matrices. Preserve
+absolute positions for distant objects that may lose precision in local floats. Keep
+other systems such as lights and collision geometry in the same local frame. A fixed
+heightfield expects its terrain node at the origin, so use a separate display graph
+if simulation terrain cannot move.
+
+### Preparing shaders and reloading assets
+
+`render_init` links the basic mesh, line and output programs. The first draw that needs
+local lights, shadows, a sky, daylight or instancing links the corresponding programs.
+To move that work into loading, call `render_prepare(&renderer, &pass)` with just the
+desired feature settings. It reuses linked programs, including FXAA and supported bloom,
+without reading scene data or allocating render targets.
+
+For local iteration, [reload_files](include/nn3d/reload.h) stages a material, an OBJ and a
+fullscreen fragment shader together between frames. Start with a zeroed `reload_t`. Keep
+the old bindings if a load fails. After success, refresh all borrowed handles and update
+any affected planar revision before drawing. Call `reload_deinit` before closing the GL
+context. [Spaceship](examples/spaceship/README.md#preview-local-edits) shows the complete
+flow without per-frame file checks.
+
 ## Moving sounds
 
 Load a WAV with `audio_sound_create` and build a request with
@@ -186,6 +226,25 @@ you can call `audio_move(handle, position, velocity)` or `audio_stop(handle)` im
 The [audio API](include/nn3d/audio.h) returns `AUDIO_ERR_VOICE` if the mixer rejected the
 request or the voice has ended. Use `audio_play(NULL, &request)` for a one-shot you can
 leave playing. Release the sound with `audio_sound_destroy` when done.
+
+## Batching static geometry
+
+Use [mesh_batch_next](include/nn3d/mesh_batch.h) at load time to combine rigid
+parts that always move, draw and cast shadows together. Supply the CPU meshes in
+draw order, each with a batch-local transform, texture and shared material pointer.
+Each call consumes the first run with the same material pointer and texture ID.
+Exact vertex matches share an index. UV seams, hard edges and tangent signs survive.
+
+Start with a zeroed `mesh_cpu_t`, then call `mesh_batch_next(&cpu, &used, parts, count)`.
+On success, upload `cpu` with `mesh_upload`, release it with `mesh_cpu_deinit` and use
+the first part's material and texture on the node. Repeat at `parts + used` with
+`count - used` remaining. The [flight course](examples/spaceship/course.c) uploads
+one eight-rail ring and places that mesh at each checkpoint.
+
+Keep separate batches for different visibility, detail or local-light selections.
+Each resulting mesh has one bound, so a larger batch can trade fewer draws for
+more submitted triangles. Blended and individually animated geometry should stay
+on separate nodes to preserve sorting and motion.
 
 ## Loading a glTF scene
 
@@ -263,6 +322,34 @@ and displacement, accounting for nonuniform scale and shear.
 For a [custom material](src/gfx/README.md#ggx-materials), start with
 `scene_material_default()` for a rough non-metal.
 
+### Animated crowds
+
+Use [crowd.h](include/nn3d/crowd.h) for many copies of one opaque skinned mesh
+playing the same loop at different phases. The [Rover flags](examples/rover/pennant.c)
+show the upload and playback lifecycle.
+
+1. Sample a full loop at evenly spaced times, excluding the repeated endpoint.
+   Write the skin matrices from `anim_build_palette` in frame order with one matrix
+   per joint. With the graphics context current, call `crowd_create` on a null handle.
+   The RGBA32F texture uses four texels per joint and one row per sample, or 64 bytes
+   per joint per frame. Both dimensions must fit the device texture limit.
+   The CPU array can be released immediately.
+2. Call `crowd_set_actors` with position, yaw, positive uniform scale, linear tint and
+   phase in frames. Update this buffer only when placements or offsets change.
+   Pass zero actors to hide the group.
+3. Call `crowd_seek` with the fractional frame, for example elapsed seconds times the
+   sample rate. Add the group to `render_pass_t.crowds` and set `crowd_count`.
+   The vertex shader interpolates between neighbouring samples including the loop
+   seam. Each visible group costs one instanced draw per view. The caller chooses
+   which groups to submit. Mirrors track playback and placement changes automatically.
+   Advance the mirror revision after editing borrowed textures or recycling GPU names.
+4. Call `crowd_destroy` before releasing the mesh, opaque sRGB albedo or graphics context.
+
+Crowds use instance lighting, fog and shadow receiving. Keep individual skins for
+shadow casters, local lights, material maps, per-actor culling or exact joint rotations.
+Linear interpolation of matrices can shorten limbs across large angular steps.
+Use closely spaced samples and compare the poses against the original clip.
+
 ## Loading an asset pack
 
 [asset_pack.h](include/nn3d/asset_pack.h) reads a bounded pack from a native or virtual
@@ -297,6 +384,38 @@ script. Pass a `pathlib.Path` and a mapping from keys to encoded bytes. Add nn3d
 [Rover's generator](examples/rover/tools/gen_assets.py) for a caller and the
 [platform guide](src/platform/README.md#shipped-asset-packs) for packaging.
 
+## Spatial queries and occlusion
+
+Use [spatial.h](include/nn3d/spatial.h) for candidate queries over world-space boxes.
+Supply `SPATIAL_BOXES_PER_SLOT * count` boxes to `spatial_init`. Put nearby objects
+in adjacent slots where practical. Call `spatial_set` after moving each object or
+pass `NULL` to remove it. Use `spatial_bounds` with matching endpoints and half
+extents for a mesh, or the light radius on each axis for a point light. For a ray
+segment, supply both endpoints and zero half extents. A failed update or bounds
+calculation requires a direct scan until the index is valid again.
+
+```c
+for (size_t i = spatial_next(&index, query, 0); i != NN_NONE;
+     i = spatial_next(&index, query, i + 1)) {
+    /* Apply exact tests to slot i. Touching bounds are included. */
+}
+```
+
+`physics_step` uses this index for 16 through 256 body slots. The solid solver
+refits moved bodies before visiting the next pair in slot order. Dense passes
+fall back to direct scans. `world.report.pair_tests` counts actual solid pair
+tests. The scratch array uses 48 bytes per configured slot, capped at 12 KiB.
+Trigger events and isolated player replay still use their original scans.
+
+For a large opaque surface, set `render_pass_t.occluder` to a
+[draw_occluder_t](include/nn3d/draw_queue.h) with the current scene reference,
+immutable VAO and three local vertices of one actual triangle in index order.
+Refresh the face if you replace its mesh. The main view skips a rigid colour
+draw only when its entire bound projects inside and behind that face. A clipped
+face disables the test. Shadow casters, reflected views and detail requests are
+unchanged. Leave the pointer null to avoid the extra CPU work. See
+[Spaceship](examples/spaceship/README.md) for the opt-in hull example.
+
 ## Instanced ground cover
 
 Use [scatter_generate](include/nn3d/scatter.h) to fill caller-owned instance and cell arrays.
@@ -307,6 +426,14 @@ range of samples, so adjacent visible cells can share one draw.
 Supply those arrays, the uploaded mesh, texture and material in a `render_batch_t`. Set
 `pass.batches` and `pass.batch_count` for each draw. The renderer borrows the arrays, culls
 cells and shrinks instances near `max_distance_m`. Set the distance to zero to disable that limit.
+
+For stable batches, keep one zeroed `render_resident_t` per mesh and call
+`render_resident_init(&storage, &batch)` with the original CPU data. On success set
+`batch.resident = &storage` and `batch.instances = NULL`. You may release the CPU records.
+Keep the cell array, count and mesh live. On failure the batch can still stream.
+Use `render_resident_update(&storage, first, items, count)` between draws for contiguous
+edits. Maintain conservative cell bounds and advance the planar revision after edits.
+Call `render_resident_deinit(&storage)` before freeing the mesh with its context current.
 
 For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds
@@ -352,6 +479,47 @@ The caller owns scheduling, byte estimates, eviction order and device cleanup. T
 budget covers admitted payloads only. On `MESH_ERR_LIMIT`, free the new upload or evict
 another with `mesh_cache_evict` and release its handle before retrying. Keep permanent
 meshes, upload scratch space and driver overhead in the game's own memory budget.
+
+### Loading visible pages in the background
+
+[mesh_stream.h](include/nn3d/mesh_stream.h) can own the cache and schedule its uploads.
+One source corresponds to one slot. Supply a loose OBJ path or an asset pack path and
+entry key. Choose a residency budget that fits both a promoted page and any coarser
+resident meshes still needed by this frame. Keep the coarsest drawable permanently
+available outside that budget.
+
+```c
+const mesh_source_t sources[] = {
+    {.path = "assets/arch.obj"},
+    {.path = "assets/near.pack", .key = "arch-trim.obj"}
+};
+mesh_stream_t *pages = NULL;
+mesh_status_t status = mesh_stream_create(&pages, sources, 2, 128 * 1024);
+if (status == MESH_OK)
+    detail.cache = mesh_stream_cache(pages);
+```
+
+On success attach the detail table to your presentation nodes. After each successful
+`render_draw`, call `mesh_stream_step(pages, renderer, presentation, 32 * 1024)`
+on the context thread. This example allows up to 32 KiB of vertex and index data
+per frame. The returned frame reports uploaded and evicted bytes, pending work,
+discarded results and errors. An allowance of zero pauses new reads and uploads.
+The budgets exclude file bytes, decoder scratch, the permanent mesh and driver overhead.
+
+Each stream handles one read or decode at a time, preferring lower slot numbers.
+Requests combine the main and reflected views. A coarser resident stays drawable
+during promotion. Unused pages are evicted between draws. Files that fail to decode
+are skipped until demand drops and returns. Pages too large for the current allowance
+wait until both budgets can fit them, then load again. If demand disappears, a web
+fetch is aborted and late results on either platform are discarded before upload.
+Call `mesh_stream_destroy` on the original context before destroying it. This joins
+the native thread, so an active file read may finish during shutdown.
+
+For Emscripten, build the optional `nn3d_mesh_worker` target and serve
+`nn3d_mesh_worker.js` beside the main script. Worker URLs are same-origin and
+relative to that script's directory. Each request downloads a whole OBJ or pack,
+bounded by the pack file limit. Choose small independent shards. See the
+[Rover example](examples/rover/README.md#streamed-mesh-preview) for packaging.
 
 ## Recording and replaying input
 
@@ -406,6 +574,16 @@ selects the lights closest to the mesh origin whose ranges overlap the draw queu
 bounding sphere. That sphere covers all levels of detail and includes the posed skin bounds.
 Equal distances keep list order. If more lights overlap a mesh, its selection can change
 abruptly as it moves. Large terrain meshes use their origin for the whole surface.
+With 32 to 256 local lights, the renderer builds a world-space cluster index once per
+draw, shared by the main and mirror views and lit prop cells. Three sets of 16 slice
+masks reject distant emitters before the exact sphere test. These masks occupy 3 KiB
+in the renderer and require no heap allocations. Shorter and larger lists use the
+same linear selection as before, without truncating the list. After a successful
+draw, compare `renderer.light_clusters.candidates` with
+`renderer.light_clusters.queries * pass.local_lights.count` to measure the reduction
+in sphere tests. Large overlapping ranges can still select the whole list.
+See the [gate light example](examples/spaceship/README.md#run-from-this-checkout).
+
 By default, instanced batches receive sun, sky and fog only.
 Consecutive meshes in one view with the same ordered selection share a single
 uniform upload. A zero count skips light selection and uses a program without a
@@ -414,6 +592,24 @@ local loop for ordinary meshes.
 GGX materials apply the same normal, roughness, metallic and reflectance model to sunlight,
 points and spots. Tint-only materials keep diffuse lighting. Sky, ambient and emission
 contribute once per surface.
+
+### Reusing shadow maps
+
+Fixed maps skip casters whose posed bounds miss the light cube. Fitted cascades keep
+casters beyond the near plane so an object toward the light can still shadow the view.
+Neither test requires the caster to appear on camera.
+
+By default every shadow tile is redrawn. Set `pass.env.shadow.cache_revision = 1`
+when the mesh buffers and cutout textures stay unchanged, as in
+[Spaceship](examples/spaceship/game.c). Change this nonzero value after editing
+their contents, changing sampling state or reusing GL names, including across scenes
+that share a renderer. A zero value disables reuse.
+
+Each renderer keeps one atlas. It compares light projections and caster inputs,
+including wind poses, selected meshes and alpha cutoffs. A moved caster invalidates
+tiles intersecting either its previous or current bounds. Skinned casters always
+refresh affected tiles because the palette can change in place. Changing the
+receiver filter, bias or nonzero strength alone leaves depth intact.
 
 ## Surface and image controls
 
@@ -509,6 +705,13 @@ The overlay reports frame time in milliseconds, FPS from the mean, fixed steps, 
 present, the most recent GPU time, draw calls, triangles, submitted instances and visible cells.
 The [GPU harness](tests/gpu/profile.c) shows a working client. Measurements never feed back into
 the fixed-step simulation.
+
+For a spike, inspect `perf_summary_t.p95_ns` and `worst`. The latter retains all scopes
+and counters for the slowest frame. `worst_index` counts from zero at the oldest retained frame.
+`renderer.stats.stream_bytes` counts vertex and instance data streamed during `render_draw`.
+Read `hud_draws` and `hud_bytes` after drawing the HUD and before the next `render_draw`.
+The [Spaceship replay](examples/spaceship/README.md#inspect-a-flight) reports the slowest tick
+and checks work limits without making test success depend on host speed.
 
 ## Web build
 

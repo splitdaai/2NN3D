@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "fixture": "tests/flight.nnrp",
+  "ticks": 180,
+  "action_ids": [8, 10, 5, 7, 1, 2],
+  "settings": {
+    "filtered_shadows_at_start": true,
+    "grayscale": false,
+    "simulation_hz": 120
+  },
+  "repeat": {
+    "draw_calls": [1, 105],
+    "triangles": [1, 1245],
+    "program_binds": [0, 3],
+    "texture_binds": [0, 7],
+    "stream_bytes": [0, 0],
+    "hud_draws": [1, 1],
+    "hud_bytes": [1, 7272]
+  },
+  "baseline_args": [],
+  "candidate_args": [],
+  "match_fields": [],
+  "budget_fps": [60, 120, 144]
+}

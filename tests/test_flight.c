@@ -87,6 +87,9 @@ static void test_flight_boost(void);
 /* A frame's look is applied once, however many steps or frames share it. */
 static void test_flight_look(void);
 
+/* Unconsumed look affects presentation only. Cancelling retains motion. */
+static void test_flight_preview(void);
+
 /* A steady mouse turn gives the same roll with one, two or four steps per frame. */
 static void test_flight_bank(void);
 
@@ -116,6 +119,7 @@ void test_flight_run(void)
     test_flight_edges();
     test_flight_boost();
     test_flight_look();
+    test_flight_preview();
     test_flight_bank();
     test_flight_bounds();
     test_flight_resets();
@@ -508,6 +512,30 @@ static void test_flight_look(void)
     test_check(flight_init(&once, &cfg) == FLIGHT_OK, "look banking is optional");
     test_flight_hold(&once, look, 1);
     test_check(once.state.roll_rad == 0, "looking can keep the wings level");
+}
+
+static void test_flight_preview(void)
+{
+    flight_t flight = test_flight_make();
+    test_flight_hold(&flight, (flight_command_t){.throttle = 1}, 5);
+    flight_t idle = test_flight_make();
+    idle.state = flight.state;
+    flight_command_t command = {.look_yaw_rad = 0.3f, .look_pitch_rad = 2, .boost_pressed = true};
+    test_check(flight_latch(&flight, &command) == FLIGHT_OK, "latch preview");
+    flight_t before = flight;
+    vec3_t pose = {0, 0, 0.1f};
+    test_check(flight_preview_look(&flight, &pose) &&
+               vec_near(pose, vec_make(1, 0.3f, 0.1f), FLIGHT_TEST_EPS) &&
+               test_flight_is_same(&flight, &before), "preview clamps without consuming look");
+    test_check(flight_step(&before, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK &&
+               !flight_preview_look(&before, &pose) &&
+               before.state.motion.pitch_rad == pose.x && before.state.motion.yaw_rad == pose.y,
+               "step consumes the full look exactly once");
+    flight_cancel_input(&flight);
+    test_check(test_flight_is_same(&flight, &idle) &&
+               flight_step(&flight, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK &&
+               flight_step(&idle, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK &&
+               test_flight_is_same(&flight, &idle), "interruption cancels pending boost and look");
 }
 
 static void test_flight_bank(void)

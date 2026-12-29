@@ -8,6 +8,9 @@
 #include "rewind.h"
 #include "scenario.h"
 
+/* Every gate reuses the same full ring at its authored centre and orientation. */
+static bool scenario_gates(const scene_t *scene, const spaceship_course_t *course);
+
 /* Give the delayed remote pilot a distinct magenta hull in the local chase view. */
 static bool scenario_peer(scene_t *scene, const spaceship_course_t *course,
                           const spaceship_pilot_t *peer);
@@ -68,7 +71,8 @@ bool scenario_check(size_t frame, const spaceship_pilot_t *pilot, const spaceshi
     vec3_t ship = {0};
     vec3_t eye = {0};
     size_t camera = pass->camera->node.slot;
-    if (scene_world_position(pass->scene, &ship, course->ship) != SCENE_OK ||
+    if (!scenario_gates(pass->scene, course) ||
+        scene_world_position(pass->scene, &ship, course->ship) != SCENE_OK ||
         scene_world_position(pass->scene, &eye, camera) != SCENE_OK ||
         pass->camera->flight_wide != pilot->wide ||
         pass->env.shadow.strength <= 0 ||
@@ -93,6 +97,26 @@ bool scenario_check(size_t frame, const spaceship_pilot_t *pilot, const spaceshi
            first.z > ship.z && last.z - first.z > 0.25f &&
            eye.y > ship.y && eye.z > ship.z + 2 &&
            mat_forward(pass->scene->nodes[camera].world).z < 0;
+}
+
+static bool scenario_gates(const scene_t *scene, const spaceship_course_t *course)
+{
+    assert(scene && course);
+    if (!mesh_is_live(course->gate) || course->gate.index_count != 8 * course->rail.index_count)
+        return false;
+    size_t seen = 0;
+    for (size_t i = 0; i < scene->count; ++i) {
+        const scene_node_t *node = scene->nodes + i;
+        if (!node->occupied || node->mesh.vao != course->gate.vao)
+            continue;
+        if (!node->visible || seen >= SPACESHIP_GATE_COUNT)
+            return false;
+        gate_t gate = course->route.records[seen++];
+        if (!vec_near(mat_translation(node->world), gate.center, 0.001f) ||
+            !vec_near(mat_forward(node->world), gate.facing, 0.001f))
+            return false;
+    }
+    return seen == SPACESHIP_GATE_COUNT;
 }
 
 static bool scenario_peer(scene_t *scene, const spaceship_course_t *course,

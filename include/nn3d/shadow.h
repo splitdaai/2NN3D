@@ -36,6 +36,10 @@ typedef struct {
     float distance_m;
     float split_blend;
     bool debug_cascades;
+    /* Zero redraws every frame. A nonzero revision permits reuse of unchanged depth
+     * tiles. Change it after edits to borrowed mesh buffers or cutout texture data,
+     * sampling state or reuse of GL names. Poses and selected meshes are tracked. */
+    uint64_t cache_revision;
 } shadow_cfg_t;
 
 typedef struct {

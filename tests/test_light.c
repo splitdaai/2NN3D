@@ -3,6 +3,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "nn3d/light.h"
 #include "test.h"
@@ -45,6 +46,15 @@ static void test_light_ties(void);
 /* Check whether the last of the borrowed emitters displaces the cutoff tie. */
 static bool test_light_has_order(light_list_t list, bool closer);
 
+/* Compare complete ordered selections for a moving 256-lamp field. */
+static void test_light_moving_clusters(void);
+
+/* Exercise slice boundaries, large transforms, tie order and linear fallbacks. */
+static void test_light_cluster_limits(void);
+
+/* Verify candidate pruning never drops a light or changes its rank. */
+static bool test_light_matches(light_clusters_t *clusters, mat4_t world, float radius);
+
 void test_light_run(void)
 {
     test_light_invalid();
@@ -55,6 +65,8 @@ void test_light_run(void)
     test_light_bounds();
     test_light_shear();
     test_light_ties();
+    test_light_moving_clusters();
+    test_light_cluster_limits();
 }
 
 static void test_light_invalid(void)
@@ -295,4 +307,83 @@ static bool test_light_has_order(light_list_t list, bool closer)
             return false;
     }
     return true;
+}
+
+static bool test_light_matches(light_clusters_t *clusters, mat4_t world, float radius)
+{
+    size_t expected[LIGHTS_PER_DRAW];
+    size_t actual[LIGHTS_PER_DRAW];
+    size_t count = light_select(expected, clusters->list, world, radius);
+    size_t selected = light_clusters_select(actual, clusters, world, radius);
+    return count == selected && memcmp(actual, expected, count * sizeof(size_t)) == 0;
+}
+
+static void test_light_moving_clusters(void)
+{
+    enum { ROW = 16, LAMPS = ROW * ROW, FRAMES = 32 };
+    static light_t lights[LAMPS];
+    light_clusters_t clusters;
+    light_list_t list = {.lights = lights, .count = LAMPS};
+    uint64_t tests = 0;
+    for (size_t frame = 0; frame < FRAMES; ++frame) {
+        for (size_t i = 0; i < LAMPS; ++i) {
+            float phase = (float)i + (float)frame * 0.5f;
+            float x = (float)(i % ROW) * 8 - 60 + 3 * sinf(phase);
+            float z = (float)(i / ROW) * 8 - 60 + 3 * cosf(phase);
+            lights[i] = (light_t){
+                .type = i % 2 ? LIGHT_POINT : LIGHT_SPOT,
+                .position = {x, (float)(i % 5), z}, .direction.y = -1, .outer_rad = 1,
+                .range_m = 2 + (float)((i + frame) % 11)
+            };
+        }
+        light_clusters_build(&clusters, list);
+        test_check(clusters.indexed && light_list_is_valid(list), "256 moving lights indexed");
+        for (size_t i = 0; i < LAMPS; ++i) {
+            vec3_t center = vec_add(lights[i].position, vec_make(1, -1, 2));
+            mat4_t world = mat_translate(center);
+            world.m[1] = 0.75f;
+            float radius = (float)(i % 7) * 0.5f;
+            test_check(test_light_matches(&clusters, world, radius), "clustered moving lights");
+        }
+        tests += clusters.candidates;
+    }
+    /* Check work, independently of machine speed. */
+    test_check(tests < FRAMES * LAMPS * LAMPS / 4, "reject most distant candidates");
+}
+
+static void test_light_cluster_limits(void)
+{
+    static light_t lights[LIGHT_CLUSTER_MAX + 1];
+    light_list_t list = {.lights = lights, .count = LIGHT_CLUSTER_MAX};
+    light_clusters_t clusters;
+    for (size_t i = 0; i <= LIGHT_CLUSTER_MAX; ++i)
+        lights[i] = (light_t){.position.x = i % 2 ? 16 : -16, .range_m = 1};
+    /* Tangent spheres meet at x = 0, on the boundary between the two central slices. */
+    for (size_t i = 0; i < LIGHT_CLUSTER_MAX; i += 25)
+        lights[i].position.x = i % 2 ? 2 : -2;
+    light_clusters_build(&clusters, list);
+    test_check(test_light_matches(&clusters, mat_identity(), 1), "cross-word tangent tie order");
+    test_check(test_light_matches(&clusters, mat_identity(), nextafterf(1, 0)), "just outside");
+    test_check(test_light_matches(&clusters, mat_identity(), FLT_MAX), "span every slice");
+    test_check(clusters.queries == 3, "one query per bound");
+    lights[0].position.x = FLT_MAX;
+    lights[0].range_m = FLT_MAX;
+    lights[1].position.x = -FLT_MAX;
+    lights[2].position.x = 1.5f;
+    lights[2].range_m = 0.08578645f;
+    light_clusters_build(&clusters, list);
+    mat4_t world = mat_identity();
+    world.m[1] = 1;
+    world.m[MAT_ORDER] = -1;
+    test_check(test_light_matches(&clusters, world, 1), "extreme and near-tangent ranges");
+    lights[LIGHT_CLUSTER_MAX].position.x = 0;
+    list.count++;
+    light_clusters_build(&clusters, list);
+    test_check(!clusters.indexed && test_light_matches(&clusters, world, 1), "overflow fallback");
+    list.count = 1;
+    light_clusters_build(&clusters, list);
+    test_check(!clusters.indexed && test_light_matches(&clusters, world, 1), "small fallback");
+    test_check(clusters.queries == 1 && clusters.candidates == 1, "linear work after rebuild");
+    light_clusters_build(&clusters, (light_list_t){0});
+    test_check(test_light_matches(&clusters, world, 1), "reset to empty");
 }

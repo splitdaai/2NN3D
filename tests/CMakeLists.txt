@@ -14,6 +14,16 @@ else()
     message(STATUS "Skipping nn3d_web_build_test because Node.js was not found")
 endif()
 
+if(NOT EMSCRIPTEN)
+    add_executable(nn3d_compiled_test compiled.c)
+    target_link_libraries(nn3d_compiled_test PRIVATE nn3d_core)
+    target_compile_options(nn3d_compiled_test PRIVATE ${NN3D_WARNINGS})
+    add_dependencies(nn3d_compiled_test nn3d_asset_source)
+    add_test(NAME nn3d_compiled_test COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_compile_game.py"
+        "$<TARGET_FILE:nn3d_asset_source>" "$<TARGET_FILE:nn3d_compiled_test>")
+endif()
+
 if(TARGET nn3d_dogeos_desktop)
     add_executable(nn3d_dogeos_desktop_test test_dogeos_desktop.c)
     target_link_libraries(nn3d_dogeos_desktop_test PRIVATE nn3d_dogeos_desktop)
@@ -40,6 +50,7 @@ add_executable(nn3d_core_test
     test_hud.c
     test_menu.c
     test_shadow.c
+    ../src/gfx/render_shadow_tiles.c
     test_render_samples.c
     test_planar.c
     ../src/gfx/render_planar.c
@@ -66,6 +77,7 @@ add_executable(nn3d_core_test
     test_flight.c
     test_gate.c
     test_physics.c
+    test_spatial.c
     test_terrain.c
     test_wheel.c
     test_windsock.c
@@ -87,6 +99,16 @@ if(EMSCRIPTEN)
 endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})
+
+add_executable(nn3d_jobs_test test_jobs.c)
+target_link_libraries(nn3d_jobs_test PRIVATE nn3d_jobs)
+target_compile_options(nn3d_jobs_test PRIVATE ${NN3D_WARNINGS})
+if(nn3d_jobs_native)
+    target_compile_definitions(nn3d_jobs_test PRIVATE NN3D_JOB_THREADS _POSIX_C_SOURCE=200809L)
+    target_link_libraries(nn3d_jobs_test PRIVATE Threads::Threads)
+endif()
+add_test(NAME nn3d_jobs_test COMMAND nn3d_jobs_test)
+set_tests_properties(nn3d_jobs_test PROPERTIES TIMEOUT 30)
 
 add_executable(nn3d_dogeos_test test_dogeos.c)
 target_link_libraries(nn3d_dogeos_test PRIVATE nn3d_dogeos)
