@@ -127,7 +127,8 @@ void render_parts_deinit(render_parts_t *parts)
 {
     if (!parts)
         return;
-    glDeleteBuffers(1, &parts->tints);
+    if (parts->tints)
+        glDeleteBuffers(1, &parts->tints);
     mesh_deinit(&parts->mesh);
     *parts = (render_parts_t){0};
 }

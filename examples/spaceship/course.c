@@ -25,6 +25,9 @@ static bool course_load_route(spaceship_route_t *route);
 /* Load the CPU geometry of a source or compiled mesh. */
 static bool course_load_mesh(mesh_cpu_t *mesh, const char *relative);
 
+/* Upload the borrowed body and any winglets. Keep partial GPU resources with course. */
+static bool course_upload_hull(spaceship_course_t *course, const mesh_cpu_t *body);
+
 /* Bake the rails into one reusable gate in its local XY plane. */
 static bool course_build_gate(spaceship_course_t *course, const mesh_cpu_t *rail);
 
@@ -43,16 +46,25 @@ bool spaceship_course_init(spaceship_course_t *course)
     texture_rgba8_t white = {.pixels = rgba, .bytes = sizeof(rgba), .width_px = 1, .height_px = 1};
     if (texture_upload_rgba(&course->white, white, TEXTURE_SRGB) != TEXTURE_OK)
         return false;
-    mesh_cpu_t hull = {0};
+    mesh_cpu_t body = {0};
     mesh_cpu_t rail = {0};
-    bool uploaded = course_load_mesh(&hull, "assets/meshes/hull.obj") &&
-                    mesh_upload(&course->hull, &hull) == MESH_OK &&
+    bool uploaded = spaceship_course_body(&body) && course_upload_hull(course, &body) &&
                     course_load_mesh(&rail, "assets/meshes/rail.obj") &&
                     mesh_upload(&course->rail, &rail) == MESH_OK &&
                     course_build_gate(course, &rail);
     mesh_cpu_deinit(&rail);
-    mesh_cpu_deinit(&hull);
+    mesh_cpu_deinit(&body);
     return uploaded;
+}
+
+bool spaceship_course_body(mesh_cpu_t *body)
+{
+    assert(body);
+#ifdef NN3D_COMPILED_ASSETS
+    return course_load_mesh(body, "assets/meshes/hull.obj");
+#else
+    return course_load_mesh(body, "assets/meshes/body.obj");
+#endif
 }
 
 bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
@@ -96,7 +108,12 @@ void spaceship_course_deinit(spaceship_course_t *course)
     assert(course);
     mesh_deinit(&course->gate);
     mesh_deinit(&course->rail);
+#ifdef NN3D_COMPILED_ASSETS
     mesh_deinit(&course->hull);
+#else
+    course->hull = mesh_empty();
+    render_parts_deinit(&course->airframe);
+#endif
     texture_deinit(&course->white);
 }
 
@@ -123,6 +140,28 @@ static bool course_load_mesh(mesh_cpu_t *mesh, const char *relative)
     return compiled_mesh_load(mesh, path) == COMPILED_OK;
 #else
     return mesh_cpu_parse_obj(mesh, path) == MESH_OK;
+#endif
+}
+
+static bool course_upload_hull(spaceship_course_t *course, const mesh_cpu_t *body)
+{
+    assert(course && body);
+#ifdef NN3D_COMPILED_ASSETS
+    return mesh_upload(&course->hull, body) == MESH_OK;
+#else
+    static const vec3_t neutral = {1, 1, 1};
+    mesh_cpu_t wings = {0};
+    if (!course_load_mesh(&wings, "assets/meshes/wings.obj"))
+        return false;
+    render_parts_t *owner = &course->airframe;
+    size_t vertices = body->vertex_count + wings.vertex_count;
+    size_t indices = body->index_count + wings.index_count;
+    bool ready = render_parts_init(owner, vertices, indices) == RENDER_OK &&
+                 render_parts_append(owner, body, neutral) == RENDER_OK &&
+                 render_parts_append(owner, &wings, neutral) == RENDER_OK &&
+                 render_parts_drawable(owner, &course->hull) == RENDER_OK;
+    mesh_cpu_deinit(&wings);
+    return ready;
 #endif
 }
 

@@ -9,12 +9,20 @@ The renderer and the pilot read the same route.
 
 ## Meshes
 
-[hull.obj](meshes/hull.obj) contains the arrowhead hull with two-sided winglets.
+[body.obj](meshes/body.obj) and [wings.obj](meshes/wings.obj) share the same local space.
+The course appends the arrowhead body then the two-sided winglets into one drawable.
+Both parts use white so the local and remote pilots retain their blue and magenta tints.
+To colour just the wings, change the tint passed to their `render_parts_append` call.
+
+[hull.obj](meshes/hull.obj) holds the same triangles in the same order as one mesh for
+desktop preview, the WebGPU formation viewer and the compact package. Keep it in sync
+when editing either part.
+
 [rail.obj](meshes/rail.obj) is a cube scaled to form the gate rails and windsock bands.
 At load time the course batches eight rails into one mesh shared by the six gates.
 Each gate uses its own route centre and facing. The windsock bands move independently.
 
-The six gate positions and both meshes
+The six gate positions and the meshes
 come from [splitdaai's original Spaceship example](https://github.com/splitdaai/2NN3D/blob/46819b86c1324f5e4cf8b1601e62fb745bc74967/examples/spaceship/course.c#L8-L24).
 They use the [project MIT licence](../../../LICENSE).
 
