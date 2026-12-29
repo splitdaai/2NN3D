@@ -39,6 +39,8 @@ static void server_test_sessions(server_cfg_t cfg);
 static void server_test_pending(server_cfg_t cfg);
 /* Keep one session alive through the other's timeout, then close it explicitly. */
 static void server_test_keepalive(server_cfg_t cfg);
+/* Attach only fresh, exclusive routes. One player's lost transport leaves the other live. */
+static void server_test_routes(server_cfg_t cfg);
 /* Release the owned endpoints of a non-null simulated link. */
 static void server_test_release(const server_link_t *link);
 /* Advance the borrowed server in handshake time, even across clamped simulation frames. */
@@ -74,6 +76,7 @@ int main(void)
     server_test_sessions(cfg);
     server_test_pending(cfg);
     server_test_keepalive(cfg);
+    server_test_routes(cfg);
     return EXIT_SUCCESS;
 }
 
@@ -202,6 +205,43 @@ static void server_test_keepalive(server_cfg_t cfg)
     CHECK(net_poll(active.client.endpoint, &event) == NET_OK && event.kind == NET_DISCONNECTED);
     server_test_release(&silent);
     server_test_release(&active);
+}
+
+static void server_test_routes(server_cfg_t cfg)
+{
+    static delivery_t first, second;
+    server_t server = {0};
+    server_trace_t trace = {0};
+    cfg.context = &trace;
+    cfg.idle_ticks = 0;
+    CHECK(server_init(&server, cfg) == SERVER_OK);
+    server_link_t lost = {0}, live = {0};
+    CHECK(server_test_join(&server, &lost, 0) == SERVER_OK);
+    nn_ref_t ref = trace.last.ref;
+    delivery_cfg_t route = {
+        .transfer_ms = HANDSHAKE_TIMEOUT_MS, .retry_ms = TEST_RETRY_MS, .route = SERVER_DATA
+    };
+    CHECK(server_attach_delivery(&server, ref, &first, route) == SERVER_ERR_ARG);
+    route.route = CLIENT_RELIABLE;
+    CHECK(server_attach_delivery(&server, ref, NULL, route) == SERVER_ERR_ARG);
+    route.retry_ms = 0;
+    CHECK(server_attach_delivery(&server, ref, &first, route) == SERVER_ERR_ARG);
+    route.retry_ms = TEST_RETRY_MS;
+    CHECK(server_attach_delivery(&server, ref, &first, route) == SERVER_OK);
+    CHECK(server_attach_delivery(&server, ref, &second, route) == SERVER_ERR_ARG);
+    CHECK(server_test_join(&server, &live, 1) == SERVER_OK);
+    CHECK(server_attach_delivery(&server, trace.last.ref, &first, route) == SERVER_ERR_ARG);
+    CHECK(server_attach_delivery(&server, trace.last.ref, &second, route) == SERVER_OK);
+    uint8_t byte = SERVER_TEST_INPUT;
+    CHECK(delivery_send(&first, (delivery_payload_t){&byte, 1}) == DELIVERY_OK);
+    CHECK(delivery_send(&second, (delivery_payload_t){&byte, 1}) == DELIVERY_OK);
+    CHECK(net_disconnect(lost.source.endpoint, lost.peer) == NET_OK);
+    CHECK(server_advance(&server, cfg.timestep.step_s) == SERVER_OK);
+    CHECK(first.fault == DELIVERY_ERR_SEND && second.fault == DELIVERY_OK && trace.ticks == 1);
+    net_event_t event = {0};
+    CHECK(net_poll(live.client.endpoint, &event) == NET_OK && event.bytes[0] == CLIENT_RELIABLE);
+    server_test_release(&lost);
+    server_test_release(&live);
 }
 
 static void server_test_release(const server_link_t *link)

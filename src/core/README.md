@@ -7,8 +7,9 @@ handles are plain numbers here. `src/gfx` gives them meaning.
 
 For a flying craft, give [`flight_cfg_t`](../../include/nn3d/flight.h) the action
 ids, rates and starting pose. Each frame, pass `flight_read` to `flight_latch`, then call
-`flight_step` once for every fixed step. A tap between steps still counts and the first
-step applies the frame's whole look, so motion does not depend on the frame rate. Each step
+`flight_step` once for every fixed step. A boost tap fires once even if its frame ran
+no steps. Holding boost drives every step. The first step applies the accumulated look
+angles and banking follows the look rate through the frame's remaining steps. Each step
 reports the line it covered for course checks. Set `bounded` to rebound inside a
 `physics_volume_t`. Copy `flight_t` to save a checkpoint.
 

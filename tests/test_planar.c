@@ -12,8 +12,18 @@ static void test_planar_motion(planar_view_t saved);
 /* Change one input at a time without moving the eye. */
 static void test_planar_invalidations(planar_view_t saved);
 
+/* Collect both views, then skip the mirror while its render target remains allocated. */
+static void test_planar_requests(void);
+
+/* Merge levels before fallback and ignore history from a removed node. */
+static void test_planar_views(renderer_t *renderer, scene_t *scene, nn_ref_t root);
+
 /* Verify view dependencies using the renderer's real CPU content key. */
 static void test_planar_content(void);
+
+/* Vary one capture input at a time with ripples and a surface override enabled. */
+static void test_planar_appearance(const renderer_t *renderer, render_pass_t pass,
+                                   scene_material_t *material);
 
 /* Reject malformed inputs even when the saved view is identical. */
 static void test_planar_inputs(planar_view_t saved);
@@ -27,6 +37,7 @@ static void test_planar_presets(void);
 void test_planar_run(void)
 {
     test_planar_content();
+    test_planar_requests();
     test_planar_world();
     test_planar_presets();
     planar_view_t saved = {
@@ -53,6 +64,63 @@ void test_planar_run(void)
     test_planar_inputs(saved);
 }
 
+static void test_planar_requests(void)
+{
+    static renderer_t renderer;
+    static scene_t scene;
+    mesh_cache_t cache;
+    mesh_slot_t slot;
+    scene_detail_t detail = {
+        .cache = &cache, .count = 1, .radius_m = 1, .max_error_px = 20,
+        .levels = {{.slot = 0, .error_m = 1}}
+    };
+    nn_ref_t root = {0};
+    mesh_t coarse = {.vao = 1, .index_count = 3, .radius_m = 1};
+    texture_t mask = {.id = 1};
+    if (!test_check(mesh_cache_init(&cache, &slot, 1, 0) == MESH_OK &&
+                    scene_init(&scene) == SCENE_OK &&
+                    scene_present_root(&scene, &root, vec_make(0, 0, -10)) == SCENE_OK &&
+                    scene_set_drawable(&scene, root.slot, coarse, mask) == SCENE_OK &&
+                    scene_set_detail(&scene, root.slot, &detail) == SCENE_OK,
+                    "detail request fixture with only coarse mesh resident"))
+        return;
+    renderer.planar.target.framebuffer = 1;
+    test_check(render_requested_level(NULL, root) == SCENE_MAX_LODS &&
+               render_requested_level(&renderer, root) == SCENE_MAX_LODS,
+               "no requests before the first draw");
+    test_planar_views(&renderer, &scene, root);
+}
+
+static void test_planar_views(renderer_t *renderer, scene_t *scene, nn_ref_t root)
+{
+    mat_perspective_t lens = {.fov_y_rad = MAT_PI / 2, .aspect = 1, .near_m = 0.1f, .far_m = 100};
+    draw_view_t distant = {.view = mat_identity(), .height_px = 200};
+    if (!test_check(mat_perspective(&distant.projection, lens) == MAT_OK, "detail lens"))
+        return;
+    draw_view_t close = distant;
+    close.view = mat_translate(vec_make(0, 0, 7));
+    test_check(render_collect_view(renderer, scene, distant, false) == RENDER_OK &&
+               render_requested_level(renderer, root) == 1, "coarse request in main view");
+    test_check(render_collect_view(renderer, scene, close, true) == RENDER_OK &&
+               renderer->planar.queue.history[root.slot].level == 1 &&
+               render_requested_level(renderer, root) == 0, "mirror wants missing fine mesh");
+    nn_ref_t stale = root;
+    ++stale.generation;
+    test_check(render_requested_level(renderer, stale) == SCENE_MAX_LODS &&
+               render_requested_level(renderer, NN_REF_NONE) == SCENE_MAX_LODS,
+               "requests belong to the matching node generation");
+    test_check(render_collect_view(renderer, scene, distant, false) == RENDER_OK &&
+               render_requested_level(renderer, root) == 1,
+               "an allocated mirror skipped this frame cannot keep a fine mesh resident");
+    test_check(render_collect_view(renderer, scene, close, false) == RENDER_OK &&
+               render_collect_view(renderer, scene, distant, true) == RENDER_OK &&
+               render_requested_level(renderer, root) == 0, "main view requests finer level");
+    test_check(scene_remove(scene, root.slot) == SCENE_OK &&
+               render_collect_view(renderer, scene, distant, false) == RENDER_OK &&
+               render_requested_level(renderer, root) == SCENE_MAX_LODS,
+               "a shorter scene cannot request the previous frame's decoration");
+}
+
 static void test_planar_content(void)
 {
     static renderer_t renderer;
@@ -66,15 +134,20 @@ static void test_planar_content(void)
     scene.nodes[0].material = scene_material_default();
     uint64_t original = render_planar_content(&renderer, &pass);
     view.image.contrast = 0.5f;
+    view.image.saturation = 0.75f;
     pass.time_s = 42;
     test_check(render_planar_content(&renderer, &pass) == original,
-               "display contrast and an idle clock reuse the linear mirror");
-    view.lighting.sun = 0.5f;
-    test_check(render_planar_content(&renderer, &pass) != original, "lighting updates mirror");
+               "display controls and an idle clock reuse the linear mirror");
     view = appearance_default();
     entry->mesh.vao = 1;
     test_check(render_planar_content(&renderer, &pass) != original, "replacement mesh in mirror");
     entry->mesh.vao = 0;
+    entry->mesh.index_count = 3;
+    test_check(render_planar_content(&renderer, &pass) != original, "mirror mesh index count");
+    entry->mesh.index_count = 0;
+    entry->radius_m = 1;
+    test_check(render_planar_content(&renderer, &pass) != original, "mirror draw radius");
+    entry->radius_m = 0;
     entry->model = mat_rotate_y(0.2f);
     test_check(render_planar_content(&renderer, &pass) != original,
                "changing presentation pose without a simulation step updates mirror");
@@ -83,6 +156,47 @@ static void test_planar_content(void)
     scene.nodes[0].material.surface = view.surface;
     scene.nodes[0].material.surface.albedo = 0.25f;
     test_check(render_planar_content(&renderer, &pass) != original, "new material in mirror");
+    test_planar_appearance(&renderer, pass, &scene.nodes[0].material);
+}
+
+static void test_planar_appearance(const renderer_t *renderer, render_pass_t pass,
+                                   scene_material_t *material)
+{
+    appearance_t view = appearance_default();
+    view.water.ripple = 0.25f;
+    pass.appearance = &view;
+    uint64_t key = render_planar_content(renderer, &pass);
+    const struct { float *field; const char *label; } changes[] = {
+        {&view.surface.albedo, "mirror view albedo"},
+        {&view.surface.roughness, "mirror view roughness"},
+        {&view.surface.dielectric_f0, "mirror view reflectance"},
+        {&view.lighting.sun, "mirror sun"},
+        {&view.lighting.sky, "mirror sky"},
+        {&view.lighting.local, "mirror local lights"},
+        {&view.water.tint.x, "mirror water tint"},
+        {&view.water.ripple, "mirror ripple strength"},
+        {&pass.time_s, "mirror ripple time"},
+        {&material->surface.albedo, "mirror override albedo"},
+        {&material->surface.roughness, "mirror override roughness"},
+        {&material->surface.dielectric_f0, "mirror override reflectance"}
+    };
+    for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); i++) {
+        float saved = *changes[i].field;
+        *changes[i].field = 0.5f;
+        test_check(render_planar_content(renderer, &pass) != key, changes[i].label);
+        *changes[i].field = saved;
+    }
+    material->water = true;
+    test_check(render_planar_content(renderer, &pass) != key, "mirror water material");
+    material->water = false;
+    view.lighting.light_props = true;
+    test_check(render_planar_content(renderer, &pass) != key, "mirror prop lighting");
+    render_batch_t batch = {.count = 1, .material = scene_material_default()};
+    pass.batches = &batch;
+    pass.batch_count = 1;
+    key = render_planar_content(renderer, &pass);
+    batch.material.water = true;
+    test_check(render_planar_content(renderer, &pass) != key, "mirror batch material");
 }
 
 static void test_planar_motion(planar_view_t saved)

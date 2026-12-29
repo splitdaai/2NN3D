@@ -232,9 +232,9 @@ static server_status_t server_run_receive(server_run_t *run, net_t *endpoint,
     }
     if (status == SERVER_LIMIT)
         stats->limited++;
-    /* A lost reply or a stale carrier event must not stop unrelated rooms. */
-    if (status == SERVER_ERR_SEND || status == SERVER_ERR_PEER || status == SERVER_IGNORED ||
-        status == SERVER_LIMIT)
+    /* One peer's route fault, lost reply or stale event must not stop unrelated rooms. */
+    if (status == SERVER_ERR_SEND || status == SERVER_ERR_PEER || status == SERVER_ERR_DELIVERY ||
+        status == SERVER_IGNORED || status == SERVER_LIMIT)
         return SERVER_OK;
     return status;
 }

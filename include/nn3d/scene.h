@@ -214,7 +214,9 @@ scene_material_t scene_material_default(void);
 scene_status_t scene_set_material(scene_t *scene, size_t node, scene_material_t material);
 
 /* Borrows an immutable table, including across presentation copies. Pass NULL to clear it.
- * Cache slots may be empty. Returns SCENE_ERR_ARG for invalid distances or levels. */
+ * With a cache, call scene_set_drawable first. The permanent coarse mesh must be live,
+ * indexed and no larger than radius_m. Cache slots may be empty. A missing or invalid
+ * coarse mesh, invalid distances or invalid levels return SCENE_ERR_ARG. */
 scene_status_t scene_set_detail(scene_t *scene, size_t node, const scene_detail_t *detail);
 
 /* Shows or hides a node. A hidden node is not drawn. */
@@ -231,6 +233,13 @@ scene_status_t scene_snapshot(scene_t *scene);
  * space. Manual matrices use their current local transform. Fails on aliasing or alpha
  * outside [0,1]. */
 scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha);
+
+/* Append a root to the display graph after scene_interpolate, leaving simulation slots
+ * untouched. Its world transform is ready for drawing. Supply a separate zero-initialized
+ * reference per decoration and pass it back each frame to retain draw history at the
+ * same slot. A moved slot gets a new generation. Returns SCENE_ERR_FULL at capacity,
+ * SCENE_ERR_ARG for NULL or a duplicate, and leaves both arguments intact on failure. */
+scene_status_t scene_present_root(scene_t *view, nn_ref_t *root, vec3_t position);
 
 /* Copies the local translation. */
 scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node);

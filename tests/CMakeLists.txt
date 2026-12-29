@@ -14,6 +14,21 @@ else()
     message(STATUS "Skipping nn3d_web_build_test because Node.js was not found")
 endif()
 
+if(TARGET nn3d_dogeos_desktop)
+    add_executable(nn3d_dogeos_desktop_test test_dogeos_desktop.c)
+    target_link_libraries(nn3d_dogeos_desktop_test PRIVATE nn3d_dogeos_desktop)
+    target_compile_options(nn3d_dogeos_desktop_test PRIVATE ${NN3D_WARNINGS})
+    find_program(NN3D_OPENSSL openssl)
+    if(NN3D_NODE AND NN3D_OPENSSL)
+        add_test(NAME nn3d_dogeos_desktop_test COMMAND "${NN3D_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/dogeos_desktop.mjs"
+            $<TARGET_FILE:nn3d_dogeos_desktop_test> "${NN3D_OPENSSL}")
+        set_tests_properties(nn3d_dogeos_desktop_test PROPERTIES TIMEOUT 60)
+    else()
+        message(STATUS "Skipping desktop HTTPS test (needs Node.js and openssl)")
+    endif()
+endif()
+
 add_executable(nn3d_core_test
     test_main.c
     test_settings.c
@@ -77,6 +92,16 @@ add_executable(nn3d_dogeos_test test_dogeos.c)
 target_link_libraries(nn3d_dogeos_test PRIVATE nn3d_dogeos)
 target_compile_options(nn3d_dogeos_test PRIVATE ${NN3D_WARNINGS})
 add_test(NAME nn3d_dogeos_test COMMAND nn3d_dogeos_test)
+
+if(EMSCRIPTEN)
+    add_executable(nn3d_dogeos_web_test test_dogeos_web.c)
+    target_link_libraries(nn3d_dogeos_web_test PRIVATE nn3d_dogeos_web)
+    target_compile_options(nn3d_dogeos_web_test PRIVATE ${NN3D_WARNINGS})
+    set(test_host "${CMAKE_CURRENT_SOURCE_DIR}/dogeos_web_host.js")
+    target_link_options(nn3d_dogeos_web_test PRIVATE "--js-library=${test_host}")
+    set_property(TARGET nn3d_dogeos_web_test APPEND PROPERTY LINK_DEPENDS "${test_host}")
+    add_test(NAME nn3d_dogeos_web_test COMMAND nn3d_dogeos_web_test)
+endif()
 
 add_executable(nn3d_preferences_test storage/test_preferences.c)
 target_link_libraries(nn3d_preferences_test PRIVATE nn3d_core)

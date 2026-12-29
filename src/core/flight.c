@@ -33,8 +33,7 @@ static float flight_keep(float waiting, float latest);
 static flight_command_t flight_merge(flight_command_t waiting, flight_command_t latest);
 
 /* Turn, pitch and bank for one step, including the whole waiting look. */
-static void flight_steer(flight_state_t *state, const flight_tuning_t *tuning,
-                         const flight_command_t *command, float dt_s);
+static void flight_steer(flight_state_t *state, const flight_t *flight, float dt_s);
 
 /* Forward speed after one step of throttle, brake or coasting. */
 static float flight_speed(const flight_tuning_t *tuning, const flight_command_t *command,
@@ -75,8 +74,9 @@ flight_command_t flight_read(const flight_t *flight, const input_t *input, float
     command.throttle = input_axis(input, actions->throttle);
     command.brake = input_axis(input, actions->brake);
     /* A key pressed and released within one frame only leaves an edge. */
-    command.boost = input_axis(input, actions->boost) > 0 ||
-                    input_is_pressed(input, actions->boost);
+    command.boost = input_axis(input, actions->boost) > 0;
+    command.boost_pressed = input_is_pressed(input, actions->boost);
+    command.frame_s = frame_s;
     /* Devices count right and down. The engine turns left and pitches up. */
     command.look_yaw_rad = -input_look_delta(input, actions->look_x, tuning->look_yaw_per_px,
                                              tuning->look_yaw_rad_s * frame_s);
@@ -90,12 +90,18 @@ flight_status_t flight_latch(flight_t *flight, const flight_command_t *command)
     if (!flight || !command || !flight_is_axis(command->turn) || !flight_is_axis(command->tilt) ||
         !flight_is_axis(command->lift) || !flight_is_axis(command->throttle) ||
         !flight_is_axis(command->brake) || command->brake < 0 ||
-        !isfinite(command->look_yaw_rad) || !isfinite(command->look_pitch_rad))
+        !(command->frame_s >= 0))
         return FLIGHT_ERR_ARG;
+    flight_command_t next = flight->pending ? flight_merge(flight->command, *command) : *command;
+    if (!isfinite(next.look_yaw_rad) || !isfinite(next.look_pitch_rad) || !isfinite(next.frame_s))
+        return FLIGHT_ERR_ARG;
+    /* Use the final angles after the caller's edits, including any frames without a step. */
+    flight->look_yaw_rad_s = next.frame_s > 0 ? (double)next.look_yaw_rad / next.frame_s : 0;
     flight->held = *command;
+    flight->held.boost_pressed = false;
     flight->held.look_yaw_rad = 0;
     flight->held.look_pitch_rad = 0;
-    flight->command = flight->pending ? flight_merge(flight->command, *command) : *command;
+    flight->command = next;
     flight->pending = true;
     return FLIGHT_OK;
 }
@@ -109,7 +115,7 @@ flight_status_t flight_step(flight_t *flight, flight_path_t *out_path, float dt_
     if (dt_s > 0) {
         const flight_tuning_t *tuning = &flight->cfg.tuning;
         const flight_command_t *command = &flight->command;
-        flight_steer(&state, tuning, command, dt_s);
+        flight_steer(&state, flight, dt_s);
         physics_kinematic_t *motion = &state.motion;
         motion->speed_mps = flight_speed(tuning, command, motion->speed_mps, dt_s);
         motion->vertical_mps = flight_approach(motion->vertical_mps,
@@ -119,7 +125,8 @@ flight_status_t flight_step(flight_t *flight, flight_path_t *out_path, float dt_
         if (flight->cfg.bounded && physics_rebound(motion, &flight->cfg.volume) != PHYSICS_OK)
             return FLIGHT_ERR_ARG;
         if (!isfinite(motion->position.x) || !isfinite(motion->position.y) ||
-            !isfinite(motion->position.z) || !isfinite(motion->yaw_rad))
+            !isfinite(motion->position.z) || !isfinite(motion->yaw_rad) ||
+            !isfinite(state.roll_rad))
             return FLIGHT_ERR_ARG;
         motion->yaw_rad = remainderf(motion->yaw_rad, FLIGHT_TURN_RAD);
         flight->state = state;
@@ -218,24 +225,30 @@ static flight_command_t flight_merge(flight_command_t waiting, flight_command_t 
         .throttle = flight_keep(waiting.throttle, latest.throttle),
         .brake = flight_keep(waiting.brake, latest.brake),
         .boost = waiting.boost || latest.boost,
+        .boost_pressed = waiting.boost_pressed || latest.boost_pressed,
+        .frame_s = waiting.frame_s + latest.frame_s,
         .look_yaw_rad = waiting.look_yaw_rad + latest.look_yaw_rad,
         .look_pitch_rad = waiting.look_pitch_rad + latest.look_pitch_rad
     };
 }
 
-static void flight_steer(flight_state_t *state, const flight_tuning_t *tuning,
-                         const flight_command_t *command, float dt_s)
+static void flight_steer(flight_state_t *state, const flight_t *flight, float dt_s)
 {
-    assert(state && tuning && command && dt_s > 0);
+    assert(state && flight && dt_s > 0);
+    const flight_tuning_t *tuning = &flight->cfg.tuning;
+    const flight_command_t *command = &flight->command;
     physics_kinematic_t *motion = &state->motion;
     motion->yaw_rad += command->turn * tuning->yaw_rad_s * dt_s + command->look_yaw_rad;
     float pitch = motion->pitch_rad + command->tilt * tuning->pitch_rad_s * dt_s +
                   command->look_pitch_rad;
     motion->pitch_rad = vec_clampf(pitch, -tuning->pitch_limit_rad, tuning->pitch_limit_rad);
-    float turn = command->turn;
-    if (tuning->look_bank_rad_s > 0)
-        turn += command->look_yaw_rad / (tuning->look_bank_rad_s * dt_s);
-    float bank = tuning->bank_rad * vec_clampf(turn, -1, 1);
+    double turn = command->turn;
+    if (tuning->look_bank_rad_s > 0) {
+        double rate = command->frame_s > 0 ? flight->look_yaw_rad_s :
+                      (double)command->look_yaw_rad / dt_s;
+        turn += rate / tuning->look_bank_rad_s;
+    }
+    float bank = tuning->bank_rad * (float)fmin(1, fmax(-1, turn));
     state->roll_rad = ease_damp(state->roll_rad, bank, tuning->bank_s, dt_s);
 }
 
@@ -247,7 +260,7 @@ static float flight_speed(const flight_tuning_t *tuning, const flight_command_t 
         return flight_approach(speed_mps, 0, command->brake * tuning->brake_mps2 * dt_s);
     if (command->throttle < 0)
         return flight_reverse(tuning, command->throttle, speed_mps, dt_s);
-    if (command->boost)
+    if (command->boost || command->boost_pressed)
         return flight_approach(speed_mps, tuning->boost_mps, tuning->boost_mps2 * dt_s);
     if (command->throttle > 0)
         return flight_approach(speed_mps, command->throttle * tuning->cruise_mps,

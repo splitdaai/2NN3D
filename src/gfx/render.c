@@ -352,6 +352,7 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     if (renderer == NULL)
         return RENDER_ERR_ARG;
     renderer->stats = (perf_render_t){0};
+    renderer->request_slots = 0;
     RENDER_TRY(render_validate(pass));
     RENDER_TRY(render_check_skin_limit(renderer, pass));
     appearance_t neutral = appearance_default();
@@ -374,6 +375,8 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         renderer->timer.discard_pending = true;
     bool timing = measure && render_timer_begin(renderer);
     render_status_t status = render_view(renderer, pass);
+    if (status != RENDER_OK)
+        renderer->request_slots = 0;
     if (timing)
         render_timer_end(&renderer->timer);
     return status;
@@ -575,9 +578,7 @@ static render_status_t render_collect(renderer_t *renderer, const render_mesh_ba
         .wind_dir = pass->env.wind_dir, .wind_strength_m = pass->env.wind_strength_m,
         .wind_time_s = pass->env.wind_time_s
     };
-    draw_queue_t *queue = batch->capturing ? &renderer->planar.queue : &renderer->queue;
-    draw_status_t status = draw_collect(queue, pass->scene, gather);
-    return status == DRAW_OK ? RENDER_OK : RENDER_ERR_ARG;
+    return render_collect_view(renderer, pass->scene, gather, batch->capturing);
 }
 
 static bool render_has_local_capacity(void)

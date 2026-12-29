@@ -25,9 +25,8 @@ enum {
  * launch. The wingman uses the decoded samples to modulate its throttle. */
 typedef struct {
     net_t *ends[FLIGHT_ENDS];
-    net_peer_t host_peer;
     client_t client;
-    packet_identity_t identity;
+    packet_identity_t game;
     delivery_t guide;
     uint8_t outgoing[FLIGHT_GUIDE_BYTES];
     uint8_t storage[FLIGHT_GUIDE_BYTES];
@@ -44,6 +43,9 @@ void flight_link_deinit(flight_link_t *link);
 
 /* Pump one tick of control traffic and reliable retransmission. */
 link_status_t flight_link_advance(flight_link_t *link, uint64_t now_ms);
+
+/* Attach the reliable route and queue the guide on SERVER_JOIN. */
+link_status_t flight_link_queue(flight_link_t *link, server_t *server, nn_ref_t ref);
 
 /* Feed one host event into the appropriate route. Borrow the game context for the session. */
 link_status_t flight_link_host(flight_link_t *link, server_t *server, void *context,

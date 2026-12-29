@@ -25,6 +25,9 @@ typedef enum {
 } native_phase_t;
 typedef struct {
     native_phase_t phase;
+#ifdef NN3D_WSS
+    struct native_tls *tls;
+#endif
     int fd;
     struct sockaddr_storage address;
     socklen_t address_size;
@@ -46,6 +49,18 @@ typedef struct {
     net_event_t pending;
     bool has_pending;
 } native_net_t;
+
+#ifdef NN3D_WSS
+/* Stage a verified TLS connection and its upgrade without waiting for the network. */
+bool native_tls_start(native_net_t *net);
+/* Advance DNS, TCP and TLS once. Only a verified connection enters SLOT_UPGRADE. */
+void native_tls_poll(native_net_t *net, native_peer_t *peer);
+/* Send pending bytes or receive into available space. False ends the connection. */
+bool native_tls_send(native_peer_t *peer);
+bool native_tls_receive(native_peer_t *peer);
+/* Cancel pending work and release the connection, if present. */
+void native_tls_destroy(struct native_tls *tls);
+#endif
 
 /* Monotonic milliseconds for carrier timeouts. */
 uint64_t native_now(void);

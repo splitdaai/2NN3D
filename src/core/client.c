@@ -53,6 +53,8 @@ client_status_t client_init(client_t *client, const client_cfg_t *cfg)
     client->sent_bytes = 0;
     client->received_bytes = 0;
     client->next = 0;
+    client->sampled = 0;
+    client->has_sample = false;
     client->lost = false;
     /* Every datagram already has a fixed size limit, so only the rolling second applies. */
     packet_status_t budget = packet_budget_init(&client->budget, cfg->bytes_per_s,
@@ -328,9 +330,15 @@ static client_status_t client_reliable(client_t *client, const net_event_t *even
 static void client_measure(client_t *client, const packet_ack_t *ack)
 {
     assert(client && ack);
-    bool updated = packet_loss_update(&client->loss, ack, client->next);
-    if (updated && (uint16_t)(client->next - ack->latest) <= PACKET_WINDOW)
-        client->rtt_ms = client->now_ms - client->sent_ms[ack->latest % PACKET_WINDOW];
+    /* Late receipts can fill gaps in the loss map. Only a newer receipt samples RTT. */
+    if (!packet_loss_update(&client->loss, ack, client->next))
+        return;
+    if ((uint16_t)(client->next - ack->latest) > PACKET_WINDOW ||
+        (client->has_sample && !packet_is_newer(ack->latest, client->sampled)))
+        return;
+    client->sampled = ack->latest;
+    client->has_sample = true;
+    client->rtt_ms = client->now_ms - client->sent_ms[ack->latest % PACKET_WINDOW];
 }
 
 static client_status_t client_delivery(delivery_status_t status)

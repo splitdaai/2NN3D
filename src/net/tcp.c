@@ -16,6 +16,8 @@
 
 /* Flushes as much of the bounded output as the socket will take. */
 static bool tcp_flush(native_peer_t *peer);
+/* Advance the pending connection without waiting for network activity. */
+static void tcp_connect(native_net_t *net, native_peer_t *peer);
 /* Receives a single chunk into remaining input space. */
 static bool tcp_receive(native_peer_t *peer);
 /* Verifies an upgrade and queues the server response if needed. */
@@ -69,6 +71,25 @@ bool native_request(native_net_t *net, native_peer_t *peer)
     return true;
 }
 
+static void tcp_connect(native_net_t *net, native_peer_t *peer)
+{
+    assert(net && peer && peer->phase == SLOT_CONNECTING);
+#ifdef NN3D_WSS
+    if (peer->tls) {
+        native_tls_poll(net, peer);
+        return;
+    }
+#endif
+    if (!native_ready(peer->fd, POLLOUT))
+        return;
+    int error = 0;
+    socklen_t size = sizeof(error);
+    if (getsockopt(peer->fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0 || error != 0)
+        native_end(net, peer);
+    else
+        peer->phase = SLOT_UPGRADE;
+}
+
 net_status_t native_tcp_poll(native_net_t *net, native_peer_t *peer, net_event_t *event)
 {
     if (peer->phase != SLOT_OPEN && native_now() - peer->since >= NATIVE_HANDSHAKE_MS) {
@@ -76,15 +97,9 @@ net_status_t native_tcp_poll(native_net_t *net, native_peer_t *peer, net_event_t
         return NET_EMPTY;
     }
     if (peer->phase == SLOT_CONNECTING) {
-        if (!native_ready(peer->fd, POLLOUT))
+        tcp_connect(net, peer);
+        if (peer->phase != SLOT_UPGRADE)
             return NET_EMPTY;
-        int error = 0;
-        socklen_t size = sizeof(error);
-        if (getsockopt(peer->fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0 || error != 0) {
-            native_end(net, peer);
-            return NET_EMPTY;
-        }
-        peer->phase = SLOT_UPGRADE;
     }
     if (!tcp_flush(peer) || (peer->close_received && peer->tx_size == 0)) {
         native_end(net, peer);
@@ -144,6 +159,10 @@ net_status_t native_frame(native_net_t *net, native_peer_t *peer, uint8_t opcode
 
 static bool tcp_flush(native_peer_t *peer)
 {
+#ifdef NN3D_WSS
+    if (peer->tls)
+        return native_tls_send(peer);
+#endif
     if (peer->tx_size == 0 || !native_ready(peer->fd, POLLOUT))
         return true;
     ssize_t count = send(peer->fd, peer->tx + peer->tx_offset, peer->tx_size - peer->tx_offset,
@@ -163,6 +182,10 @@ static bool tcp_receive(native_peer_t *peer)
     size_t space = sizeof(peer->input) - peer->input_size;
     if (space == 0)
         return false;
+#ifdef NN3D_WSS
+    if (peer->tls)
+        return native_tls_receive(peer);
+#endif
     if (!native_ready(peer->fd, POLLIN))
         return true;
     ssize_t count = recv(peer->fd, peer->input + peer->input_size, space, 0);

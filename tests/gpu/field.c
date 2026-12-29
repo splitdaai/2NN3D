@@ -45,6 +45,9 @@ typedef struct {
 /* Build both meshes and populate the field from a single patch of terrain. */
 static bool gpu_field_init(gpu_field_t *field, terrain_t *terrain, mesh_cpu_t *cpu);
 
+/* Finer tufts must keep the same bounds and report only the bytes uploaded. */
+static bool gpu_field_cards(void);
+
 /* Populate borrowed scratch storage using the same terrain as the ground mesh. */
 static bool gpu_field_scatter(gpu_field_t *field, const terrain_t *terrain);
 
@@ -112,7 +115,31 @@ static bool gpu_field_init(gpu_field_t *field, terrain_t *terrain, mesh_cpu_t *c
     render_status_t ready = grass_init(&field->grass);
     if (ready != RENDER_OK)
         return false;
-    return gpu_field_scatter(field, terrain);
+    return gpu_field_cards() && gpu_field_scatter(field, terrain);
+}
+
+static bool gpu_field_cards(void)
+{
+    mesh_t mesh = {0};
+    size_t bytes = 0;
+    if (grass_upload_cards(NULL, &bytes, 1) != RENDER_ERR_ARG ||
+        grass_upload_cards(&mesh, NULL, 1) != RENDER_ERR_ARG ||
+        grass_upload_cards(&mesh, &bytes, 0) != RENDER_ERR_ARG ||
+        grass_upload_cards(&mesh, &bytes, GRASS_MAX_CARDS + 1) != RENDER_ERR_ARG)
+        return false;
+    static const size_t counts[] = {1, 12, GRASS_MAX_CARDS};
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
+        size_t count = counts[i];
+        if (grass_upload_cards(&mesh, &bytes, count) != RENDER_OK)
+            return false;
+        bool valid = mesh_is_live(mesh) && mesh.index_count == (int32_t)(6 * count) &&
+                     bytes == count * (4 * sizeof(mesh_vertex_t) + 6 * sizeof(uint32_t)) &&
+                     mesh.radius_m > 1.118f && mesh.radius_m < 1.119f;
+        mesh_deinit(&mesh);
+        if (!valid)
+            return false;
+    }
+    return true;
 }
 
 static bool gpu_field_scatter(gpu_field_t *field, const terrain_t *terrain)

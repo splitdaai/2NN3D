@@ -12,10 +12,6 @@ enum {
 };
 const float CONVOY_PI = 3.14159265f;
 
-/* Encode one circuit and queue it on the host's reliable route. */
-static rover_status_t convoy_link_queue(convoy_link_t *link);
-/* Send the host's next due guide piece, if any. */
-static rover_status_t convoy_link_guide(convoy_link_t *link);
 /* Publish the received guide only after decoding every entry. */
 static rover_status_t convoy_link_decode(convoy_link_t *link, delivery_payload_t guide);
 
@@ -28,7 +24,7 @@ rover_status_t convoy_link_init(convoy_link_t *link, uint32_t seed)
     if (opened != NET_OK)
         return ROVER_ERR_BOOT;
     client_cfg_t client = {
-        .net = link->ends[CONVOY_CLIENT], .game = link->identity, .nonce = seed,
+        .net = link->ends[CONVOY_CLIENT], .game = link->game, .nonce = seed,
         .storage = link->storage, .capacity = sizeof(link->storage),
         .transfer_ms = HANDSHAKE_TIMEOUT_MS, .retry_ms = CONVOY_RETRY_MS,
         .bytes_per_s = CONVOY_BYTES_PER_S
@@ -36,7 +32,7 @@ rover_status_t convoy_link_init(convoy_link_t *link, uint32_t seed)
     client_status_t started = client_init(&link->client, &client);
     if (started != CLIENT_OK)
         return ROVER_ERR_BOOT;
-    return convoy_link_queue(link);
+    return ROVER_OK;
 }
 
 void convoy_link_deinit(convoy_link_t *link)
@@ -59,9 +55,9 @@ rover_status_t convoy_link_advance(convoy_link_t *link, uint64_t now_ms)
     if (moved != NET_OK)
         return ROVER_ERR_STEP;
     client_status_t advanced = client_advance(&link->client, now_ms);
-    if (advanced != CLIENT_OK)
+    if (advanced != CLIENT_OK || link->guide.fault != DELIVERY_OK)
         return ROVER_ERR_STEP;
-    return convoy_link_guide(link);
+    return ROVER_OK;
 }
 
 rover_status_t convoy_link_host(convoy_link_t *link, server_t *server, void *context,
@@ -69,16 +65,11 @@ rover_status_t convoy_link_host(convoy_link_t *link, server_t *server, void *con
 {
     if (!link || !server || !context || !event)
         return ROVER_ERR_ARG;
-    if (event->kind == NET_CONNECTED)
-        link->host_peer = event->peer;
-    if (event->kind == NET_DATAGRAM && event->size && event->bytes[0] == CLIENT_RELIABLE) {
-        delivery_session_t session = {.identity = link->identity, .now_ms = link->now_ms};
-        delivery_status_t read = delivery_read(&link->guide, event, session);
-        return read == DELIVERY_OK ? ROVER_OK : ROVER_ERR_STEP;
-    }
     server_source_t source = {.endpoint = link->ends[CONVOY_HOST], .data = context};
     server_status_t result = server_receive(server, source, event);
-    return result == SERVER_OK || result == SERVER_IGNORED ? ROVER_OK : ROVER_ERR_STEP;
+    if (result == SERVER_IGNORED || result == SERVER_LIMIT)
+        return ROVER_OK;
+    return result == SERVER_OK ? ROVER_OK : ROVER_ERR_STEP;
 }
 
 rover_status_t convoy_link_read(convoy_link_t *link, packet_message_t *out,
@@ -120,9 +111,10 @@ void convoy_link_measure(convoy_link_t *link)
     link->measured = total;
 }
 
-static rover_status_t convoy_link_queue(convoy_link_t *link)
+rover_status_t convoy_link_queue(convoy_link_t *link, server_t *server, nn_ref_t ref)
 {
-    assert(link);
+    if (!link || !server)
+        return ROVER_ERR_ARG;
     packet_stream_t stream = packet_writer(link->outgoing, sizeof(link->outgoing));
     const float turn_rad = CONVOY_PI + CONVOY_PI;
     for (size_t i = 0; i < CONVOY_POINTS; i++) {
@@ -139,29 +131,11 @@ static rover_status_t convoy_link_queue(convoy_link_t *link)
     delivery_cfg_t cfg = {
         .transfer_ms = HANDSHAKE_TIMEOUT_MS, .retry_ms = CONVOY_RETRY_MS, .route = CLIENT_RELIABLE
     };
-    delivery_status_t queued = delivery_init(&link->guide, cfg);
-    if (queued != DELIVERY_OK)
+    if (server_attach_delivery(server, ref, &link->guide, cfg) != SERVER_OK)
         return ROVER_ERR_BOOT;
     delivery_payload_t guide = {.bytes = link->outgoing, .size = sizeof(link->outgoing)};
-    queued = delivery_send(&link->guide, guide);
+    delivery_status_t queued = delivery_send(&link->guide, guide);
     return queued == DELIVERY_OK ? ROVER_OK : ROVER_ERR_BOOT;
-}
-
-static rover_status_t convoy_link_guide(convoy_link_t *link)
-{
-    assert(link);
-    if (!link->identity.salt)
-        return ROVER_OK;
-    delivery_session_t session = {.identity = link->identity, .now_ms = link->now_ms};
-    delivery_frame_t frame = {0};
-    delivery_status_t due = delivery_write(&link->guide, &frame, session);
-    if (due == DELIVERY_EMPTY)
-        return ROVER_OK;
-    if (due != DELIVERY_OK)
-        return ROVER_ERR_STEP;
-    net_status_t sent = net_send(link->ends[CONVOY_HOST], link->host_peer, frame.bytes,
-                                 frame.size);
-    return sent == NET_OK ? ROVER_OK : ROVER_ERR_STEP;
 }
 
 static rover_status_t convoy_link_decode(convoy_link_t *link, delivery_payload_t guide)

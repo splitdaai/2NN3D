@@ -340,12 +340,59 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-web/examples/rove
 
 Open `http://localhost:8765/rover.html` and click the canvas to capture the mouse. Esc releases it. Reload the page to restart after quitting.
 
-## Offline DogeOS sign-in
+## DogeOS sign-in
 
 For wallet verification, use the shared [DogeOS sign-in service](../../services/dogeos/README.md)
 with [Rover's configuration](dogeos.json). From the service directory, set the TLS and origin
 variables described there and run `npm start -- ../../examples/rover/dogeos.json`.
 Rover uses Chikyū (chain 6281971), the game page at `/rover.html` and desktop approval at `/pair`.
+
+Build the [optional browser host](../../services/dogeos/web/README.md#build) for interactive
+solo play. Press Esc to release the mouse and choose **Sign in**. The HUD distinguishes
+a linked wallet from a verified player. Choose **Return to game**, then click the canvas
+to resume mouse look.
+
+### Desktop DogeOS sign-in
+
+Install the [desktop dependencies](../../src/dogeos/README.md#desktop-host). Use CMake
+3.19 or newer. Set the origin to the same trusted HTTPS site serving the browser host
+and the sign-in service. The default is `https://localhost:8443`.
+
+```sh
+cmake -S . -B build-desktop -DNN3D_DOGEOS_DESKTOP=ON \
+  -DNN3D_ROVER_DOGEOS_ORIGIN=https://play.example.org
+cmake --build build-desktop --target rover
+./build-desktop/examples/rover/rover
+```
+
+In solo play press **1** to sign in. Enter the HUD code in the browser. If the browser
+doesn't open, visit `/pair` on the configured site, such as `https://play.example.org/pair`.
+Check the game, account and code before signing and approving. Press **3** to cancel
+or **1** to log out after sign-in. Closing the browser leaves the game running.
+An expired or failed attempt can be retried with **1**. The corresponding gamepad
+buttons are right and down on the face of the controller.
+
+### Join a match
+
+Configure the [match server and TLS proxy](../../services/dogeos/README.md#match-passes)
+at the sign-in site. Use match name `practice` or set `NN3D_ROVER_MATCH_ID` at build time.
+For desktop, build with the sign-in dependencies above and run
+
+```sh
+cmake -S . -B build-desktop -DNN3D_DOGEOS_DESKTOP=ON -DNN3D_WSS=ON \
+  -DNN3D_ROVER_DOGEOS_ORIGIN=https://play.example.org
+cmake --build build-desktop --target rover
+./build-desktop/examples/rover/rover --join
+```
+
+On the [browser host](../../services/dogeos/web/README.md#build) open
+`/rover.html?join=1`. Sign in as usual. The HUD shows **JOINING MATCH** and then
+**MATCH JOINED** when the remote server has verified the pass. Sign out to leave.
+After **JOIN FAILED**, sign out and back in for a fresh pass. This mode demonstrates
+remote match membership while driving locally. Use `--multiplayer` separately for
+the local convoy.
+
+### Offline DogeOS sign-in
 
 Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.
 In interactive solo play, the lower HUD shows a simulated [sign-in](../../src/dogeos/README.md).

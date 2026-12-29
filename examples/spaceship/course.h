@@ -21,9 +21,6 @@ bool spaceship_course_init(spaceship_course_t *course);
 /* Populate a fresh scene using the retained resources. Replaces all node indices. */
 bool spaceship_course_place(spaceship_course_t *course, scene_t *scene);
 
-/* Update the three connected bands in the moving ship's local space. */
-bool spaceship_course_wind(const spaceship_course_t *course, scene_t *scene);
-
 /* Release uploaded geometry and its shared texture before the window closes. */
 void spaceship_course_deinit(spaceship_course_t *course);
 

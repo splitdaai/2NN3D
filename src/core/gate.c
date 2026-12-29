@@ -9,6 +9,7 @@
 #include "nn3d/gate.h"
 
 enum { GATE_NUMBERS = 6 };
+static const float GATE_UNIT_EPS = 1e-6f;
 
 /* A position in the text and the number of its current line. */
 typedef struct {
@@ -90,7 +91,7 @@ const char *gate_message(gate_status_t status)
     case GATE_ERR_IO: return "cannot read the gate file";
     case GATE_ERR_SIZE: return "line or file is too long";
     case GATE_ERR_RECORD: return "unknown record, expected gate";
-    case GATE_ERR_VALUE: return "expected a finite center and a nonzero facing";
+    case GATE_ERR_VALUE: return "expected a finite center and a normalizable facing";
     case GATE_ERR_CAPACITY: return "too many gates";
     case GATE_ERR_COUNT: return "gates are missing";
     }
@@ -198,11 +199,11 @@ static gate_status_t gate_parse(gate_t *out, bool *out_found, char *line)
             return GATE_ERR_VALUE;
     }
     vec3_t facing = vec_make(values[3], values[4], values[5]);
-    float length = vec_length(facing);
-    if (gate_word(&line) || !isfinite(length) || !(length > 0))
+    vec3_t unit = vec_normalize(facing);
+    if (gate_word(&line) || !(fabsf(vec_length(unit) - 1) <= GATE_UNIT_EPS))
         return GATE_ERR_VALUE;
     out->center = vec_make(values[0], values[1], values[2]);
-    out->facing = vec_normalize(facing);
+    out->facing = unit;
     *out_found = true;
     return GATE_OK;
 }

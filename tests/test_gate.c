@@ -43,6 +43,9 @@ static void test_gate_files(const char *dir);
 /* Check invalid storage, moves and progress. */
 static void test_gate_args(void);
 
+/* Invalid moves and progress must preserve the gate index and both clocks. */
+static void test_gate_invalid_moves(void);
+
 /* Check the center, rim, a near miss, no motion and motion along the plane. */
 static void test_gate_hits(void);
 
@@ -67,6 +70,7 @@ void test_gate_run(const char *dir)
     test_gate_errors();
     test_gate_files(dir);
     test_gate_args();
+    test_gate_invalid_moves();
     test_gate_hits();
     test_gate_endpoints();
     test_gate_order();
@@ -155,6 +159,7 @@ static void test_gate_errors(void)
     test_gate_refuses("gate nan 0 0 0 0 1\n", GATE_ERR_VALUE, 1);
     test_gate_refuses("gate 0 1e99 0 0 0 1\n", GATE_ERR_VALUE, 1);
     test_gate_refuses("gate 0 0 0 0 0 0\n", GATE_ERR_VALUE, 1);
+    test_gate_refuses("gate 0 0 0 0 0 -0.000001\n", GATE_ERR_VALUE, 1);
     test_gate_refuses("gate 0 0 0 1e30 1e30 0\n", GATE_ERR_VALUE, 1);
 
     gate_test_t test;
@@ -163,8 +168,12 @@ static void test_gate_errors(void)
     test_gate_make(&test);
     test_check(gate_read(&test.course, &line, zero, sizeof(zero) - 1) == GATE_ERR_VALUE &&
                line == 1, "gate text holds no zero bytes");
-    char wide[GATE_LINE_BYTES + 2];
+    static const char record[] = "gate 0 0 0 0 0 1";
+    char wide[GATE_LINE_BYTES + 1];
     memset(wide, ' ', sizeof(wide));
+    memcpy(wide, record, sizeof(record) - 1);
+    test_check(gate_read(&test.course, &line, wide, GATE_LINE_BYTES) == GATE_OK &&
+               line == 0 && test.course.count == 1, "a line at the byte limit loads");
     test_check(gate_read(&test.course, &line, wide, sizeof(wide)) == GATE_ERR_SIZE && line == 1,
                "a gate line has a limit");
 }
@@ -186,10 +195,20 @@ static void test_gate_files(const char *dir)
     test_check(test_write_text(path, "gate 1 2 3 0 0 -1\n") &&
                gate_read_file(&test.course, &line, path) == GATE_OK && line == 0 &&
                test.course.count == 1, "a gate file loads");
+    static const char last[] = "gate 4 5 6 0 0 1";
     FILE *file = fopen(path, "wb");
     if (test_check(file != NULL, "gate file opens")) {
-        for (size_t i = 0; i <= GATE_TEXT_BYTES; i++)
+        for (size_t i = sizeof(last) - 1; i < GATE_TEXT_BYTES; i++)
             fputc('\n', file);
+        fputs(last, file);
+        fclose(file);
+        test_check(gate_read_file(&test.course, &line, path) == GATE_OK && line == 0 &&
+                   test.course.count == 1 && test.gates[0].center.x == 4,
+                   "a file at the byte limit loads through its last byte");
+    }
+    file = fopen(path, "ab");
+    if (test_check(file != NULL, "gate file reopens")) {
+        fputc('\n', file);
         fclose(file);
         test_check(gate_read_file(&test.course, &line, path) == GATE_ERR_SIZE &&
                    test.course.count == 1, "a gate file has a limit");
@@ -221,11 +240,30 @@ static void test_gate_args(void)
     test_gate_text(&test, text);
     gate_restart(NULL);
     test_check(gate_advance(&test.course, NULL, move) == GATE_ERR_ARG, "a move needs a run");
-    move.dt_s = -1;
-    test_check(gate_advance(&test.course, &run, move) == GATE_ERR_ARG, "time runs forward");
-    move = (gate_move_t){.to = {.x = NAN}, .dt_s = 1};
-    test_check(gate_advance(&test.course, &run, move) == GATE_ERR_ARG, "a move is finite");
-    test_check(run.next == 0 && run.elapsed_s == 0, "a refused move changes nothing");
+}
+
+static void test_gate_invalid_moves(void)
+{
+    gate_test_t test;
+    test_gate_text(&test, "gate 0 0 -1 0 0 1\ngate 0 0 0 0 0 1\n");
+    const struct {
+        size_t next;
+        gate_move_t move;
+        const char *label;
+    } cases[] = {
+        {1, {{.z = -1}, {.z = 1}, -1}, "time runs forward"},
+        {1, {{.z = -1}, {.z = 1}, NAN}, "time is finite"},
+        {1, {{.x = NAN}, {.z = 1}, 1}, "a move starts at a finite point"},
+        {1, {{.z = -1}, {.x = NAN}, 1}, "a move ends at a finite point"},
+        {test.course.count + 1, {{.z = -1}, {.z = 1}, 1}, "progress cannot exceed the count"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        gate_run_t run = {.next = cases[i].next, .elapsed_s = 2, .gate_s = 1};
+        test_check(gate_advance(&test.course, &run, cases[i].move) == GATE_ERR_ARG,
+                   cases[i].label);
+        test_check(run.next == cases[i].next && run.elapsed_s == 2 && run.gate_s == 1,
+                   "a refused move preserves progress and times");
+    }
 }
 
 static void test_gate_hits(void)

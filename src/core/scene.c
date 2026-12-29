@@ -316,6 +316,31 @@ scene_status_t scene_interpolate(const scene_t *scene, scene_t *out, float alpha
     return SCENE_OK;
 }
 
+scene_status_t scene_present_root(scene_t *view, nn_ref_t *root, vec3_t position)
+{
+    if (!view || !root)
+        return SCENE_ERR_ARG;
+    size_t slot = view->count;
+    if (slot >= SCENE_MAX_NODES)
+        return SCENE_ERR_FULL;
+    if (root->slot < slot && view->nodes[root->slot].occupied &&
+        view->nodes[root->slot].generation == root->generation)
+        return SCENE_ERR_ARG;
+    uint64_t generation = root->generation;
+    if (root->slot != slot || !generation)
+        generation = nn_issue_generation();
+    if (!generation)
+        return SCENE_ERR_GENERATIONS;
+    scene_node_t *node = &view->nodes[slot];
+    scene_clear_node(node, NN_NONE);
+    node->generation = generation;
+    node->position = position;
+    view->count++;
+    scene_compose(view, slot);
+    *root = (nn_ref_t){.slot = slot, .generation = generation};
+    return SCENE_OK;
+}
+
 scene_status_t scene_position(const scene_t *scene, vec3_t *out_position, size_t node)
 {
     SCENE_TRY(scene_validate(scene, node));

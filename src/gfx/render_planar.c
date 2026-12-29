@@ -1,5 +1,5 @@
-/* render_planar.c: compare submitted image inputs, excluding the presentation clock,
- * output effects and the current camera. Only the camera has a reprojection budget. */
+/* render_planar.c: collect main and reflected views and compare capture inputs.
+ * Output effects stay out of the key. Only the camera has a reprojection budget. */
 
 #include <assert.h>
 
@@ -28,6 +28,33 @@ static uint64_t render_hash_queue(uint64_t hash, const draw_queue_t *queue,
                                   const render_pass_t *pass, bool casters);
 
 #define RENDER_HASH(field) hash = render_hash_bytes(hash, &(field), sizeof(field))
+
+render_status_t render_collect_view(renderer_t *renderer, const scene_t *scene,
+                                    draw_view_t view, bool reflected)
+{
+    assert(renderer && scene);
+    draw_queue_t *queue = reflected ? &renderer->planar.queue : &renderer->queue;
+    if (draw_collect(queue, scene, view) != DRAW_OK) {
+        renderer->request_slots = 0;
+        return RENDER_ERR_ARG;
+    }
+    renderer->request_slots = scene->count;
+    renderer->planar.collected = reflected;
+    return RENDER_OK;
+}
+
+size_t render_requested_level(const renderer_t *renderer, nn_ref_t node)
+{
+    if (!renderer || !node.generation || node.slot >= renderer->request_slots)
+        return SCENE_MAX_LODS;
+    const draw_history_t *direct = &renderer->queue.history[node.slot];
+    const draw_history_t *mirror = &renderer->planar.queue.history[node.slot];
+    size_t level = direct->generation == node.generation ? direct->requested : SCENE_MAX_LODS;
+    if (renderer->planar.collected && mirror->generation == node.generation &&
+        mirror->requested < level)
+        level = mirror->requested;
+    return level;
+}
 
 uint64_t render_planar_content(const renderer_t *renderer, const render_pass_t *pass)
 {

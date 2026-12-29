@@ -20,6 +20,8 @@ static bool native_address(native_net_t *net, const struct addrinfo *address);
 static bool native_bind_listener(int fd, const struct addrinfo *address);
 /* Creates a fixed-capacity endpoint and releases all resources on setup failure. */
 static net_status_t native_create(net_t **out, uint16_t *port, const net_config_t *config);
+/* Check whether this build supports the requested secure transport and direction. */
+static bool native_secure(net_carrier_t carrier, bool server);
 /* Scans peers round-robin before polling the shared UDP descriptor. */
 static net_status_t native_poll(net_t *base, net_event_t *out);
 /* Services lifetime notifications, timeouts and one TCP peer. */
@@ -114,12 +116,27 @@ native_peer_t *native_claim(native_net_t *net, const struct sockaddr_storage *ad
 
 void native_end(native_net_t *net, native_peer_t *peer)
 {
+#ifdef NN3D_WSS
+    native_tls_destroy(peer->tls);
+    peer->tls = NULL;
+#endif
     if (net->has_pending && net->pending.peer.id == peer->peer.id)
         net->has_pending = false;
     if (peer->fd >= 0)
         close(peer->fd);
     peer->fd = NATIVE_NO_FD;
     peer->phase = peer->announced || !net->server ? SLOT_ENDED : SLOT_FREE;
+}
+
+static bool native_secure(net_carrier_t carrier, bool server)
+{
+#ifdef NN3D_WSS
+    return !server && carrier == NET_WEBSOCKET;
+#else
+    (void)carrier;
+    (void)server;
+    return false;
+#endif
 }
 
 static net_status_t native_create(net_t **out, uint16_t *port, const net_config_t *config)
@@ -130,7 +147,7 @@ static net_status_t native_create(net_t **out, uint16_t *port, const net_config_
     *out = NULL;
     if (port != NULL && config->max_peers_per_address > NET_MAX_PEERS)
         return NET_ERR_ARG;
-    if (config->secure)
+    if (config->secure && !native_secure(config->carrier, port != NULL))
         return NET_ERR_UNSUPPORTED;
     if (port != NULL && config->carrier == NET_WEBSOCKET) {
         if (config->origins == NULL || config->origin_count == 0)
@@ -144,6 +161,7 @@ static net_status_t native_create(net_t **out, uint16_t *port, const net_config_
     if (net == NULL)
         return NET_ERR_ALLOC;
     net->base.ops = &NATIVE_OPS;
+    net->base.wss = config->secure;
     net->fd = NATIVE_NO_FD;
     net->random_fd = NATIVE_NO_FD;
     net->server = port != NULL;
@@ -162,6 +180,10 @@ static net_status_t native_create(net_t **out, uint16_t *port, const net_config_
 
 static bool native_open(native_net_t *net, const net_config_t *config, uint16_t *port)
 {
+#ifdef NN3D_WSS
+    if (config->secure)
+        return native_tls_start(net);
+#endif
     struct addrinfo hints = {.ai_family = AF_UNSPEC,
                              .ai_socktype = config->carrier == NET_UDP ? SOCK_DGRAM : SOCK_STREAM,
                              .ai_flags = net->server ? AI_PASSIVE : 0};
@@ -325,6 +347,9 @@ static void native_destroy(net_t *base)
 {
     native_net_t *net = (native_net_t *)base;
     for (size_t i = 0; i < NET_MAX_PEERS; i++) {
+#ifdef NN3D_WSS
+        native_tls_destroy(net->peers[i].tls);
+#endif
         if (net->peers[i].phase != SLOT_FREE && net->peers[i].fd >= 0)
             close(net->peers[i].fd);
     }

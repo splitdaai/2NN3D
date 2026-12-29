@@ -1,5 +1,6 @@
 /* test_flight.c: flight on the fixed step, from mapped input to the travelled line. */
 
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 
@@ -41,6 +42,9 @@ static input_t test_flight_devices(void);
 /* Latch one command and hold it for a number of fixed steps. */
 static void test_flight_hold(flight_t *flight, flight_command_t command, size_t steps);
 
+/* Compare commands field by field, ignoring struct padding. */
+static bool test_flight_same_command(flight_command_t a, flight_command_t b);
+
 /* Compare every moving field exactly. NaN never matches. */
 static bool test_flight_is_same(const flight_t *a, const flight_t *b);
 
@@ -52,6 +56,9 @@ static void test_flight_cfgs(void);
 
 /* Check NULL arguments, invalid commands and invalid time. */
 static void test_flight_args(void);
+
+/* Reject overflow without consuming a command. Tiny rates still allow level flight. */
+static void test_flight_limits(void);
 
 /* Left turns raise yaw, bank left and fly toward -X. The bank levels out afterward. */
 static void test_flight_turns(void);
@@ -71,11 +78,17 @@ static void test_flight_zero(void);
 /* Keys, triggers, mouse and stick reach the command with the right signs. */
 static void test_flight_input(void);
 
-/* A tap between steps lasts for one step. A press within one frame still boosts. */
+/* A tap between steps lasts for one step. Later turns take precedence. */
 static void test_flight_edges(void);
+
+/* A boost press and release in the same frame drives exactly one step. */
+static void test_flight_boost(void);
 
 /* A frame's look is applied once, however many steps or frames share it. */
 static void test_flight_look(void);
+
+/* A steady mouse turn gives the same roll with one, two or four steps per frame. */
+static void test_flight_bank(void);
 
 /* The craft rebounds inside its volume and the reported lines stay connected. */
 static void test_flight_bounds(void);
@@ -93,6 +106,7 @@ void test_flight_run(void)
 {
     test_flight_cfgs();
     test_flight_args();
+    test_flight_limits();
     test_flight_turns();
     test_flight_pitch();
     test_flight_lift();
@@ -100,7 +114,9 @@ void test_flight_run(void)
     test_flight_zero();
     test_flight_input();
     test_flight_edges();
+    test_flight_boost();
     test_flight_look();
+    test_flight_bank();
     test_flight_bounds();
     test_flight_resets();
     test_flight_replay();
@@ -156,6 +172,14 @@ static void test_flight_hold(flight_t *flight, flight_command_t command, size_t 
     test_check(stepped, "flight holds a command");
 }
 
+static bool test_flight_same_command(flight_command_t a, flight_command_t b)
+{
+    return a.turn == b.turn && a.tilt == b.tilt && a.lift == b.lift &&
+           a.throttle == b.throttle && a.brake == b.brake && a.boost == b.boost &&
+           a.boost_pressed == b.boost_pressed && a.frame_s == b.frame_s &&
+           a.look_yaw_rad == b.look_yaw_rad && a.look_pitch_rad == b.look_pitch_rad;
+}
+
 static bool test_flight_is_same(const flight_t *a, const flight_t *b)
 {
     const physics_kinematic_t *m = &a->state.motion;
@@ -163,9 +187,9 @@ static bool test_flight_is_same(const flight_t *a, const flight_t *b)
     return vec_near(m->position, n->position, 0) && m->yaw_rad == n->yaw_rad &&
            m->pitch_rad == n->pitch_rad && m->speed_mps == n->speed_mps &&
            m->vertical_mps == n->vertical_mps && a->state.roll_rad == b->state.roll_rad &&
-           a->pending == b->pending && a->command.turn == b->command.turn &&
-           a->command.throttle == b->command.throttle &&
-           a->command.look_yaw_rad == b->command.look_yaw_rad;
+           a->pending == b->pending && a->look_yaw_rad_s == b->look_yaw_rad_s &&
+           test_flight_same_command(a->command, b->command) &&
+           test_flight_same_command(a->held, b->held);
 }
 
 static void test_flight_refuses(flight_cfg_t cfg, const char *name)
@@ -198,6 +222,9 @@ static void test_flight_cfgs(void)
     cfg.start.motion.position.x = INFINITY;
     test_flight_refuses(cfg, "flight starts at a finite point");
     cfg = test_flight_cfg();
+    cfg.start.motion.speed_mps = NAN;
+    test_flight_refuses(cfg, "flight starts at a finite speed");
+    cfg = test_flight_cfg();
     cfg.bounded = true;
     cfg.volume = (physics_volume_t){.horizontal = {-9, 9, -9, 9}, .min_y = 8, .max_y = 50};
     test_flight_refuses(cfg, "flight starts inside its volume");
@@ -221,6 +248,8 @@ static void test_flight_args(void)
     test_check(flight_latch(&flight, &command) == FLIGHT_ERR_ARG, "brake is not negative");
     command = (flight_command_t){.look_yaw_rad = NAN};
     test_check(flight_latch(&flight, &command) == FLIGHT_ERR_ARG, "look is finite");
+    command = (flight_command_t){.frame_s = -1};
+    test_check(flight_latch(&flight, &command) == FLIGHT_ERR_ARG, "frames need valid time");
     test_check(flight_step(NULL, NULL, 1) == FLIGHT_ERR_ARG &&
                flight_step(&flight, NULL, -1) == FLIGHT_ERR_ARG &&
                flight_step(&flight, NULL, NAN) == FLIGHT_ERR_ARG, "step needs valid time");
@@ -234,6 +263,32 @@ static void test_flight_args(void)
     test_check(flight_step(&flight, &path, 0) == FLIGHT_OK &&
                test_flight_is_same(&flight, &before), "no time keeps the waiting input");
     test_check(vec_near(path.from, path.to, 0), "no time covers no distance");
+    test_check(flight_step(&flight, NULL, FLT_MAX) == FLIGHT_ERR_ARG &&
+               test_flight_is_same(&flight, &before), "overflow keeps the waiting input");
+}
+
+static void test_flight_limits(void)
+{
+    static const flight_command_t large[] = {
+        {.look_yaw_rad = FLT_MAX}, {.look_pitch_rad = FLT_MAX}, {.frame_s = FLT_MAX}
+    };
+    flight_t flight = test_flight_make();
+    for (size_t i = 0; i < sizeof(large) / sizeof(large[0]); ++i) {
+        flight_reset(&flight);
+        test_check(flight_latch(&flight, &large[i]) == FLIGHT_OK, "large finite input fits");
+        flight_t before = flight;
+        flight_command_t next = large[i];
+        next.turn = 1;
+        test_check(flight_latch(&flight, &next) == FLIGHT_ERR_ARG &&
+                   test_flight_is_same(&flight, &before), "a refused merge changes nothing");
+        test_check(flight_step(&flight, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK,
+                   "the original input can still step");
+    }
+    flight_cfg_t cfg = test_flight_cfg();
+    cfg.tuning.look_bank_rad_s = FLT_TRUE_MIN;
+    test_check(flight_init(&flight, &cfg) == FLIGHT_OK &&
+               flight_step(&flight, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK &&
+               flight.state.roll_rad == 0, "tiny bank rates keep idle flight level");
 }
 
 static void test_flight_turns(void)
@@ -270,6 +325,9 @@ static void test_flight_pitch(void)
 static void test_flight_lift(void)
 {
     flight_t flight = test_flight_make();
+    test_flight_hold(&flight, (flight_command_t){.lift = 1}, 1);
+    test_check(test_near(flight.state.motion.vertical_mps, 95 * FLIGHT_TEST_STEP_S),
+               "lift accelerates for one step");
     test_flight_hold(&flight, (flight_command_t){.lift = 1}, FLIGHT_TEST_HZ);
     test_check(flight.state.motion.vertical_mps == 19, "lift reaches its limit");
     test_check(flight.state.motion.position.y > 70 && flight.state.motion.position.z == 0,
@@ -305,6 +363,8 @@ static void test_flight_throttle(void)
     test_flight_hold(&flight, back, FLIGHT_TEST_HZ);
     test_check(motion->speed_mps == -17, "reverse wins over boost");
     test_check(flight_velocity(&flight.state).z == 17, "reverse flies backward");
+    test_flight_hold(&flight, (flight_command_t){.throttle = -0.5f}, FLIGHT_TEST_HZ);
+    test_check(motion->speed_mps == -8.5f, "half reverse reaches half speed");
 }
 
 static void test_flight_zero(void)
@@ -365,7 +425,9 @@ static void test_flight_edges(void)
 {
     flight_t flight = test_flight_make();
     flight_command_t idle = {0};
-    flight_command_t tap = {.turn = 1, .lift = 1, .throttle = 1};
+    flight_command_t tap = {
+        .turn = 1, .lift = 1, .throttle = 1, .tilt = 1, .look_pitch_rad = 0.2f
+    };
     test_check(flight_latch(&flight, &tap) == FLIGHT_OK &&
                flight_latch(&flight, &idle) == FLIGHT_OK, "two frames share a step");
     test_check(flight_step(&flight, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK, "the tap steps");
@@ -373,16 +435,50 @@ static void test_flight_edges(void)
     float speed_mps = flight.state.motion.speed_mps;
     test_check(yaw > 0 && speed_mps > 0 && flight.state.motion.vertical_mps > 0,
                "a tap between steps still counts");
+    test_check(fabsf(flight.state.motion.pitch_rad - (0.2f + FLIGHT_TEST_STEP_S)) < FLIGHT_TEST_EPS,
+               "tilt and pitch both survive the idle frame");
     test_check(flight_step(&flight, NULL, FLIGHT_TEST_STEP_S) == FLIGHT_OK, "the release steps");
     test_check(flight.state.motion.yaw_rad == yaw && flight.state.motion.speed_mps < speed_mps,
                "a tap lasts for one step");
 
-    input_t input = test_flight_devices();
-    input_feed_key(&input, INPUT_KEY_LSHIFT, true);
-    input_feed_key(&input, INPUT_KEY_LSHIFT, false);
-    test_check(flight_read(&flight, &input, 0).boost, "a press within one frame boosts");
-    input_end_frame(&input);
-    test_check(!flight_read(&flight, &input, 0).boost, "the press ends with its frame");
+    flight_reset(&flight);
+    test_flight_hold(&flight, (flight_command_t){.turn = 1, .boost = true}, 0);
+    test_flight_hold(&flight, (flight_command_t){.turn = -1}, 1);
+    test_check(flight.state.motion.yaw_rad < 0, "the later nonzero turn wins");
+    test_check(test_near(flight.state.motion.speed_mps, 98 * FLIGHT_TEST_STEP_S),
+               "a waiting boost survives release");
+    test_flight_hold(&flight, (flight_command_t){.throttle = 1}, FLIGHT_TEST_HZ);
+    test_flight_hold(&flight, (flight_command_t){.brake = 0.5f}, 0);
+    test_flight_hold(&flight, idle, 1);
+    test_check(test_near(flight.state.motion.speed_mps, 44 - 54 * FLIGHT_TEST_STEP_S),
+               "a waiting half brake slows by half the rate");
+}
+
+static void test_flight_boost(void)
+{
+    static const size_t steps[] = {0, 1, 4};
+    flight_cfg_t cfg = test_flight_cfg();
+    /* With no drag the final speed counts exactly how many steps boosted. */
+    cfg.tuning.coast_mps2 = 0;
+    cfg.tuning.coast_per_s = 0;
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        flight_t flight = {0};
+        test_check(flight_init(&flight, &cfg) == FLIGHT_OK, "boost test starts");
+        input_t input = test_flight_devices();
+        input_feed_key(&input, INPUT_KEY_LSHIFT, true);
+        input_feed_key(&input, INPUT_KEY_LSHIFT, false);
+        float frame_s = (float)steps[i] * FLIGHT_TEST_STEP_S;
+        test_flight_hold(&flight, flight_read(&flight, &input, frame_s), steps[i]);
+        input_end_frame(&input);
+        test_flight_hold(&flight, flight_read(&flight, &input, FLIGHT_TEST_STEP_S), 1);
+        test_check(test_near(flight.state.motion.speed_mps, 98 * FLIGHT_TEST_STEP_S),
+                   "a tap boosts once regardless of steps per frame");
+        flight_reset(&flight);
+        input_feed_key(&input, INPUT_KEY_LSHIFT, true);
+        test_flight_hold(&flight, flight_read(&flight, &input, 4 * FLIGHT_TEST_STEP_S), 4);
+        test_check(test_near(flight.state.motion.speed_mps, 4 * 98 * FLIGHT_TEST_STEP_S),
+                   "held boost drives every step");
+    }
 }
 
 static void test_flight_look(void)
@@ -412,6 +508,35 @@ static void test_flight_look(void)
     test_check(flight_init(&once, &cfg) == FLIGHT_OK, "look banking is optional");
     test_flight_hold(&once, look, 1);
     test_check(once.state.roll_rad == 0, "looking can keep the wings level");
+}
+
+static void test_flight_bank(void)
+{
+    enum { HZ = 120 };
+    static const size_t steps[] = {1, 2, 4};
+    static const float rates[] = {0.8f, 1.6f};
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        for (size_t j = 0; j < sizeof(rates) / sizeof(rates[0]); ++j) {
+            flight_t flight = test_flight_make();
+            input_t input = test_flight_devices();
+            float frame_s = (float)steps[i] / (float)HZ;
+            float dx = -rates[j] * frame_s / flight.cfg.tuning.look_yaw_per_px;
+            for (size_t tick = 0; tick < HZ; ++tick) {
+                if (tick % steps[i] == 0) {
+                    input_feed_motion(&input, (input_motion_t){.delta_x = dx});
+                    flight_command_t look = flight_read(&flight, &input, frame_s);
+                    test_check(flight_latch(&flight, &look) == FLIGHT_OK, "mouse look latches");
+                    input_end_frame(&input);
+                }
+                test_check(flight_step(&flight, NULL, 1.0f / (float)HZ) == FLIGHT_OK, "bank steps");
+            }
+            test_check(fabsf(flight.state.motion.yaw_rad - rates[j]) < FLIGHT_TEST_EPS,
+                       "each frame's mouse angle turns once");
+            float expected = 0.6f * rates[j] / 1.6f;
+            test_check(fabsf(flight.state.roll_rad - expected) < FLIGHT_TEST_EPS,
+                       "steady look banks at its rate across all steps");
+        }
+    }
 }
 
 static void test_flight_bounds(void)
