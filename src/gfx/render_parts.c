@@ -49,7 +49,8 @@ render_status_t render_parts_append(render_parts_t *parts, const mesh_cpu_t *mes
 {
     if (!parts || !parts->tints || !mesh || !mesh->vertices || !mesh->indices ||
         !mesh->vertex_count || !mesh->index_count || mesh->index_count % MESH_TRIANGLE_CORNERS ||
-        !isfinite(tint.x) || !isfinite(tint.y) || !isfinite(tint.z))
+        !isfinite(tint.x) || !isfinite(tint.y) || !isfinite(tint.z) ||
+        tint.x < 0 || tint.y < 0 || tint.z < 0)
         return RENDER_ERR_ARG;
     if (mesh->vertex_count > parts->capacity - parts->vertices ||
         mesh->index_count > (size_t)parts->mesh.index_count - parts->indices)
@@ -78,10 +79,29 @@ render_status_t render_parts_append(render_parts_t *parts, const mesh_cpu_t *mes
     return RENDER_OK;
 }
 
+render_status_t render_parts_drawable(render_parts_t *parts, mesh_t *out)
+{
+    if (!parts || !parts->tints || !out || mesh_is_live(*out) ||
+        parts->vertices != parts->capacity || parts->indices != (size_t)parts->mesh.index_count)
+        return RENDER_ERR_ARG;
+    if (!parts->mesh.part_tints) {
+        glBindVertexArray(parts->mesh.vao);
+        glBindBuffer(GL_ARRAY_BUFFER, parts->tints);
+        glEnableVertexAttribArray(INSTANCE_SCALE);
+        glVertexAttribPointer(INSTANCE_SCALE, INSTANCE_COMPONENTS, GL_FLOAT, GL_FALSE, 0, NULL);
+        glBindVertexArray(0);
+        if (!render_device_is_ok())
+            return RENDER_ERR_GL;
+        parts->mesh.part_tints = true;
+    }
+    *out = parts->mesh;
+    return RENDER_OK;
+}
+
 render_status_t render_parts_finish(render_parts_t *parts, render_resident_t *out,
                                     const instance_t *root)
 {
-    if (!parts || !parts->tints || parts->vertices != parts->capacity ||
+    if (!parts || !parts->tints || parts->mesh.part_tints || parts->vertices != parts->capacity ||
         parts->indices != (size_t)parts->mesh.index_count || !root || !render_is_part_pose(*root) ||
         !out || out->vao || out->vbo || out->part_tints)
         return RENDER_ERR_ARG;

@@ -221,6 +221,9 @@ gpu_status_t gpu_check_field(game_t *game);
 /* Check a single quad in opaque and grass batches using the fixture's scratch frames. */
 gpu_status_t gpu_check_instances(game_t *game);
 
+/* Compare a packed drawable and ordinary meshes in the instance fixture's empty view. */
+gpu_status_t gpu_check_tints(game_t *game, scene_t *scene, render_pass_t pass);
+
 /* Compares the shadowed, fogged view with the opaque RGB llvmpipe reference, or records a
  * replacement when requested. A reference I/O or capture failure is fatal on every driver. */
 gpu_status_t gpu_check_golden(game_t *game);

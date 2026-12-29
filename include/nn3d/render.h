@@ -82,7 +82,7 @@ typedef struct {
     float wind_time_s;
 } render_env_t;
 
-/* Pending GPU upload. Do not copy live owners or modify their fields. */
+/* Owns a pending upload or a finished scene assembly. Keep live owners in place. */
 typedef struct {
     mesh_t mesh;
     uint32_t tints;
@@ -525,10 +525,19 @@ render_status_t render_resident_init_mesh(render_resident_t *out, const mesh_cpu
 
 /* Reserve a zeroed builder for exact vertex and index totals. Append in triangle order.
  * All parts share local space, visibility, material, light selection and motion. A mesh is
- * borrowed only during append. Return RENDER_ERR_ARG for invalid data, RENDER_ERR_LIMIT
- * for capacity or allocation failure and RENDER_ERR_GL for device failure. */
+ * borrowed only during append. Tints are finite, non-negative linear RGB.
+ * Return RENDER_ERR_ARG for invalid data, RENDER_ERR_LIMIT for capacity or allocation
+ * failure and RENDER_ERR_GL for device failure. */
 render_status_t render_parts_init(render_parts_t *parts, size_t vertices, size_t indices);
 render_status_t render_parts_append(render_parts_t *parts, const mesh_cpu_t *mesh, vec3_t tint);
+
+/* Borrow a completed assembly as one scene drawable. Pass a zeroed output to receive a
+ * non-owning mesh_t. The per-part colours multiply the material tint. Use white to keep
+ * the original colours. Keep parts alive until every scene reference is gone, then call
+ * render_parts_deinit. An assembly used this way cannot be transferred to a resident.
+ * Returns RENDER_ERR_ARG for an incomplete assembly or live output and RENDER_ERR_GL
+ * on device failure. The output remains unchanged on error. */
+render_status_t render_parts_drawable(render_parts_t *parts, mesh_t *out);
 
 /* Transfer a complete assembly to a zeroed resident. Use resident->mesh, one instance,
  * unit scale and white root tint. Move and rotate with render_resident_update. Release
@@ -536,7 +545,7 @@ render_status_t render_parts_append(render_parts_t *parts, const mesh_cpu_t *mes
 render_status_t render_parts_finish(render_parts_t *parts, render_resident_t *resident,
                                     const instance_t *root);
 
-/* Release an unfinished assembly. Safe after a successful transfer. */
+/* Release a scene assembly or an unfinished upload. Safe after a resident transfer. */
 void render_parts_deinit(render_parts_t *parts);
 
 /* Submit a contiguous replacement between draws with the original GL context current.

@@ -63,6 +63,27 @@ all 640 positions. A separate paced sequence starts again at zero. The pixel
 replay verifies both sequences in order, including the transition. The strict
 verdict applies only to this route on this device.
 
+## Compare material batching
+
+Build the same revision twice with the native commands below. Give the first
+CMake configuration `-DNN3D_DRIVE_TINTS=OFF` (the default) and the second
+`-DNN3D_DRIVE_TINTS=ON`. Use separate build and output directories and one
+unchanged pack. The second build needs the multipart scene drawable API and
+`NN3D_WITH_INSTANCES=ON`. The option affects the full drive only.
+
+The driver combines consecutive parts sharing the same pose, texture, roughness
+and metalness. The source pack above yields eight moving groups and one terrain
+group. The single-piece finish uses its original mesh. Two shadow cascades and
+the colour pass submit 552,072 triangles per frame, including the three fullscreen
+triangles. Draws fall from 150 to 30. The per-vertex colours use an extra 16 GPU
+bytes per vertex on grouped parts. That is 3,385,280 bytes (3.23 MiB) for
+211,580 vertices on this route. The loader stages one part at a time.
+
+Add `--check-batching` to `drive_compare.py` to require equal triangle counts
+and fewer draws at **every** corresponding frame. This detects accidentally
+building both binaries in the same mode. Use it only for this comparison.
+Check visual results separately and retain the raw timings.
+
 ## Compare native engine revisions
 
 Use the same fixture and harness for every revision. From `tests/benchmark`,
