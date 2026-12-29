@@ -1,9 +1,13 @@
-/* Native full-renderer replay. Usage: orbit_drive drive.orb empty-output-directory */
+/* Full-renderer replay. Native usage: orbit_drive drive.orb empty-output-directory */
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -134,8 +138,8 @@ static bool drive_face(const char *path, size_t face)
         uint8_t row[FACE * RGB];
         for (int x = 0; x < FACE; ++x) {
             /* The texture decoder inverts the file's row order on upload. */
-            float u = (2 * (float)x + 1) / FACE - 1;
-            float v = (2 * (float)y + 1) / FACE - 1;
+            float u = (2 * (float)x + 1) / (float)FACE - 1;
+            float v = (2 * (float)y + 1) / (float)FACE - 1;
             vec3_t rays[] = {
                 {1, v, -u}, {-1, v, u}, {u, 1, -v}, {u, -1, v}, {u, v, 1}, {-u, v, -1}
             };
@@ -472,3 +476,39 @@ void game_destroy(game_t *game)
     }
     free(game);
 }
+
+#ifdef __EMSCRIPTEN__
+/* The browser owns requestAnimationFrame and the timer queries. Use the native fixture
+ * and the same draw function, without a blocking read after each timed submission. */
+EMSCRIPTEN_KEEPALIVE game_t *drive_open(void)
+{
+    char *argv[] = {"orbit_drive", "/orbit.bin", "/tmp", NULL};
+    game_t *game = NULL;
+    if (game_create(&game, 3, argv) == GAME_OK)
+        return game;
+    game_destroy(game);
+    return NULL;
+}
+
+EMSCRIPTEN_KEEPALIVE int32_t drive_frame(game_t *game, size_t frame)
+{
+    if (!game || frame >= FRAMES || !drive_render(game, frame))
+        return 0;
+    return game->renderer.scene_samples;
+}
+
+EMSCRIPTEN_KEEPALIVE bool drive_floating(const game_t *game)
+{
+    return game && game->renderer.scene_target.floating;
+}
+
+EMSCRIPTEN_KEEPALIVE double drive_draws(const game_t *game)
+{
+    return game ? (double)game->renderer.stats.draw_calls : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE double drive_triangles(const game_t *game)
+{
+    return game ? (double)game->renderer.stats.triangles : 0;
+}
+#endif

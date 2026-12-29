@@ -113,3 +113,41 @@ Exit code 1 means a visual mismatch.
 Invalid evidence, incomplete streams and runs over two minutes per executable
 produce exit code 2. The driver's `--stream-rgba` option writes binary output
 and is intended for this wrapper. Keep the resulting captures local.
+
+### Full WebGL image and GPU comparison
+
+This separate two-build test runs the same C drive and full renderer in the browser.
+It compares 2NN3D revisions. The three-engine comparison above measures a single
+opaque pass and has a different workload.
+
+With Emscripten active, use the same source roots and drive pack as above.
+Point both builds at this checkout's `drive.cmake`. Supply only trusted builds.
+Run from `tests/benchmark` with Python, Playwright and Pillow installed.
+
+```sh
+for label in base change; do
+  src="$BASE"
+  if [ "$label" = change ]; then src="$CHANGE"; fi
+  emcmake cmake -S "$src" -B "build/web-$label" -DCMAKE_BUILD_TYPE=Release \
+    -DNN3D_BUILD_EXAMPLES=OFF -DNN3D_BUILD_TESTS=OFF \
+    -DCMAKE_PROJECT_INCLUDE="$PWD/drive.cmake"
+  cmake --build "build/web-$label" --target orbit_drive --parallel
+done
+python3 -B drive_web.py build/orbit.bin build/web-base build/web-change \
+  --channel chrome --angle metal --out results/full-web
+```
+
+Omit `--angle metal` off macOS. Omit `--channel chrome` for Playwright Chromium.
+The runner serves a private temporary copy of the fixtures and drivers on loopback.
+It alternates the order across eight pairs of fresh contexts. Each run warms up
+for 48 frames and times 640 frames at browser cadence without a readback per frame.
+The CPU interval covers the C update and draw. An asynchronous GPU query covers
+the same work on the device. Both can include scheduling delays.
+
+After timing, each build repeats all 640 positions for exact RGBA comparison.
+Keep `web.json` and the ten screenshots local. The report includes raw samples,
+build hashes, per-frame work counts, GPU timer coverage and late callbacks.
+A successful exit means visual parity and complete evidence. It does not imply a
+speedup. Exit code 1 reports a changed image. Invalid evidence, a device change,
+missing 4× MSAA, inconsistent cadence, or less than 90% timer coverage in any
+run produces exit code 2.

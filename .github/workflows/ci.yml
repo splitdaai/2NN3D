@@ -65,10 +65,12 @@ jobs:
           cmake -S . -B build-headless -DNN3D_HEADLESS=ON
           cmake --build build-headless --parallel
           ctest --test-dir build-headless --output-on-failure
-      - name: Compile the full engine and both examples
+      - name: Compile the full engine, examples and native drive harness
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PROJECT_INCLUDE="$PWD/tests/benchmark/drive.cmake"
           cmake --build build --parallel
+          cmake --build build --target orbit_drive --parallel
       - name: Rebuild after native asset changes
         run: python3 examples/rover/tools/test_assets.py
       - name: Test with an X11 display
@@ -140,11 +142,14 @@ jobs:
                   raise SystemExit(f"Required WebAssembly test did not run: {name}")
           PY
 
-      - name: Build both default browser packages
+      - name: Build both default browser packages and WebGL drive harness
         run: |
           source ./emsdk/emsdk_env.sh
-          emcmake cmake -S . -B build-web-full -DCMAKE_BUILD_TYPE=Release -DNN3D_HEADLESS=OFF
-          cmake --build build-web-full --target spaceship rover --parallel
+          emcmake cmake -S . -B build-web-full -DCMAKE_BUILD_TYPE=Release -DNN3D_HEADLESS=OFF \
+            -DCMAKE_PROJECT_INCLUDE="$PWD/tests/benchmark/drive.cmake"
+          cmake --build build-web-full --target spaceship rover orbit_drive --parallel
+          test -s build-web-full/orbit_drive.mjs
+          test -s build-web-full/orbit_drive.wasm
           for ext in wasm js html data; do
             test -s "build-web-full/examples/spaceship/spaceship.$ext"
           done
