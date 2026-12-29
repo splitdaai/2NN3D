@@ -8,6 +8,7 @@
 #define GLSL_TEXT_IMPL(value) #value
 #define GLSL_TEXT(value) GLSL_TEXT_IMPL(value)
 #define GLSL_LOCAL_PREFIX "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n"
+#define GLSL_MASK_PREFIX "#define MESH_DISCARD\n"
 
 /* The renderer substitutes the queried palette capacity for the array bound.
  * Attribute locations are shared with the separate stream in mesh_gpu.c. */
@@ -82,6 +83,7 @@ const char GLSL_DAY_FRAG[] =
 
 const char GLSL_LOCAL_FRAG[] =
     GLSL_LOCAL_PREFIX
+    GLSL_MASK_PREFIX
     "#ifdef LOCAL_LIGHTS\n"
     "const int rows = " GLSL_TEXT(GLSL_VECTORS_PER_LIGHT) ";\n"
     "const float minDistance = " GLSL_TEXT(LIGHT_MIN_DISTANCE_M) ";\n"
@@ -346,8 +348,10 @@ const char GLSL_LOCAL_FRAG[] =
     "        lit = base * (diffuse_light * u_weights.y + sun * ndotl);\n"
     "    }\n"
     /* Sample all maps before a cutout discards neighbours needed for mip derivatives. */
+    "#ifdef MESH_DISCARD\n"
     "    if (dot(vec4(v_world, 1.0), u_clip_plane) < 0.0) discard;\n"
     "    if (texel.a < u_cutoff) discard;\n"
+    "#endif\n"
     "#ifdef LOCAL_LIGHTS\n"
     "    lit += local_lights(surface, normal) * u_weights.z;\n"
     "#endif\n"
@@ -396,8 +400,11 @@ const char GLSL_CUTOUT_FRAG[] =
     "    if (texture(u_albedo, v_uv).a < u_cutoff) discard;\n"
     "}\n";
 
-/* Skip the definition of LOCAL_LIGHTS to compile out the entire loop for empty views. */
+/* Share all lighting math. An opaque, unclipped view can also omit both discards,
+ * allowing the GPU to reject hidden samples before shading them. */
 const char *const GLSL_MESH_FRAG = GLSL_LOCAL_FRAG + (sizeof(GLSL_LOCAL_PREFIX) - 1);
+const char *const GLSL_OPAQUE_FRAG =
+    GLSL_LOCAL_FRAG + (sizeof(GLSL_LOCAL_PREFIX GLSL_MASK_PREFIX) - 1);
 
 const char GLSL_SKY_VERT[] =
     "in vec3 a_position;\n"

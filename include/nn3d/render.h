@@ -453,7 +453,8 @@ typedef struct {
     int32_t output_image;
     bool float_supported;
     bool fallback_logged;
-    render_mesh_program_t mesh;
+    render_mesh_program_t mesh; /* Opaque meshes without a clip plane. */
+    render_mesh_program_t masked_mesh; /* Cutouts, blending or a planar capture. */
     render_mesh_program_t lit_mesh;
     light_clusters_t light_clusters;
     shader_t cutout_shadow;
@@ -521,7 +522,8 @@ render_status_t render_init(renderer_t *renderer);
  * initialized renderer and a pass with just the desired sky, daylight, local light count,
  * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene, targets,
  * lights or batches are read. A non-null daylight supersedes a sky. Repeated calls reuse
- * linked programs. Temporal with MSAA or instance requests in a build without instance
+ * linked programs. With no local lights, prepare both opaque and masked mesh programs.
+ * Temporal with MSAA or instance requests in a build without instance
  * support return RENDER_ERR_ARG. Prior links remain available on failure. Requires GL. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 

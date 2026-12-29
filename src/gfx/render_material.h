@@ -12,6 +12,7 @@ typedef struct {
     const render_mesh_program_t *mesh;
     render_bindings_t bindings;
     const planar_surface_t *surface;
+    const draw_entry_t *previous; /* Last visible mesh submitted in this view. */
     mat4_t projection;
     bool capturing;
     bool blending;
