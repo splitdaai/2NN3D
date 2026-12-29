@@ -32,6 +32,10 @@ const char GLSL_MESH_VERT[] =
     "in vec4 a_tangent;\n"
     "uniform mat4 u_model;\n"
     "out vec3 v_world;\n"
+#ifndef NN3D_NO_INSTANCES
+    /* INSTANCE_SCALE carries (unit scale, RGB) on an assembled scene mesh. */
+    "layout(location=7) in vec4 a_part;\n"
+#endif
     "flat out vec3 v_tint;\n"
     "out vec4 v_tangent;\n"
     "uniform mat4 u_mvp;\n"
@@ -57,7 +61,11 @@ const char GLSL_MESH_VERT[] =
     "    v_shadow = (u_shadow_clip * position).xyz * 0.5 + 0.5;\n"
     "    v_normal = u_normal * normal;\n"
     "    v_world = (u_model * position).xyz;\n"
+#ifdef NN3D_NO_INSTANCES
     "    v_tint = vec3(1.0);\n"
+#else
+    "    v_tint = a_part.yzw;\n"
+#endif
     "    mat3 model = mat3(u_model) * tangent_basis;\n"
     "    float handedness = a_tangent.w * sign(determinant(model));\n"
     "    v_tangent = vec4(model * a_tangent.xyz, handedness);\n"

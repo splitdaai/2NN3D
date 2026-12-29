@@ -1252,6 +1252,9 @@ static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     const render_mesh_program_t *mesh = batch->mesh;
     const draw_queue_t *queue = batch->capturing ? &renderer->planar.queue : &renderer->queue;
     assert(queue->count <= (size_t)SCENE_MAX_NODES);
+#ifndef NN3D_NO_INSTANCES
+    bool white = false;
+#endif
     render_bind_surfaces(renderer, batch, day);
     for (size_t i = 0; i < queue->count; i++) {
         const draw_entry_t *entry = &queue->entries[i];
@@ -1260,6 +1263,13 @@ static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
         bool mirror = batch->surface && entry->node == batch->surface->node.slot;
         if (mirror && batch->capturing)
             continue;
+#ifndef NN3D_NO_INSTANCES
+        /* Generic attribute values belong to the context. A draw with the array enabled
+         * can leave its value unspecified. Restore white on the next ordinary mesh. */
+        if (!entry->mesh.part_tints && !white)
+            glVertexAttrib4f(INSTANCE_SCALE, 1, 1, 1, 1);
+        white = !entry->mesh.part_tints;
+#endif
         if (mirror)
             render_scalar(mesh->planar_strength, batch->surface->strength);
         render_node(renderer, batch, view_proj, entry);

@@ -80,8 +80,10 @@ def strict_table(summary, cfg, error):
         scene, rival = item["scene"], item["rival"]
         reasons = ", ".join(item["reasons"])
         status = f'<b class="loss">{reasons}</b>' if reasons else '<b class="gain">Pass</b>'
+        gpu = item["gpu_p95_ratio"]
         rows.append([SCENES[scene][0], ENGINES[rival],
                      f'{item["median_ratio"]-1:+.1%}', f'{item["p95_ratio"]-1:+.1%}',
+                     "—" if gpu is None else f"{gpu-1:+.1%}",
                      f'{item["wins"]}/{summary["rounds"]}', status])
     passed = sum(not c["reasons"] for c in checks)
     frames = cfg["groups"] * cfg["batch"] * len(cfg["scenes"])
@@ -96,8 +98,8 @@ def strict_table(summary, cfg, error):
             f'<p>Hitches are callback gaps above {1.5 * summary["interval"]:.2f} ms, '
             '1.5 times the observed median browser interval. Scene details show the longest '
             'streak and per-frame costs. Negative changes mean less time.</p>'
-            '<section>' + table(["Scene", "Rival", "Median", "Batch p95", "Margin wins",
-                                "Missed conditions"], rows) + '</section>')
+            '<section>' + table(["Scene", "Rival", "Median", "Batch p95", "GPU p95",
+                                "Margin wins", "Missed conditions"], rows) + '</section>')
 
 
 def panel(scene, trials, images, summary):
@@ -202,6 +204,14 @@ def report(folder):
                           "Three.js and Babylon.js use the original textured shader.",
         "shared-white": "All three use the same optimized shader with no white texture lookup.",
     }[build["shader"]]
+    if orbit and build.get("rigid") == "grouped":
+        shaders += " All three group adjacent truck and terrain parts by pose."
+    elif orbit and build.get("rigid") == "separate":
+        shaders += " All four submit the original parts separately."
+    if not orbit and build.get("faceIndices") == "shared":
+        shaders += " All three share eligible flat-face indices."
+    elif not orbit and build.get("faceIndices") == "renderer":
+        shaders += " Only the C renderer reuses eligible flat-face indices."
     versions = build["versions"]
     buttons = "".join(f'<button data-scene="{s}">{SCENES[s][0]}</button>' for s in scenes)
     sizes = [[label, *(f'{sum(p[k] for p in build["bundles"][e])/1024:.1f}'

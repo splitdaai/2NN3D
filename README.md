@@ -66,6 +66,7 @@ delay, jitter, duplication, and reordering in headless tests.
 
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
 The [test guide](tests/README.md) covers application checks, renderer checks and reference images.
+For renderer timing and image comparisons, start with the [Cybertruck drive on Copper Wash](tests/benchmark/README.md).
 Run `./build/examples/spaceship/spaceship` to fly or `./build/examples/rover/rover` to drive.
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).
@@ -434,6 +435,32 @@ Keep the cell array, count and mesh live. On failure the batch can still stream.
 Use `render_resident_update(&storage, first, items, count)` between draws for contiguous
 edits. Maintain conservative cell bounds and advance the planar revision after edits.
 Call `render_resident_deinit(&storage)` before freeing the mesh with its context current.
+
+When the CPU mesh is available at setup, use
+`render_resident_init_mesh(&storage, &cpu, items, count)` to let the resident own
+both uploads. Use `storage.mesh` as the batch mesh and release only the resident.
+The opaque white WebGL pass can reuse coincident positions on small repeated
+meshes when all three normals of each triangle agree exactly. This keeps the
+last corner for the face normal. Smooth, textured, grass, shadowed and fully lit
+passes use the original geometry. The [benchmarks](tests/benchmark/README.md)
+exercise both paths.
+
+### One pose for several tinted meshes
+
+Use `render_parts_t` for adjacent rigid parts with one material, visibility bound,
+light selection and coordinate system. Start with a zeroed builder and resident.
+Call `render_parts_init(&parts, total_vertices, total_indices)`, then
+`render_parts_append(&parts, &mesh, tint)` for each CPU mesh in draw order.
+The GPU retains the geometry, UVs, tangents and tint. Release each input after
+appending it. Only one part needs to be in CPU memory at a time.
+
+On success `render_parts_finish(&parts, &storage, &root)` transfers the buffers.
+Use `storage.mesh` with `batch.resident = &storage`, a null CPU instance pointer,
+one instance and a conservative cell. Use unit scale and white root tint, move
+or yaw the root with `render_resident_update`, and tint the whole shape through
+the material. Check each result. On failure call `render_parts_deinit(&parts)`.
+Call `render_resident_deinit(&storage)` once to release the mesh and its buffers.
+The [Cybertruck drive](tests/benchmark/ORBIT.md) exercises the upload and movement.
 
 For grass, use [grass_init](include/nn3d/grass.h) once with a current graphics context.
 Set `grass = true`, choose `SCENE_CUTOUT` and pass wind direction, strength and elapsed seconds

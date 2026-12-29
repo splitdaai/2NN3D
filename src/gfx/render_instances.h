@@ -3,6 +3,22 @@
 
 #include "render_day.h"
 
+enum {
+    INSTANCE_ROOT = 6,
+    INSTANCE_SCALE = 7,
+    INSTANCE_COMPONENTS = 4
+};
+
+/* Check that all vertices fit the finite origin-centred bound required by the draw pass. */
+bool render_positions_valid(const mesh_cpu_t *source);
+
+/* Allocate private bindings after validating the source layout. */
+render_status_t render_resident_upload(render_resident_t *resident, mesh_t mesh,
+                                        const instance_t *items, size_t count);
+
+/* A multipart mesh carries its scale and colours in the immutable vertex stream. */
+bool render_is_part_pose(instance_t pose);
+
 /* Creates the shader and streaming buffers, releasing partial results on failure. */
 render_status_t render_instances_init(render_instances_t *state);
 

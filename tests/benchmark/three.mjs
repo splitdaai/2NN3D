@@ -3,7 +3,9 @@ import {
     InstancedBufferGeometry, BufferAttribute, InterleavedBuffer, InterleavedBufferAttribute,
     InstancedInterleavedBuffer, DynamicDrawUsage
 } from 'three';
-import { vertex, fragment } from './build/shaders.mjs';
+import { prepareFaces } from './faces.mjs';
+import { vertex, fragment, faceVertex, faceFragment } from './build/shaders.mjs';
+import { renderBatches } from './rigid.mjs';
 
 export async function setup(canvas, gl, w) {
     const renderer = new WebGLRenderer({canvas, context: gl});
@@ -14,10 +16,11 @@ export async function setup(canvas, gl, w) {
     scene.matrixWorldAutoUpdate = camera.matrixWorldAutoUpdate = false;
     const white = new DataTexture(new Uint8Array([255,255,255,255]), 1, 1);
     white.needsUpdate = true;
+    const { batches, faceted } = prepareFaces(w.batches, faceVertex);
     const material = new RawShaderMaterial({
         glslVersion: GLSL3,
-        vertexShader: 'precision highp float;\n' + vertex,
-        fragmentShader: 'precision highp float;\n' + fragment,
+        vertexShader: 'precision highp float;\n' + (faceted ? faceVertex : vertex),
+        fragmentShader: 'precision highp float;\n' + (faceted ? faceFragment : fragment),
         uniforms: {
             u_view_proj:{value:w.clip}, u_eye:{value:w.eye}, u_albedo:{value:white},
             u_tint:{value:[1,1,1]}, u_sun:{value:w.sun}, u_light_dir:{value:w.light},
@@ -25,19 +28,21 @@ export async function setup(canvas, gl, w) {
         }
     });
     const streams = [];
-    for (const b of w.batches) {
+    for (const b of renderBatches(batches)) {
         const geometry = new InstancedBufferGeometry();
         const mesh = new InterleavedBuffer(b.vertices, 6);
-        const instances = new InstancedInterleavedBuffer(b.data, 8);
+        const pose = b.root || b;
+        const instances = new InstancedInterleavedBuffer(pose.data, 8);
         if (b.dynamic) {
             instances.setUsage(DynamicDrawUsage);
-            streams.push({instances, b});
+            streams.push({instances, b:pose});
         }
         geometry.setIndex(new BufferAttribute(b.indices, 1));
         geometry.setAttribute('a_position', new InterleavedBufferAttribute(mesh, 3, 0));
         geometry.setAttribute('a_normal', new InterleavedBufferAttribute(mesh, 3, 3));
         geometry.setAttribute('a_root_yaw', new InterleavedBufferAttribute(instances, 4, 0));
-        geometry.setAttribute('a_scale_tint', new InterleavedBufferAttribute(instances, 4, 4));
+        geometry.setAttribute('a_scale_tint', b.tints ? new BufferAttribute(b.tints, 4)
+            : new InterleavedBufferAttribute(instances, 4, 4));
         geometry.instanceCount = instances.count;
         const obj = new Mesh(geometry, material);
         obj.frustumCulled = obj.matrixAutoUpdate = false;

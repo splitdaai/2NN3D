@@ -1,6 +1,6 @@
 # Orbit Rush · Copper Wash
 
-This optional local test uses the Steel Cybertruck (vehicle 28), a section of the
+The default local renderer benchmark uses the Steel Cybertruck (vehicle 28), a section of the
 original Free Roam terrain and the game's 120 Hz driving model. The inputs come
 from a **trusted local Orbit Rush checkout**. The extractor executes game code in
 Node. Its VM context isolates global names and offers no security boundary.
@@ -42,18 +42,47 @@ Use a fresh output directory. The program checks that the pack still matches
 the build manifest. Omit the Metal override on other platforms.
 
 ```sh
-node build.mjs 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --shared-white --orbit
-python3 -B run.py --channel chrome --angle metal --scenes orbit --groups 80 --batch 8 \
-  --warmup 144 --repeats 8 --pacing 64 --inputs 3 --out results/copper
+node build.mjs 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --orbit
+python3 -B run.py --channel chrome --angle metal --out results/copper
 python3 -B replay.py results/copper/results.json
 python3 -B report.py results/copper
 python3 -B strict.py results/copper/results.json
 ```
 
-Run this independently of the five synthetic scenes. The timed sequence covers
+All three optimized adapters group adjacent meshes with a common pose. For the
+reference pack this gives one moving draw for 22 truck parts and one fixed draw
+for 27 terrain parts. Per-vertex RGB preserves the source colours. Each frame
+updates a single 32-byte pose. The unmodified streaming control still submits
+49 draws. Both configurations retain the full 184,023 triangles in source order.
+Build with `--separate` to compare the original 49 draws in all four adapters.
+Keep grouped and separate results in different campaigns.
+
+Use `--controls` in a separate output directory for the five synthetic scenes.
+The timed sequence covers
 all 640 positions. A separate paced sequence starts again at zero. The pixel
 replay verifies both sequences in order, including the transition. The strict
 verdict applies only to this route on this device.
+
+## Compare material batching
+
+Build the same revision twice with the native commands below. Give the first
+CMake configuration `-DNN3D_DRIVE_TINTS=OFF` (the default) and the second
+`-DNN3D_DRIVE_TINTS=ON`. Use separate build and output directories and one
+unchanged pack. The second build needs the multipart scene drawable API and
+`NN3D_WITH_INSTANCES=ON`. The option affects the full drive only.
+
+The driver combines consecutive parts sharing the same pose, texture, roughness
+and metalness. The source pack above yields eight moving groups and one terrain
+group. The single-piece finish uses its original mesh. Two shadow cascades and
+the colour pass submit 552,072 triangles per frame, including the three fullscreen
+triangles. Draws fall from 150 to 30. The per-vertex colours use an extra 16 GPU
+bytes per vertex on grouped parts. That is 3,385,280 bytes (3.23 MiB) for
+211,580 vertices on this route. The loader stages one part at a time.
+
+Add `--check-batching` to `drive_compare.py` to require equal triangle counts
+and fewer draws at **every** corresponding frame. This detects accidentally
+building both binaries in the same mode. Use it only for this comparison.
+Check visual results separately and retain the raw timings.
 
 ## Compare native engine revisions
 

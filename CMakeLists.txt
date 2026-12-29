@@ -351,7 +351,8 @@ if(NN3D_WITH_GLTF)
 endif()
 if(NN3D_WITH_INSTANCES)
     target_sources(nn3d PRIVATE src/gfx/grass.c src/gfx/crowd.c
-        src/gfx/glsl_instances.c src/gfx/render_instances.c)
+        src/gfx/glsl_instances.c src/gfx/render_instances.c
+        src/gfx/render_parts.c src/gfx/render_faces.c)
 else()
     target_compile_definitions(nn3d PUBLIC NN3D_NO_INSTANCES)
 endif()

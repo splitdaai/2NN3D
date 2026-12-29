@@ -1,4 +1,9 @@
-# WebGL 2 instance comparison
+# Cybertruck and WebGL 2 renderer comparison
+
+The default benchmark drives the Steel Cybertruck for 640 frames through Copper
+Wash. Prepare the [local drive](ORBIT.md) from a trusted Orbit Rush checkout
+at `ORBIT_DIR`. The extractor executes the game scripts. Keep the game,
+pack and images local. The five synthetic controls can run without game code.
 
 Run from this directory. Use an active Emscripten SDK, a host C compiler, Git, tar, Node
 and Python with Playwright and Pillow. The reference run used Emscripten 7.0.5, Node 24,
@@ -8,12 +13,18 @@ For game tests, see [Copper Wash](ORBIT.md) and [Spaceship](FLIGHT.md).
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
-npm run build -- 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54
-python3 -B run.py --channel chrome --angle metal --groups 80 --warmup 144
-python3 -B report.py results
-python3 -B consistency.py results/results.json
-python3 -B replay.py results/results.json
+mkdir -p build
+node orbit.mjs "$ORBIT_DIR" build/orbit.bin
+npm run build -- 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --orbit
+python3 -B run.py --channel chrome --angle metal --out results/copper
+python3 -B replay.py results/copper/results.json
+python3 -B report.py results/copper
+python3 -B strict.py results/copper/results.json
 ```
+
+The build includes `build/orbit.bin` when present. Use `--orbit` to require it
+before compiling. Once generated, reuse that file until changing the input.
+A missing pack never silently substitutes a different scene.
 
 The optional build argument is a trusted, locally available Git revision with the
 compatible instance pass. It builds that revision's streaming control from an archive
@@ -33,19 +44,36 @@ python3 -B run.py --scenes forest flight --repeats 1 --groups 6 --pacing 0 --out
 
 ### Shader control
 
-The default build preserves the original Three.js and Babylon.js adapters, including
-the opaque texture lookup. The C renderer detects verified opaque white 1×1 textures
-and skips that lookup automatically. Also run the matched shader control to see which
-gains persist when both JS adapters use the same specialized shader. Keep the two
-sets of results separate.
+By default all three contenders use the matched opaque white shader. The C
+renderer checks the uploaded texture before skipping the 1×1 white lookup.
+The original adapter comparison remains available with `--original` at build
+time. It includes the texture lookup in Three.js and Babylon.js and is
+ineligible for strict scoring. The older `--shared-white` flag still works.
+
+### Index sharing
+
+The opaque WebGL path can reuse vertex transforms across faces on small repeated
+meshes. Both JS adapters test the same normal and position conditions and use
+the same shader as the C renderer. The default JS draws use the source indices,
+while the C resident may reuse identical positions for the first two corners
+of each triangle. Its final corner supplies the original face normal. The
+triangle order and quantity stay the same. Smooth meshes retain their indices.
+
+Build with `--shared-indices` to apply the same index optimization to both JS
+adapters. Run the five controls again in a fresh directory. Compare that run
+separately to distinguish mesh preparation from submission overhead. Check
+`faceIndices` in the manifest. Neither mode changes the Copper Wash poses.
+
+### Synthetic controls
+
+For controls alone, install dependencies and run the build above without
+`--orbit` or the extraction step. Keep the results separate from Copper Wash.
 
 ```sh
-npm run build -- 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --shared-white
-python3 -B run.py --channel chrome --angle metal --groups 80 --warmup 144 --out results/shared
-python3 -B report.py results/shared
-python3 -B consistency.py results/shared/results.json
-python3 -B replay.py results/shared/results.json
-python3 -B test_consistency.py
+python3 -B run.py --channel chrome --angle metal --controls --out results/controls
+python3 -B replay.py results/controls/results.json
+python3 -B report.py results/controls
+python3 -B strict.py results/controls/results.json
 ```
 
 ## What runs
@@ -57,8 +85,11 @@ python3 -B test_consistency.py
   available to all three adapters.
 - Arena animates 64 articulated figures using synthetic 10 Hz movement updates.
 
-The scene generators, per-frame updates, camera, 32-byte instance layout, index arrays
-and draw order are shared. The browser uses a single-sample RGBA canvas with depth,
+All adapters receive the same geometry, per-frame updates, camera, 32-byte instance
+layout and triangle order. On the drive the three contenders group adjacent meshes
+by pose and rebase the original indices on upload. The streaming reference keeps
+all the original batches. Build with `--separate` to disable grouping across all
+adapters. The manifest records the selected layout. The browser uses a single-sample RGBA canvas with depth,
 an opaque white albedo and no display transform. All geometry is submitted. Each
 2NN3D batch has one enclosing cell. The optimized JS adapters use explicit instance
 counts and fixed batch membership. Three.js uses InstancedBufferGeometry with
@@ -114,13 +145,18 @@ happens in a separate browser session and does not contribute to timings.
 The batch measurement estimates throughput. It can hide a stall inside eight
 frames. A second pass draws once per animation callback and saves individual CPU
 durations, asynchronous GPU timings, animation timestamps and actual callback
-gaps. The loop has no blocking pixel reads. Unavailable GPU samples remain
+gaps. The loop has no blocking pixel reads. To cover the full drive at display
+cadence, repeat with `--pacing 640`. For a separate one-draw GPU timer
+diagnostic, use `--groups 640 --batch 1`. The latter drains after every
+frame and changes the workload. Keep those timings separate. Compare the
+paced GPU p95 with callback gaps and the batched GPU timer to spot scheduling
+noise. Never subtract time measured with a blank canvas. Unavailable GPU samples remain
 missing. A hidden tab invalidates the trace.
 
-For the stricter test, run the shared shader control in a fresh directory.
+The default run uses the strict settings. Run the following to repeat it in a fresh directory.
 
 ```sh
-node build.mjs 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --shared-white
+node build.mjs 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --orbit
 python3 -B run.py --channel chrome --angle metal --groups 80 --warmup 144 \
   --repeats 8 --pacing 64 --inputs 3 --out results/strict
 python3 -B replay.py results/strict/results.json
@@ -150,6 +186,21 @@ each rival on the same browser, GPU and workload.
 - Exact RGBA agreement during replay. A missing receipt, changed cadence or
   malformed input prevents a verdict. Exit codes are 0 for a pass, 1 for a
   missed target and 2 for invalid evidence.
+
+### Repeated GPU lead
+
+A strict pass alone allows a small GPU regression. For a repeatable lead, run
+and replay at least two fresh campaigns, keeping the build and settings fixed.
+Check the drive and the five controls separately.
+
+```sh
+python3 -B strict.py --lead results/copper-1/results.json results/copper-2/results.json
+```
+
+Every campaign must pass the strict checks **and** record a lower paced GPU
+p95 against each rival in each scene. A tie misses the target. No pooling
+can hide a failed run. The command rejects reused wall or GPU traces, missing
+replays, mismatched inputs and median callback intervals differing by over 10%.
 
 These are engineering cutoffs. They do not establish statistical significance
 or physical display FPS. Browser scheduling, GPU disjoint events and thermal

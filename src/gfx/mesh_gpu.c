@@ -20,9 +20,6 @@ enum {
     MESH_UV_FLOATS = 2
 };
 
-/* Builds the GPU buffers. Deletes them on failure. */
-static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu);
-
 /* Attaches the validated influence stream to a live mesh. */
 static mesh_status_t mesh_bind_skin(mesh_t *mesh, const anim_weights_t *weights, size_t count);
 
@@ -40,7 +37,7 @@ mesh_status_t mesh_upload(mesh_t *out_mesh, const mesh_cpu_t *cpu)
     if (cpu->index_count > (size_t)INT32_MAX)
         return MESH_ERR_LIMIT;
     *out_mesh = mesh_empty();
-    return mesh_upload_gl(out_mesh, cpu);
+    return mesh_create_buffers(out_mesh, cpu);
 }
 
 mesh_status_t mesh_upload_skin(mesh_t *out_mesh, const mesh_cpu_t *cpu,
@@ -93,9 +90,11 @@ void mesh_deinit(mesh_t *mesh)
     *mesh = mesh_empty();
 }
 
-void mesh_bind_attribs(void)
+void mesh_bind_attribs(uint32_t split_vertices)
 {
-    GLsizei stride = (GLsizei)sizeof(mesh_vertex_t);
+    GLsizei stride = split_vertices ? MESH_SECTION_BYTES : (GLsizei)sizeof(mesh_vertex_t);
+    size_t uv = (split_vertices ? (size_t)split_vertices : 1) * MESH_SECTION_BYTES;
+    size_t tangent = uv + offsetof(mesh_vertex_t, tangent) - offsetof(mesh_vertex_t, u);
 
     glEnableVertexAttribArray(MESH_ATTRIB_POSITION);
     glVertexAttribPointer(MESH_ATTRIB_POSITION, MESH_POSITION_FLOATS, GL_FLOAT, GL_FALSE, stride,
@@ -105,13 +104,13 @@ void mesh_bind_attribs(void)
                           (void *)offsetof(mesh_vertex_t, nx));
     glEnableVertexAttribArray(MESH_ATTRIB_UV);
     glVertexAttribPointer(MESH_ATTRIB_UV, MESH_UV_FLOATS, GL_FLOAT, GL_FALSE, stride,
-                          (void *)offsetof(mesh_vertex_t, u));
+                          (void *)uv);
     glEnableVertexAttribArray(MESH_ATTRIB_TANGENT);
     glVertexAttribPointer(MESH_ATTRIB_TANGENT, MESH_TANGENT_FLOATS, GL_FLOAT, GL_FALSE, stride,
-                          (void *)offsetof(mesh_vertex_t, tangent));
+                          (void *)tangent);
 }
 
-static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
+mesh_status_t mesh_create_buffers(mesh_t *out_mesh, const mesh_cpu_t *cpu)
 {
     GLuint vao = 0;
     GLuint vbo = 0;
@@ -133,14 +132,15 @@ static mesh_status_t mesh_upload_gl(mesh_t *out_mesh, const mesh_cpu_t *cpu)
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(cpu->index_count * sizeof(uint32_t)),
                  cpu->indices, GL_STATIC_DRAW);
-    mesh_bind_attribs();
+    out_mesh->split_vertices = cpu->vertices ? 0 : (uint32_t)cpu->vertex_count;
+    mesh_bind_attribs(out_mesh->split_vertices);
     glBindVertexArray(0);
     out_mesh->radius_m = mesh_radius(cpu);
     out_mesh->vao = (uint32_t)vao;
     out_mesh->vbo = (uint32_t)vbo;
     out_mesh->ebo = (uint32_t)ebo;
     out_mesh->index_count = (int32_t)cpu->index_count;
-    out_mesh->sequential = cpu->index_count <= cpu->vertex_count;
+    out_mesh->sequential = cpu->indices && cpu->index_count <= cpu->vertex_count;
     for (size_t i = 0; out_mesh->sequential && i < cpu->index_count; ++i)
         out_mesh->sequential = cpu->indices[i] == i;
     assert(out_mesh->index_count > 0);

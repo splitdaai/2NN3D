@@ -1,4 +1,5 @@
 import createEngine from 'benchmark-wasm';
+import { draws } from './rigid.mjs';
 
 export async function setup(canvas, gl, w, stream) {
     const m = await createEngine({canvas});
@@ -14,28 +15,50 @@ export async function setup(canvas, gl, w, stream) {
     const settings = copy([...w.clear, ...w.sun, ...w.light, w.ambient, w.fog]);
     if (!m._bench_init(settings)) throw Error('Instance renderer initialization');
     m._free(settings);
-    const buffers = [];
-    for (const [index,b] of w.batches.entries()) {
+    function vertices(b) {
         const mesh = new Float32Array(b.vertices.length * 2);
         for (let i=0; i<b.vertices.length; i+=6)
             mesh.set(b.vertices.subarray(i,i+6), i*2);
-        const fixed = !stream && !b.dynamic;
-        const counts = copy([mesh.length/12, b.indices.length, b.data.length/8, +b.dynamic], true);
-        const vertices = copy(mesh);
-        const indices = copy(b.indices, true);
-        const instances = copy(b.data);
-        if (!m._bench_add(counts, vertices, indices, instances)) throw Error('Invalid batch');
-        m._free(counts);
-        m._free(vertices);
-        m._free(indices);
-        if (fixed) {
-            m._free(instances);
-            if (!b.keepSource) b.data = null;
+        return copy(mesh);
+    }
+    function addParts({parts,dynamic}, instances) {
+        const nv = parts.reduce((n,b) => n + b.vertices.length/6, 0);
+        const ni = parts.reduce((n,b) => n + b.indices.length, 0);
+        if (!m._bench_begin(nv,ni)) return false;
+        for (const b of parts) {
+            const pose = copy(b.data);
+            const ok = addBatch(b, pose, m._bench_piece);
+            m._free(pose);
+            if (!ok) return false;
         }
-        else buffers.push({b, instances, index});
+        return m._bench_end(instances, +dynamic);
+    }
+    function addBatch(b, instances, upload = m._bench_add) {
+        const counts = copy([b.vertices.length/6, b.indices.length, b.data.length/8, +b.dynamic], true);
+        const v = vertices(b), ix = copy(b.indices, true);
+        const ok = upload(counts, v, ix, instances);
+        m._free(counts);
+        m._free(v);
+        m._free(ix);
+        return ok;
+    }
+    const buffers = [], roots = new Map();
+    const groups = Array.from(draws(w.batches, stream || BENCH_SEPARATE));
+    for (const [index,group] of groups.entries()) {
+        const b = group.root || group;
+        const instances = roots.get(b) || copy(b.data);
+        const ok = group.parts ? addParts(group,instances) : addBatch(b,instances);
+        if (!ok) throw Error('Invalid batch');
+        if (!stream && !group.dynamic) {
+            m._free(instances);
+            if (!b.keepSource && !group.root) b.data = null;
+        } else {
+            if (group.root) roots.set(b, instances);
+            buffers.push({b, instances, index});
+        }
     }
     const clip = copy(w.clip), eye = copy(w.eye);
-    const ranges = copy(new Uint32Array(w.batches.length*2), true);
+    const ranges = copy(new Uint32Array(groups.length*2), true);
     // A growing Wasm heap invalidates old views, so create them after all allocations.
     for (const {b, instances} of buffers)
         b.data = m.HEAPF32.subarray(instances/4, instances/4 + b.data.length);

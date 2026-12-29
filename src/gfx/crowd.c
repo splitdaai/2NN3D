@@ -247,7 +247,7 @@ static void crowd_bind_layout(const crowd_t *group)
     glBindVertexArray(group->vao);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, group->mesh.ebo);
     glBindBuffer(GL_ARRAY_BUFFER, group->mesh.vbo);
-    mesh_bind_attribs();
+    mesh_bind_attribs(group->mesh.split_vertices);
     glBindBuffer(GL_ARRAY_BUFFER, group->mesh.skin_vbo);
     mesh_bind_influences();
     glBindBuffer(GL_ARRAY_BUFFER, group->actors);
