@@ -128,6 +128,7 @@ class ProtocolTests(unittest.TestCase):
         result = assess(data)
         self.assertFalse(result["passed"])
         self.assertEqual(result["checks"][0]["reasons"], ["batch p95", "GPU p95"])
+        self.assertAlmostEqual(result["checks"][0]["gpu_p95_ratio"], 1.2)
 
     def test_hitches_do_not_cross_round_boundaries(self):
         data = run_data()
@@ -146,6 +147,7 @@ class ProtocolTests(unittest.TestCase):
         result = assess(data)
         self.assertEqual(result["checks"][0]["reasons"], ["insufficient GPU timing"])
         self.assertEqual(result["frames"]["forest"]["nn3d"]["gpu_samples"], 420)
+        self.assertIsNone(result["checks"][0]["gpu_p95_ratio"])
 
     def test_invalid_evidence(self):
         for mutate in (

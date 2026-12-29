@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
@@ -12,7 +12,12 @@ const run = (cmd, args, input) => execFileSync(cmd, args, { input, maxBuffer:32<
 // Keep the original comparison reproducible. Also measure both JS engines with
 // the same constant-white shader selected by the optimized C renderer.
 const args = process.argv.slice(2);
-const shared = args.includes('--shared-white');
+if (args.includes('--original') && args.includes('--shared-white'))
+    throw Error('Select one shader control.');
+const shared = !args.includes('--original');
+const fixture = 'build/orbit.bin';
+if (args.includes('--orbit') && !existsSync(fixture))
+    throw Error('Prepare the Cybertruck drive first. See tests/benchmark/ORBIT.md.');
 run(process.env.CC || 'cc', ['-I'+gfx, '-x', 'c', '-', '-o', 'build/shaders'], `
 #include <stdio.h>
 #include "glsl_instances.c"
@@ -46,7 +51,7 @@ function compile(source, stream) {
 }
 
 // An optional local Git revision supplies the unmodified engine for the streaming control.
-const ref = args.find(arg => !['--shared-white','--orbit'].includes(arg));
+const ref = args.find(arg => !['--shared-white','--original','--orbit'].includes(arg));
 let baseline = null;
 if (ref) {
     baseline = run('git', ['rev-parse','--verify','--end-of-options', ref+'^{commit}']).toString().trim();
@@ -79,8 +84,8 @@ for (const name of ['nn3d','stream','three','babylon','runner']) {
         return {file, sha256:createHash('sha256').update(bytes).digest('hex'), raw:bytes.length, gzip:gzipSync(bytes, {level:9}).length};
     });
 }
-if (args.includes('--orbit')) {
-    const file = 'build/orbit.bin';
+if (existsSync(fixture)) {
+    const file = fixture;
     const bytes = readFileSync(file);
     manifest.bundles.orbit = [{file, sha256:createHash('sha256').update(bytes).digest('hex'),
                                raw:bytes.length, gzip:gzipSync(bytes).length}];

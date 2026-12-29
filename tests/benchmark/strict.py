@@ -83,14 +83,18 @@ def assess(data):
             if tail > 1.05 * other_tail:
                 reasons.append("batch p95")
             left, right = frames[scene]["nn3d"], frames[scene][engine]
+            gpu_ratio = None
             if min(left["gpu_samples"], right["gpu_samples"]) < .90 * left["frames"]:
                 reasons.append("insufficient GPU timing")
-            elif left["gpu95"] > 1.05 * right["gpu95"]:
-                reasons.append("GPU p95")
+            else:
+                gpu_ratio = left["gpu95"] / right["gpu95"]
+                if left["gpu95"] > 1.05 * right["gpu95"]:
+                    reasons.append("GPU p95")
             if left["hitches"] - right["hitches"] > .01 * left["frames"]:
                 reasons.append("callback gaps")
             checks.append(dict(scene=scene, rival=engine, median_ratio=ours/rival,
-                               p95_ratio=tail/other_tail, wins=wins, reasons=reasons))
+                               p95_ratio=tail/other_tail, gpu_p95_ratio=gpu_ratio,
+                               wins=wins, reasons=reasons))
     return dict(rounds=rounds, interval=interval, frames=frames, checks=checks,
                 passed=all(not c["reasons"] for c in checks))
 
@@ -111,7 +115,9 @@ if __name__ == "__main__":
     except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as error:
         parser.error(f"Invalid evidence ({error})")
     for row in result["checks"]:
-        print(row["scene"], row["rival"], f'{row["median_ratio"] - 1:+.1%}',
+        gpu = row["gpu_p95_ratio"]
+        cost = "unavailable" if gpu is None else f"{gpu-1:+.1%}"
+        print(row["scene"], row["rival"], f'wall {row["median_ratio"]-1:+.1%}', f"GPU p95 {cost}",
               f'{row["wins"]}/{result["rounds"]}', ", ".join(row["reasons"]) or "PASS")
     print("Strict target met" if result["passed"] else "Strict target missed")
     raise SystemExit(0 if result["passed"] else 1)

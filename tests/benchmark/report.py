@@ -80,8 +80,10 @@ def strict_table(summary, cfg, error):
         scene, rival = item["scene"], item["rival"]
         reasons = ", ".join(item["reasons"])
         status = f'<b class="loss">{reasons}</b>' if reasons else '<b class="gain">Pass</b>'
+        gpu = item["gpu_p95_ratio"]
         rows.append([SCENES[scene][0], ENGINES[rival],
                      f'{item["median_ratio"]-1:+.1%}', f'{item["p95_ratio"]-1:+.1%}',
+                     "—" if gpu is None else f"{gpu-1:+.1%}",
                      f'{item["wins"]}/{summary["rounds"]}', status])
     passed = sum(not c["reasons"] for c in checks)
     frames = cfg["groups"] * cfg["batch"] * len(cfg["scenes"])
@@ -96,8 +98,8 @@ def strict_table(summary, cfg, error):
             f'<p>Hitches are callback gaps above {1.5 * summary["interval"]:.2f} ms, '
             '1.5 times the observed median browser interval. Scene details show the longest '
             'streak and per-frame costs. Negative changes mean less time.</p>'
-            '<section>' + table(["Scene", "Rival", "Median", "Batch p95", "Margin wins",
-                                "Missed conditions"], rows) + '</section>')
+            '<section>' + table(["Scene", "Rival", "Median", "Batch p95", "GPU p95",
+                                "Margin wins", "Missed conditions"], rows) + '</section>')
 
 
 def panel(scene, trials, images, summary):

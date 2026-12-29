@@ -16,7 +16,7 @@ SCENES = {
     "arena": ("Arena", "64 animated runners interpolated from synthetic 10 Hz updates"),
 }
 ALL_SCENES = {**SCENES, "orbit": ("Orbit Rush · Copper Wash",
-                                  "640-frame vehicle and camera replay on the Copper Wash route")}
+                                  "640-frame Cybertruck and camera replay on the Copper Wash route")}
 RIVALS = ("three", "babylon")
 
 # These views cover startup, partial terrain updates, a seek and a full ring wrap.

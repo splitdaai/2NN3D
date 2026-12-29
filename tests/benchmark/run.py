@@ -105,30 +105,47 @@ def compare(out, name):
     return checks
 
 
-def main():
+def options(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path, default=HERE / "results")
-    p.add_argument("--scenes", type=str, nargs="+", choices=tuple(ALL_SCENES), default=tuple(SCENES))
+    workloads = p.add_mutually_exclusive_group()
+    workloads.add_argument("--scenes", nargs="+", choices=tuple(ALL_SCENES),
+                           default=("orbit",), help="default: Cybertruck on Copper Wash")
+    workloads.add_argument("--controls", action="store_const", dest="scenes",
+                           const=tuple(SCENES), help="run the five synthetic scenes separately")
     p.add_argument("--channel", default="chromium")
     p.add_argument("--angle", default=None)
-    for key, default in dict(width=1280, height=720, repeats=4, groups=None, batch=8,
-                             warmup=48, pacing=30, inputs=5).items():
+    for key, default in dict(width=1280, height=720, repeats=8, groups=None, batch=8,
+                             warmup=144, pacing=64, inputs=3).items():
         p.add_argument("--"+key, type=int, default=default)
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if (args.out / "results.json").exists():
         p.error("Choose a fresh output directory to preserve previous measurements")
     if args.groups is None:
-        args.groups = ORBIT_LENGTH // args.batch if "orbit" in args.scenes and args.batch > 0 else 32
+        args.groups = ORBIT_LENGTH // args.batch if "orbit" in args.scenes and args.batch > 0 else 80
     if min(args.width, args.height, args.groups, args.repeats, args.batch) < 1:
         p.error("dimensions and sample counts must be positive")
     if min(args.warmup, args.inputs, args.pacing) < 0:
         p.error("warmup, input and pacing counts must be nonnegative")
+    if "orbit" in args.scenes:
+        if len(args.scenes) != 1 or args.groups * args.batch != ORBIT_LENGTH:
+            p.error("Run Copper Wash by itself with exactly 640 frames. Use --controls separately.")
+        if not (BUILD / "orbit.bin").is_file():
+            p.error("Missing Cybertruck pack. Follow ORBIT.md, then rebuild. "
+                    "For synthetic scenes only, use --controls.")
+    if not (BUILD / "manifest.json").is_file():
+        p.error("Run npm run build before timing the renderer.")
+    return args
+
+
+def main():
+    args = options()
     result = dict(config={k:v for k,v in vars(args).items() if k != "out"}, manifest=json.loads((BUILD/"manifest.json").read_text()),
                   trials=[], parity=[])
     try:
         check_orbit(result["config"], result["manifest"])
     except ValueError as error:
-        p.error(str(error))
+        raise SystemExit(f"{error}. Rebuild after preparing the drive.") from error
     args.out.mkdir(exist_ok=True, parents=True)
     for parts in result["manifest"]["bundles"].values():
         for part in parts:

@@ -1,5 +1,9 @@
 # Engine tests
 
+The [renderer benchmark](benchmark/README.md) defaults to the Orbit Rush Cybertruck on
+Copper Wash. Run `--controls` for the five synthetic workloads. The example games keep
+their independent CTest checks and reference images.
+
 The headless quality tests feed synthetic work and cadence samples to the controller.
 Checking `window_set_frame_budget` itself requires the GPU harness. The opaque window
 owns an SDL window and GL context, and only a native swap without vsync uses the period.

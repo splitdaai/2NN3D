@@ -66,6 +66,7 @@ delay, jitter, duplication, and reordering in headless tests.
 
 To skip window tests in a full build, run `ctest --test-dir build -LE gpu`.
 The [test guide](tests/README.md) covers application checks, renderer checks and reference images.
+For renderer timing and image comparisons, start with the [Cybertruck drive on Copper Wash](tests/benchmark/README.md).
 Run `./build/examples/spaceship/spaceship` to fly or `./build/examples/rover/rover` to drive.
 
 Headless CTest also [checks generated scenes, physics drops and quaternion properties](tests/README.md#seeded-properties-and-obj-fuzzing).

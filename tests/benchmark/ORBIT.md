@@ -1,6 +1,6 @@
 # Orbit Rush · Copper Wash
 
-This optional local test uses the Steel Cybertruck (vehicle 28), a section of the
+The default local renderer benchmark uses the Steel Cybertruck (vehicle 28), a section of the
 original Free Roam terrain and the game's 120 Hz driving model. The inputs come
 from a **trusted local Orbit Rush checkout**. The extractor executes game code in
 Node. Its VM context isolates global names and offers no security boundary.
@@ -42,15 +42,14 @@ Use a fresh output directory. The program checks that the pack still matches
 the build manifest. Omit the Metal override on other platforms.
 
 ```sh
-node build.mjs 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --shared-white --orbit
-python3 -B run.py --channel chrome --angle metal --scenes orbit --groups 80 --batch 8 \
-  --warmup 144 --repeats 8 --pacing 64 --inputs 3 --out results/copper
+node build.mjs 12459fdab2e93e73c3634f4d8b8dc4887d4b7b54 --orbit
+python3 -B run.py --channel chrome --angle metal --out results/copper
 python3 -B replay.py results/copper/results.json
 python3 -B report.py results/copper
 python3 -B strict.py results/copper/results.json
 ```
 
-Run this independently of the five synthetic scenes. The timed sequence covers
+Use `--controls` in a separate output directory for the five synthetic scenes. The timed sequence covers
 all 640 positions. A separate paced sequence starts again at zero. The pixel
 replay verifies both sequences in order, including the transition. The strict
 verdict applies only to this route on this device.
