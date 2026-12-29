@@ -11,6 +11,7 @@
 #include "nn3d/host.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
+#include "nn3d/quality.h"
 #include "nn3d/window.h"
 
 #include "view.h"
@@ -40,6 +41,15 @@ enum {
     FLIGHT_HULL_COLOR_DELTA = 30
 };
 
+/* Adapt only the scene resolution. Retain the full display for output and HUD. */
+static const uint8_t FLIGHT_SCALE[] = {
+    [QUALITY_LOW] = 75, [QUALITY_BALANCED] = 88, [QUALITY_HIGH] = 100
+};
+static const quality_cfg_t FLIGHT_BUDGET = {
+    .level = QUALITY_HIGH, .budget_ns = 6944444,
+    .overload_percent = 75, .recovery_percent = 70
+};
+static const float FLIGHT_CUT_S = 0.25f;
 static const double FLIGHT_NS_TO_S = 1e-9;
 static const float FLIGHT_TEST_MIN_SPEED_MPS = 10;
 static const float FLIGHT_TEST_MIN_TRAVEL_M = 2;
@@ -75,6 +85,10 @@ struct game {
     spaceship_course_t course;
     audio_sound_t *camera_cue;
     render_post_t grayscale;
+    quality_t resolution;
+    uint64_t previous_draw_ns;
+    bool temporal;
+    bool reset_history;
     bool filtered;
     bool monochrome;
     bool expect_peer;
@@ -115,6 +129,9 @@ static void flight_update_title(game_t *game);
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
 
+/* Select the next scene scale using fresh GPU and CPU work samples. */
+static bool flight_render(game_t *game, render_pass_t *pass);
+
 /* Overlay the flight instruments after the optional grayscale pass. */
 static bool flight_hud(game_t *game, hud_view_t view);
 
@@ -140,7 +157,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         return GAME_ERR;
     *out_game = game;
     if (!flight_options(game, argc, argv)) {
-        fputs("Run spaceship with optional --grayscale and/or --self-test.\n", stderr);
+        fputs("Run spaceship [--grayscale|--adaptive|--temporal|--adaptive-temporal] "
+              "[--self-test].\n", stderr);
         return GAME_ERR;
     }
     window_cfg_t window = {"2NN3D Spaceship", FLIGHT_WIDTH_PX, FLIGHT_HEIGHT_PX, false};
@@ -183,6 +201,8 @@ game_status_t game_frame(game_t *game)
     uint64_t now = host_ticks_ns();
     float elapsed = (float)((double)(now - game->last_ns) * FLIGHT_NS_TO_S);
     game->last_ns = now;
+    if (width_px <= 0 || height_px <= 0 || elapsed > FLIGHT_CUT_S)
+        game->reset_history = true;
     if (width_px <= 0 || height_px <= 0)
         return GAME_OK;
     if (!ship_frame(game, elapsed)) {
@@ -230,6 +250,12 @@ static bool flight_options(game_t *game, int argc, char **argv)
         return true;
     if (options != 1)
         return false;
+    bool both = strcmp(argv[1], "--adaptive-temporal") == 0;
+    game->temporal = both || strcmp(argv[1], "--temporal") == 0;
+    if (both || strcmp(argv[1], "--adaptive") == 0)
+        return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
+    if (game->temporal)
+        return true;
     if (strcmp(argv[1], "--grayscale") == 0) {
         game->monochrome = true;
         return true;
@@ -311,12 +337,15 @@ static bool flight_controls(game_t *game, const input_t *input, float elapsed)
     if (input_is_pressed(input, SHIP_FILTER))
         game->filtered = !game->filtered;
     if (input_is_pressed(input, SHIP_RESET)) {
+        game->reset_history = true;
         flight_reset(&game->controller);
         spaceship_pilot_reset(&game->pilot);
         return timestep_init(&game->clock, SHIP_CLOCK) == TIMESTEP_OK && flight_scene(game);
     }
-    if (input_is_pressed(input, SHIP_CAMERA))
+    if (input_is_pressed(input, SHIP_CAMERA)) {
+        game->reset_history = true;
         game->pilot.wide = !wide;
+    }
     windsock_t *wind = &game->course.wind;
     if (input_is_pressed(input, SHIP_GUST))
         windsock_gust(wind);
@@ -370,7 +399,7 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     pass.env.shadow.filtered = game->filtered;
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
-    if (render_draw(&game->renderer, &pass) != RENDER_OK || !flight_hud(game, hud))
+    if (!flight_render(game, &pass) || !flight_hud(game, hud))
         return false;
 #ifdef SPACESHIP_TESTS
     if (game->scenario == SCENARIO_FLIGHT &&
@@ -379,6 +408,41 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     }
 #endif
+    return true;
+}
+
+static bool flight_render(game_t *game, render_pass_t *pass)
+{
+    assert(game && pass);
+    quality_t *policy = &game->resolution;
+    pass->temporal = game->temporal;
+    pass->reset_history = game->reset_history;
+    game->reset_history = false;
+    if (!policy->budget_ns)
+        return render_draw(&game->renderer, pass) == RENDER_OK;
+    const render_target_t *target = &game->renderer.scene_target;
+    uint8_t scale = FLIGHT_SCALE[policy->level];
+    bool changed = quality_scene_pixels(pass->width_px, scale) != target->width_px ||
+                   quality_scene_pixels(pass->height_px, scale) != target->height_px;
+    if (pass->reset_history || changed) {
+        quality_interrupt(policy);
+        game->previous_draw_ns = 0;
+    }
+    pass->scene_percent = scale;
+    pass->measure_gpu = true;
+    uint64_t start = host_ticks_ns();
+    if (render_draw(&game->renderer, pass) != RENDER_OK)
+        return false;
+    const perf_render_t *stats = &game->renderer.stats;
+    if (game->previous_draw_ns) {
+        quality_frame_t frame = {
+            .cadence_ns = start - game->previous_draw_ns, .cpu_ns = host_ticks_ns() - start,
+            .gpu_ns = stats->gpu_ns, .gpu_fresh = stats->gpu_fresh,
+            .gpu_supported = stats->gpu_supported
+        };
+        quality_sample_frame(policy, frame);
+    }
+    game->previous_draw_ns = start;
     return true;
 }
 
@@ -393,8 +457,18 @@ static bool flight_hud(game_t *game, hud_view_t view)
                          (int32_t)game->pilot.state.motion.speed_mps, game->pilot.run.next,
                          SPACESHIP_GATE_COUNT,
                          gust ? gust : filter);
-    return bytes > 0 && (size_t)bytes < sizeof(line) &&
-           render_draw_hud_text(&game->renderer, view, line, style) == RENDER_OK;
+    if (bytes <= 0 || (size_t)bytes >= sizeof(line))
+        return false;
+    if (game->resolution.budget_ns || game->temporal) {
+        size_t room = sizeof(line) - (size_t)bytes;
+        const render_target_t *scene = &game->renderer.scene_target;
+        int extra = snprintf(line + bytes, room, "  %s%s%" PRId32 "X%" PRId32,
+                             game->resolution.budget_ns ? "AUTO " : "",
+                             game->temporal ? "TAA " : "", scene->width_px, scene->height_px);
+        if (extra <= 0 || (size_t)extra >= room)
+            return false;
+    }
+    return render_draw_hud_text(&game->renderer, view, line, style) == RENDER_OK;
 }
 
 static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)

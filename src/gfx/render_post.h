@@ -15,6 +15,10 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
 void render_post_present(renderer_t *renderer, const render_pass_t *pass,
                          int32_t destination);
 
+/* Draw the fullscreen triangle with the selected program already active. */
+void render_post_draw_triangle(renderer_t *renderer, const render_post_t *post,
+                                uint32_t texture);
+
 /* Releases the programs, timers and targets owned by the stage chain. */
 void render_output_deinit(renderer_t *renderer);
 

@@ -23,6 +23,34 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## Scene resolution and temporal antialiasing
+
+Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
+scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
+Projection aspect and detail selection still use the display size. Tone mapping,
+post-processing and HUD output retain their requested dimensions. Reducing scene
+resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+
+For adaptive rendering, set `measure_gpu` and feed `quality_sample_frame` the measured
+CPU draw time, the cadence and the renderer's GPU sample with its freshness and support
+flags. Choose the next frame's percentage from the returned tier. Skip allocation
+frames and call `quality_interrupt` across pauses and resizes.
+[Spaceship](../../examples/spaceship/README.md#optional-rendering-modes) shows the complete loop.
+
+Enable `temporal` independently for four-phase subpixel sampling. Keep `samples` at zero
+because the resolve needs single-sample depth. FXAA can still follow it. The resolve
+reprojects the previous view in linear light before tone mapping. It rejects depth
+mismatches and out-of-view history, clamps colour against the current neighbourhood
+and borrows one pixel of neighbouring depth along silhouettes. It has no per-object
+motion vectors. Rapid motion at similar depths and translucent surfaces can leave trails.
+
+Each renderer tracks one view and allocates two display-sized colour histories on first
+use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
+depth texture replaces the scene depth renderbuffer. Disabling temporal rendering frees
+both histories. Changing the camera node, clipping planes, scene size, display size
+or target format starts fresh, as does a failed draw. Set `reset_history` for one frame
+on teleports, camera cuts, scene replacement and long pauses. That frame is unjittered.
+
 ## Specular probes and baked occlusion
 
 Pass a live skybox in `render_pass_t.reflection_probe` and set `env.reflection_strength`

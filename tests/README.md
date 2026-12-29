@@ -53,6 +53,12 @@ The texture stays white at all filter settings, so the check reads the parameter
 including a request beyond the reported limit and a reset. Both accessors must preserve
 another texture's binding and reject cubemaps.
 
+The temporal test moves the camera six pixels across a lit edge and checks reuse
+at its new position. It doubles the geometry depth at fixed projected size to check
+history rejection, samples partial coverage on a subpixel edge, and verifies fresh
+frames after a cut, camera replacement, failed draw and resize. A 75% scene passes
+through FXAA and post-processing at full output size. A 50% scene returns to MSAA.
+
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
 samples may be rounded up to four. A format with no shared count bypasses multisampling.
@@ -313,8 +319,9 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
 - The native audio check plays the camera cue through SDL's dummy driver.
-- Five native window checks cover the visible hull and HUD, scripted flight and reset,
-  grayscale rendering, two pilots switching seats on a loopback link, and delayed
+- Six native window checks cover the visible hull and HUD, scripted flight and reset,
+  grayscale rendering, adaptive scaling with temporal antialiasing, two pilots switching
+  seats on a loopback link, and delayed
   reconciliation with historical queries. Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the

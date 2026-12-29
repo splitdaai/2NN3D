@@ -37,12 +37,14 @@ target_compile_options(spaceship PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 
 set(cue "${CMAKE_CURRENT_SOURCE_DIR}/assets/switch.wav")
 if(EMSCRIPTEN)
+    set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")
     set(shader "${CMAKE_CURRENT_SOURCE_DIR}/assets/grayscale.frag")
     set(meshes "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes")
-    set_property(TARGET spaceship APPEND PROPERTY LINK_DEPENDS "${route}" "${cue}"
+    set_property(TARGET spaceship APPEND PROPERTY LINK_DEPENDS "${web_options}" "${route}" "${cue}"
         "${meshes}/hull.obj" "${meshes}/rail.obj" "${shader}")
     set_target_properties(spaceship PROPERTIES SUFFIX ".html")
     target_link_options(spaceship PRIVATE
+        "--pre-js=${web_options}"
         "--preload-file=${route}@/assets/route.txt"
         "--preload-file=${meshes}/hull.obj@/assets/meshes/hull.obj"
         "--preload-file=${meshes}/rail.obj@/assets/meshes/rail.obj"
@@ -60,10 +62,12 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME spaceship_render_test COMMAND spaceship --self-test)
     add_test(NAME spaceship_self_test COMMAND spaceship --flight --self-test)
     add_test(NAME spaceship_grayscale_test COMMAND spaceship --grayscale --self-test)
+    add_test(NAME spaceship_temporal_test COMMAND spaceship --adaptive-temporal --self-test)
     add_test(NAME spaceship_multiplayer_test COMMAND spaceship --multiplayer --self-test)
     add_test(NAME spaceship_rewind_test COMMAND spaceship --rewind --self-test)
     set_tests_properties(spaceship_render_test spaceship_self_test spaceship_grayscale_test
-        spaceship_multiplayer_test spaceship_rewind_test PROPERTIES LABELS gpu TIMEOUT 30)
+        spaceship_temporal_test spaceship_multiplayer_test spaceship_rewind_test
+        PROPERTIES LABELS gpu TIMEOUT 30)
 
     add_executable(spaceship_audio_test tests/test_audio.c)
     target_link_libraries(spaceship_audio_test PRIVATE nn3d)

@@ -10,12 +10,14 @@
 #include "glsl.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/render.h"
+#include "nn3d/quality.h"
 #include "render_day.h"
 #include "render_instances.h"
 #include "render_material.h"
 #include "render_metrics.h"
 #include "render_planar.h"
 #include "render_post.h"
+#include "render_temporal.h"
 #include "render_shadow.h"
 #include "render_skin.h"
 #include "render_units.h"
@@ -351,6 +353,9 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
 {
     if (renderer == NULL)
         return RENDER_ERR_ARG;
+    bool history = renderer->temporal.valid;
+    renderer->temporal.valid = false;
+    renderer->temporal.used = false;
     renderer->stats = (perf_render_t){0};
     renderer->request_slots = 0;
     RENDER_TRY(render_validate(pass));
@@ -374,9 +379,12 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
     if (!measure && renderer->timer.pending)
         renderer->timer.discard_pending = true;
     bool timing = measure && render_timer_begin(renderer);
+    renderer->temporal.valid = pass->temporal && history && !pass->reset_history;
     render_status_t status = render_view(renderer, pass);
-    if (status != RENDER_OK)
+    if (status != RENDER_OK) {
+        renderer->temporal.valid = false;
         renderer->request_slots = 0;
+    }
     if (timing)
         render_timer_end(&renderer->timer);
     return status;
@@ -451,9 +459,8 @@ void render_bind_skin(int32_t enabled, int32_t matrices, const render_skin_t *sk
 static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass)
 {
     float aspect = (float)pass->width_px / (float)pass->height_px;
-    mat4_t view = mat_identity();
+    mat4_t view, projection;
     RENDER_TRY(render_from_camera(camera_view(pass->camera, pass->scene, &view)));
-    mat4_t projection = mat_identity();
     RENDER_TRY(render_from_camera(camera_projection(pass->camera, &projection, aspect)));
     bool planar = pass->planar && pass->planar->strength > 0;
     render_day_view_t day = {.eye = render_eye(view)};
@@ -473,16 +480,18 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
         RENDER_TRY(render_select_plane(&batch, &surface, &renderer->queue, day.eye));
     int32_t destination = 0;
     RENDER_TRY(render_target_begin(renderer, &destination, pass, planar));
-    render_viewport(pass->width_px, pass->height_px);
+    render_viewport(renderer->scene_target.width_px, renderer->scene_target.height_px);
     render_status_t status = render_capture(renderer, batch, view, camera);
     if (status != RENDER_OK) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)destination);
         return status;
     }
+    if (pass->temporal)
+        batch.projection = render_temporal_project(renderer, pass, view, projection);
     render_color(renderer, &batch, view, &day);
     if (pass->draw_colliders) {
         render_colliders(renderer, pass);
-        render_flush_lines(renderer, mat_mul(projection, view), pass->env.line_color);
+        render_flush_lines(renderer, mat_mul(batch.projection, view), pass->env.line_color);
     }
     render_post_present(renderer, pass, destination);
     return RENDER_OK;
@@ -828,6 +837,9 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
+    if ((pass->samples && pass->temporal) ||
+        !quality_scene_pixels(pass->width_px, pass->scene_percent))
+        return RENDER_ERR_ARG;
     if (!light_list_is_valid(pass->local_lights))
         return RENDER_ERR_ARG;
     if (pass->scene == NULL || pass->camera == NULL)
@@ -981,8 +993,10 @@ static render_day_view_t render_day_view(const render_pass_t *pass, mat4_t camer
     vec3_t x = vec_scale(mat_right(camera), 1 / projection.m[0]);
     vec3_t y = vec_scale(mat_up_axis(camera), 1 / projection.m[MAT_ORDER + 1]);
     vec3_t origin = vec_sub(mat_forward(camera), vec_add(x, y));
-    vec3_t dx = vec_scale(x, (float)RENDER_CLIP_SPAN / (float)pass->width_px);
-    vec3_t dy = vec_scale(y, (float)RENDER_CLIP_SPAN / (float)pass->height_px);
+    int32_t width = quality_scene_pixels(pass->width_px, pass->scene_percent);
+    int32_t height = quality_scene_pixels(pass->height_px, pass->scene_percent);
+    vec3_t dx = vec_scale(x, (float)RENDER_CLIP_SPAN / (float)width);
+    vec3_t dy = vec_scale(y, (float)RENDER_CLIP_SPAN / (float)height);
     return (render_day_view_t){
         .rays = {dx.x, dx.y, dx.z, dy.x, dy.y, dy.z, origin.x, origin.y, origin.z},
         .eye = mat_translation(camera)

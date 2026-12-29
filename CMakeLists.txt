@@ -266,6 +266,7 @@ add_library(nn3d STATIC
     src/gfx/render_planar.c
     src/gfx/render_post.c
     src/gfx/render_aa.c
+    src/gfx/render_temporal.c
     src/gfx/render_shadow.c
     src/gfx/render_hud.c
 )
