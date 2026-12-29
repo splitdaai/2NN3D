@@ -8,7 +8,7 @@ from pathlib import Path
 from consistency import comparisons, validate
 from protocol import order, receipt
 from report import paired
-from strict import RENDERERS, assess, evaluate
+from strict import RENDERERS, assess, evaluate, lead
 from test_consistency import fixture
 
 
@@ -131,6 +131,46 @@ class ProtocolTests(unittest.TestCase):
             proof.write_text(json.dumps(partial))
             with self.assertRaisesRegex(ValueError, "replay"):
                 evaluate(path)
+
+    def test_repeated_lead(self):
+        def save(data, path):
+            raw = json.dumps(data).encode()
+            path.write_bytes(raw)
+            path.with_suffix(".replay.json").write_text(json.dumps(receipt(raw, data)))
+
+        with tempfile.TemporaryDirectory() as folder:
+            a, b = (Path(folder) / name for name in ("a.json", "b.json"))
+            data = orbit_run()
+            save(data, a)
+            with self.assertRaisesRegex(ValueError, "at least two"):
+                lead([a])
+            ours = [t for t in data["trials"] if t["engine"] == "nn3d"]
+            ours[0]["wall"][0] = .87
+            save(data, b)
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                lead([a, b])
+            ours[0]["frameGpu"][0] = .88
+            save(data, b)
+            self.assertTrue(all(r["passed"] for r in lead([a, b])))
+            # A tie or a small regression passes the old guard. Neither is a lead.
+            for cost in (1, 1.03):
+                for row in ours:
+                    row["frameGpu"] = [cost] * 60
+                save(data, b)
+                self.assertTrue(evaluate(b)["passed"])
+                first, last = lead([a, b])
+                self.assertTrue(first["passed"])
+                self.assertFalse(last["passed"])
+                self.assertEqual(last["checks"][0]["reasons"], ["no GPU p95 lead"])
+            for row in data["trials"]:
+                row["raf"] = [8.33] * 60
+            save(data, b)
+            with self.assertRaisesRegex(ValueError, "cadence"):
+                lead([a, b])
+            data["manifest"]["bundles"]["orbit"][0]["sha256"] = "c"*64
+            save(data, b)
+            with self.assertRaisesRegex(ValueError, "differ"):
+                lead([a, b])
 
     def test_marginal_wins_and_tails(self):
         data = run_data()

@@ -187,6 +187,21 @@ each rival on the same browser, GPU and workload.
   malformed input prevents a verdict. Exit codes are 0 for a pass, 1 for a
   missed target and 2 for invalid evidence.
 
+### Repeated GPU lead
+
+A strict pass alone allows a small GPU regression. For a repeatable lead, run
+and replay at least two fresh campaigns, keeping the build and settings fixed.
+Check the drive and the five controls separately.
+
+```sh
+python3 -B strict.py --lead results/copper-1/results.json results/copper-2/results.json
+```
+
+Every campaign must pass the strict checks **and** record a lower paced GPU
+p95 against each rival in each scene. A tie misses the target. No pooling
+can hide a failed run. The command rejects reused wall or GPU traces, missing
+replays, mismatched inputs and median callback intervals differing by over 10%.
+
 These are engineering cutoffs. They do not establish statistical significance
 or physical display FPS. Browser scheduling, GPU disjoint events and thermal
 state matter. Repeat under comparable conditions and retain failures.

@@ -50,6 +50,10 @@ def paced(rows, count, interval):
 
 def assess(data):
     samples, _ = validate(data)
+    return score(data, samples)
+
+
+def score(data, samples, require_lead=False):
     cfg = data["config"]
     rounds, count = cfg["repeats"], cfg["pacing"]
     require(data["manifest"]["shader"] == "shared-white", "Use the matched shader control")
@@ -96,6 +100,8 @@ def assess(data):
                 gpu_ratio = left["gpu95"] / right["gpu95"]
                 if left["gpu95"] > 1.05 * right["gpu95"]:
                     reasons.append("GPU p95")
+                elif require_lead and left["gpu95"] >= right["gpu95"]:
+                    reasons.append("no GPU p95 lead")
             if left["hitches"] - right["hitches"] > .01 * left["frames"]:
                 reasons.append("callback gaps")
             checks.append(dict(scene=scene, rival=engine, median_ratio=ours/rival,
@@ -105,25 +111,68 @@ def assess(data):
                 passed=all(not c["reasons"] for c in checks))
 
 
-def evaluate(path):
+def verified(path):
     raw = path.read_bytes()
     data = json.loads(raw)
     proof = json.loads(path.with_suffix(".replay.json").read_text())
     require(proof == receipt(raw, data), "Stale or incomplete pixel replay")
-    return assess(data)
+    return data
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("results", type=Path)
-    try:
-        result = evaluate(parser.parse_args().results)
-    except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as error:
-        parser.error(f"Invalid evidence ({error})")
+def evaluate(path):
+    return assess(verified(path))
+
+
+def lead(paths):
+    """Every independent campaign must pass strict checks and beat both paced GPU p95s."""
+    require(len(paths) >= 2, "Supply at least two independent campaigns for a lead")
+    runs, seen_wall, seen_gpu = [], [], []
+    for path in paths:
+        data = verified(path)
+        samples, identity = validate(data)
+        result = score(data, samples, require_lead=True)
+        if runs:
+            require(identity == reference, "Settings, builds, devices or replay differ between runs")
+        else:
+            reference = identity
+        # Ignore the streaming baseline and unrelated fields when detecting copied traces.
+        rows = [t for t in data["trials"] if t["engine"] != "stream"]
+        wall = [t["wall"] for t in rows]
+        gpu = [t["frameGpu"] for t in rows]
+        require(wall not in seen_wall and gpu not in seen_gpu, "Duplicate wall or GPU timing data")
+        seen_wall.append(wall)
+        seen_gpu.append(gpu)
+        runs.append(result)
+    intervals = [run["interval"] for run in runs]
+    require(max(intervals) <= 1.10 * min(intervals), "Different browser cadence between runs")
+    return runs
+
+
+def report(result):
     for row in result["checks"]:
         gpu = row["gpu_p95_ratio"]
         cost = "unavailable" if gpu is None else f"{gpu-1:+.1%}"
         print(row["scene"], row["rival"], f'wall {row["median_ratio"]-1:+.1%}', f"GPU p95 {cost}",
               f'{row["wins"]}/{result["rounds"]}', ", ".join(row["reasons"]) or "PASS")
-    print("Strict target met" if result["passed"] else "Strict target missed")
-    raise SystemExit(0 if result["passed"] else 1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lead", action="store_true",
+                        help="Require lower GPU p95 and a strict pass in every independent run")
+    parser.add_argument("results", nargs="+", type=Path)
+    args = parser.parse_args()
+    try:
+        if not args.lead and len(args.results) != 1:
+            parser.error("Use --lead to check multiple campaigns")
+        runs = lead(args.results) if args.lead else [evaluate(args.results[0])]
+    except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as error:
+        parser.error(f"Invalid evidence ({error})")
+    for path, run in zip(args.results, runs):
+        if args.lead:
+            print(path)
+        report(run)
+    passed = all(run["passed"] for run in runs)
+    target = "Repeated lead" if args.lead else "Strict target"
+    print(target, "met" if passed else "missed")
+    raise SystemExit(0 if passed else 1)
