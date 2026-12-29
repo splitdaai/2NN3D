@@ -481,10 +481,8 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
 static bool flight_occluder(game_t *game)
 {
     assert(game);
-    char path[PATH_BYTES];
     mesh_cpu_t hull = {0};
-    if (path_join(path, sizeof(path), host_base_path(), "assets/meshes/hull.obj") != PATH_OK ||
-        mesh_cpu_parse_obj(&hull, path) != MESH_OK)
+    if (!spaceship_course_body(&hull))
         return false;
     game->face.vao = game->course.hull.vao;
     for (size_t i = 0; i < MESH_TRIANGLE_CORNERS; ++i) {

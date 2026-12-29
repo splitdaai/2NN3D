@@ -157,7 +157,7 @@ jobs:
         run: |
           source ./emsdk/emsdk_env.sh
           emcmake cmake -S . -B build-web-full -DCMAKE_BUILD_TYPE=Release -DNN3D_HEADLESS=OFF \
-            -DCMAKE_PROJECT_INCLUDE="$PWD/tests/benchmark/drive.cmake"
+            -DNN3D_DRIVE_TINTS=ON -DCMAKE_PROJECT_INCLUDE="$PWD/tests/benchmark/drive.cmake"
           cmake --build build-web-full --target spaceship rover orbit_drive --parallel
           test -s build-web-full/orbit_drive.mjs
           test -s build-web-full/orbit_drive.wasm

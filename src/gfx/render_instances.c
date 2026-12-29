@@ -187,8 +187,10 @@ void render_resident_deinit(render_resident_t *resident)
         glDeleteBuffers(1, &resident->face_ebo);
     if (resident->owns_mesh)
         mesh_deinit(&resident->mesh);
-    glDeleteVertexArrays(1, &resident->vao);
-    glDeleteBuffers(1, &resident->vbo);
+    if (resident->vao)
+        glDeleteVertexArrays(1, &resident->vao);
+    if (resident->vbo)
+        glDeleteBuffers(1, &resident->vbo);
     *resident = (render_resident_t){0};
 }
 

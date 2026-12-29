@@ -339,11 +339,11 @@ static bool gpu_compare_corners(game_t *game, render_pass_t pass, render_batch_t
     if (gpu_instance_capture(game, &pass) != GPU_OK ||
         memcmp(&game->candidate, &game->baseline, sizeof(game->baseline)))
         return false;
-#ifdef __EMSCRIPTEN__
-    if (resident->faceted && !resident->face_ebo)
+    bool eligible = resident->face_ebo && batch.texture.solid_white;
+    const render_instances_t *state = &game->renderer.instances;
+    if (eligible && !state->tried_faces)
         return false;
-#endif
-    bool optimized = resident->face_ebo && batch.texture.solid_white;
+    bool optimized = eligible && state->faces.shader.program;
     return resident->using_faces == optimized && game->renderer.stats.instances_drawn == 2;
 }
 
@@ -406,7 +406,7 @@ static gpu_status_t gpu_instance_plain(gpu_instance_t *test, game_t *game)
     if (status != GPU_OK)
         return status;
 #ifdef __EMSCRIPTEN__
-    if (!game->renderer.instances.plain.shader.program)
+    if (!game->renderer.instances.tried_plain)
         return GPU_ERR_RENDER;
 #endif
     game->baseline = game->candidate;
