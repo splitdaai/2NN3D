@@ -82,6 +82,20 @@ typedef struct {
     uint64_t triangles;
 } runner_sample_t;
 
+/* Separate optional storage keeps old recordings and unprofiled games small. */
+typedef struct {
+    uint64_t step_ns;
+    uint64_t draw_ns;
+    uint64_t swap_ns;
+    uint64_t gpu_ns;
+    uint64_t program_binds;
+    uint64_t texture_binds;
+    uint64_t stream_bytes;
+    uint64_t hud_draws;
+    uint64_t hud_bytes;
+    bool gpu_fresh;
+} runner_detail_t;
+
 /* Loaded only for games using the native staging inventory. */
 typedef struct {
     char text[RUNNER_INVENTORY_BYTES];
@@ -97,6 +111,7 @@ static struct {
     runner_config_t config;
     replay_t replay;
     runner_sample_t *samples;
+    runner_detail_t *details;
     size_t index;
     int32_t width;
     int32_t height;
@@ -144,7 +159,10 @@ static void runner_identity(void);
 /* Write the effective display options, simulation rate and ordered input map. */
 static void runner_settings(void);
 
-/* Emit metadata and the five parallel measurement arrays after successful capture. */
+/* Append measured stage costs and counters, preserving absent GPU samples as null. */
+static void runner_inspector(void);
+
+/* Emit metadata and parallel measurement arrays after successful capture. */
 static runner_status_t runner_report(void);
 
 bool runner_requested(void)
@@ -177,6 +195,7 @@ void runner_deinit(void)
     assert(run.index <= run.replay.count);
     free(run.replay.steps);
     free(run.samples);
+    free(run.details);
     free(run.assets);
     free(run.inventory);
     memset(&run, 0, sizeof(run));
@@ -224,8 +243,7 @@ static runner_status_t runner_tick(game_t *game)
 {
     const runner_config_t *cfg = &run.config;
     const runner_callbacks_t *callbacks = cfg->callbacks;
-    assert(game && callbacks);
-    assert(run.index < run.replay.count);
+    assert(game && callbacks && run.index < run.replay.count);
     if (!runner_size_matches())
         return RUNNER_ERR_RESIZE;
     replay_look_t look = {0};
@@ -237,14 +255,25 @@ static runner_status_t runner_tick(game_t *game)
         return RUNNER_ERR_MAP;
     if (!callbacks->step(game, run.replay.config.step_s, look))
         return RUNNER_ERR_STEP;
+    uint64_t stepped = cfg->inspect ? host_ticks_ns() : 0;
     if (!callbacks->draw(game, run.width, run.height))
         return RUNNER_ERR_DRAW;
+    uint64_t drawn = cfg->inspect ? host_ticks_ns() : 0;
     window_swap(cfg->window);
     sample->swap = host_ticks_ns();
     sample->duration = sample->swap - start;
     const perf_render_t *stats = cfg->stats;
     sample->draws = stats->draw_calls;
     sample->triangles = stats->triangles;
+    if (cfg->inspect) {
+        run.details[run.index] = (runner_detail_t){
+            .step_ns = stepped - start, .draw_ns = drawn - stepped, .swap_ns = sample->swap - drawn,
+            .gpu_ns = stats->gpu_ns, .gpu_fresh = stats->gpu_fresh && stats->gpu_available,
+            .program_binds = stats->program_binds, .texture_binds = stats->texture_binds,
+            .stream_bytes = stats->stream_bytes, .hud_draws = stats->hud_draws,
+            .hud_bytes = stats->hud_bytes
+        };
+    }
     if (!callbacks->hash(game, &sample->hash))
         return RUNNER_ERR_HASH;
     run.index++;
@@ -319,6 +348,11 @@ static runner_status_t runner_start(game_t *game, const char **failed_asset)
     status = runner_load(layout);
     if (status != RUNNER_OK)
         return status;
+    if (cfg->inspect) {
+        run.details = calloc(run.replay.count, sizeof(*run.details));
+        if (!run.details)
+            return RUNNER_ERR_ALLOC;
+    }
     run.samples = calloc(run.replay.count, sizeof(*run.samples));
     return run.samples ? RUNNER_OK : RUNNER_ERR_ALLOC;
 }
@@ -546,6 +580,30 @@ static void runner_settings(void)
     }
 }
 
+static void runner_inspector(void)
+{
+    assert(run.details && run.samples);
+    size_t bytes = run.replay.capacity * sizeof(*run.replay.steps) +
+                   run.index * (sizeof(*run.details) + sizeof(*run.samples));
+    printf(",\"replay_buffer_bytes\":%zu,\"inspection\":[", bytes);
+    for (size_t i = 0; i < run.index; ++i) {
+        const runner_detail_t *d = &run.details[i];
+        printf("%s{\"step_ns\":%" PRIu64 ",\"draw_ns\":%" PRIu64 ",\"swap_ns\":%" PRIu64,
+               i ? "," : "", d->step_ns, d->draw_ns, d->swap_ns);
+        printf(",\"program_binds\":%" PRIu64 ",\"texture_binds\":%" PRIu64,
+               d->program_binds, d->texture_binds);
+        printf(",\"stream_bytes\":%" PRIu64 ",\"hud_draws\":%" PRIu64 ",\"hud_bytes\":%" PRIu64,
+               d->stream_bytes, d->hud_draws, d->hud_bytes);
+        printf(",\"gpu_ns\":");
+        if (d->gpu_fresh)
+            printf("%" PRIu64, d->gpu_ns);
+        else
+            fputs("null", stdout);
+        putchar('}');
+    }
+    putchar(']');
+}
+
 static runner_status_t runner_report(void)
 {
     assert(run.samples);
@@ -567,7 +625,10 @@ static runner_status_t runner_report(void)
     printf("],\"triangles\":[");
     for (size_t i = 0; i < run.index; i++)
         printf("%s%" PRIu64, i ? "," : "", run.samples[i].triangles);
-    puts("]}");
+    putchar(']');
+    if (run.details)
+        runner_inspector();
+    puts("}");
     return fflush(stdout) == 0 && !ferror(stdout) ? RUNNER_OK : RUNNER_ERR_OUTPUT;
 }
 #endif

@@ -1206,6 +1206,7 @@ static void render_flush_lines(renderer_t *renderer, mat4_t view_proj, vec3_t co
     glBindBuffer(GL_ARRAY_BUFFER, (GLuint)renderer->line_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(renderer->line_count * sizeof(render_vert_t)),
                  renderer->line_verts, GL_DYNAMIC_DRAW);
+    renderer->stats.stream_bytes += renderer->line_count * sizeof(render_vert_t);
     glDrawArrays(GL_LINES, 0, (GLsizei)renderer->line_count);
     renderer->stats.draw_calls++;
     glEnable(GL_DEPTH_TEST);

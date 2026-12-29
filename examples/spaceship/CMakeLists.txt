@@ -49,6 +49,7 @@ if(EMSCRIPTEN)
         "--preload-file=${shader}@/assets/grayscale.frag"
         "--preload-file=${cue}@/assets/switch.wav")
 else()
+    set_property(TARGET spaceship PROPERTY NN3D_REPLAY_INVENTORY "spaceship-replay-assets.txt")
     nn3d_stage_assets(spaceship spaceship_assets)
 endif()
 
@@ -57,6 +58,11 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     target_include_directories(spaceship PRIVATE tests "${CMAKE_CURRENT_SOURCE_DIR}")
     target_sources(spaceship PRIVATE tests/scenario.c
         tests/multiplayer.c tests/multiplayer_link.c tests/rewind.c)
+    add_test(NAME spaceship_inspector_test
+        COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tools/compare_runs.py"
+            run --spec "${CMAKE_CURRENT_SOURCE_DIR}/inspect.json" --binary "$<TARGET_FILE:spaceship>")
+    set_tests_properties(spaceship_inspector_test PROPERTIES LABELS gpu TIMEOUT 360
+        ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
     add_test(NAME spaceship_render_test COMMAND spaceship --self-test)
     add_test(NAME spaceship_self_test COMMAND spaceship --flight --self-test)
     add_test(NAME spaceship_grayscale_test COMMAND spaceship --grayscale --self-test)

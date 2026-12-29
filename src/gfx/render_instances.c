@@ -362,6 +362,7 @@ static void render_run(renderer_t *renderer, const render_batch_t *batch, size_t
     assert(renderer && batch && first <= batch->count && count <= batch->count - first);
     GLsizeiptr bytes = (GLsizeiptr)(count * sizeof(instance_t));
     glBufferData(GL_ARRAY_BUFFER, bytes, batch->instances + first, GL_STREAM_DRAW);
+    renderer->stats.stream_bytes += (uint64_t)bytes;
     glDrawElementsInstanced(GL_TRIANGLES, batch->mesh.index_count, GL_UNSIGNED_INT, NULL,
                             (GLsizei)count);
     render_count_instances(renderer, batch->mesh, count);

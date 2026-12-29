@@ -307,6 +307,7 @@ static bool gpu_field_wind(game_t *game, render_pass_t pass)
            " triangles\n", stats.instances_drawn, stats.cells_visible, stats.draw_calls,
            stats.triangles);
     if (stats.instances_drawn != FIELD_COUNT || stats.cells_visible != FIELD_CELLS ||
+        stats.stream_bytes != FIELD_COUNT * sizeof(instance_t) ||
         stats.draw_calls > FIELD_DRAW_LIMIT || stats.triangles != FIELD_EXPECTED_TRIANGLES)
         return false;
     pass.env.wind_time_s += 1;

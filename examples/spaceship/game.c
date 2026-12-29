@@ -11,6 +11,7 @@
 #include "nn3d/host.h"
 #include "nn3d/path.h"
 #include "nn3d/render.h"
+#include "nn3d/runner.h"
 #include "nn3d/window.h"
 
 #include "view.h"
@@ -94,6 +95,17 @@ struct game {
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
 
+#ifndef __EMSCRIPTEN__
+/* Register the fixed-step pilot and the same scene and HUD as interactive flight. */
+static bool flight_register(game_t *game);
+
+/* Replays record turn and tilt axes. Reject unsupported absolute camera angles. */
+static bool flight_replay_step(game_t *game, float elapsed_s, replay_look_t look);
+
+/* Hash a stable sequence of pilot fields without any struct padding. */
+static bool flight_replay_hash(game_t *game, uint64_t *out);
+#endif
+
 /* Load and compile the optional grayscale effect from the game assets. */
 static bool flight_grayscale(render_post_t *post);
 
@@ -164,6 +176,10 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
         audio_sound_create(&game->camera_cue, path) != AUDIO_OK)
         fputs("Spaceship camera audio unavailable.\n", stderr);
     game->last_ns = host_ticks_ns();
+#ifndef __EMSCRIPTEN__
+    if (runner_requested() && !flight_register(game))
+        return GAME_ERR;
+#endif
     return GAME_OK;
 }
 
@@ -220,7 +236,7 @@ void game_destroy(game_t *game)
 static bool flight_options(game_t *game, int argc, char **argv)
 {
     assert(game);
-    if (argc > FLIGHT_MAX_ARGS)
+    if (argc > FLIGHT_MAX_ARGS || (runner_requested() && argc > 1))
         return false;
     game->filtered = FLIGHT_LIGHT.shadow.filtered;
     game->self_test = argc > 1 && strcmp(argv[argc - 1], "--self-test") == 0;
@@ -244,6 +260,57 @@ static bool flight_options(game_t *game, int argc, char **argv)
 #endif
     return false;
 }
+
+#ifndef __EMSCRIPTEN__
+static bool flight_register(game_t *game)
+{
+    assert(game && game->window);
+    static const runner_callbacks_t callbacks = {
+        .step = flight_replay_step, .draw = flight_draw, .hash = flight_replay_hash
+    };
+    static runner_setting_t settings[] = {
+        {.name = "filtered_shadows_at_start", .boolean = true},
+        {.name = "grayscale", .boolean = true}
+    };
+    settings[0].value = game->filtered;
+    settings[1].value = game->monochrome;
+    return runner_configure((runner_config_t){
+        .window = game->window, .stats = &game->renderer.stats, .callbacks = &callbacks,
+        .scene = "assets/route.txt", .inventory = "spaceship-replay-assets.txt",
+        .settings = settings, .setting_count = sizeof(settings) / sizeof(settings[0]),
+        .simulation_hz = SPACESHIP_PILOT_HZ, .inspect = true
+    }) == RUNNER_OK;
+}
+
+static bool flight_replay_step(game_t *game, float elapsed_s, replay_look_t look)
+{
+    assert(game);
+    if (elapsed_s != SHIP_CLOCK.step_s || look.yaw_rad != 0 || look.pitch_rad != 0 ||
+        !flight_controls(game, &game->input, elapsed_s))
+        return false;
+    flight_update_title(game);
+    return true;
+}
+
+static bool flight_replay_hash(game_t *game, uint64_t *out)
+{
+    assert(game && out);
+    static const uint64_t offset = UINT64_C(14695981039346656037);
+    const spaceship_pilot_t *pilot = &game->pilot;
+    physics_kinematic_t m = pilot->state.motion;
+    const float fields[] = {
+        m.position.x, m.position.y, m.position.z, m.yaw_rad, m.pitch_rad, m.speed_mps,
+        m.vertical_mps, pilot->state.roll_rad, (float)pilot->run.next, (float)pilot->run.gate_s,
+        (float)pilot->run.elapsed_s, (float)pilot->wide, (float)game->filtered,
+        game->course.wind.fullness, game->course.wind.remaining_s
+    };
+    uint64_t hash = offset;
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
+        hash = replay_hash_float(hash, fields[i]);
+    *out = hash;
+    return true;
+}
+#endif
 
 static bool flight_grayscale(render_post_t *post)
 {
@@ -369,6 +436,9 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
         return false;
     pass.env.shadow.filtered = game->filtered;
+#ifndef __EMSCRIPTEN__
+    pass.measure_gpu = runner_requested();
+#endif
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
     if (render_draw(&game->renderer, &pass) != RENDER_OK || !flight_hud(game, hud))
         return false;

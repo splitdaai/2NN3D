@@ -52,6 +52,9 @@ typedef struct {
     perf_stage_t stages[PERF_POST_GROUPS];
     uint64_t instances_drawn;
     uint64_t cells_visible;
+    uint64_t stream_bytes; /* Vertex and instance bytes streamed during render_draw. */
+    uint64_t hud_draws;    /* Separate from draw_calls, reset by the next render_draw. */
+    uint64_t hud_bytes;    /* HUD vertex bytes submitted since that render_draw. */
 } perf_render_t;
 
 typedef struct {
@@ -84,6 +87,9 @@ typedef struct {
     uint64_t worst_ns;
     size_t hitches;
     perf_frame_t latest;
+    uint64_t p95_ns;
+    size_t worst_index; /* Zero-based from the oldest retained frame. Earliest tie wins. */
+    perf_frame_t worst;
 } perf_summary_t;
 
 /* Initializes caller storage. Capacity is 1..PERF_FRAME_CAPACITY. The median multiplier
@@ -104,7 +110,7 @@ perf_status_t perf_scope_end(perf_t *perf, perf_scope_t scope, uint64_t now_ns);
 /* Commits a frame with no open interval. Stores its measured CPU scopes alongside its draws. */
 perf_status_t perf_frame_end(perf_t *perf, uint64_t now_ns, size_t fixed_steps, perf_render_t draw);
 
-/* Returns zeros for an empty history. Median averages the two middle durations. P99 uses
+/* Returns zeros for an empty history. Median averages the two middle durations. P95 and p99 use
  * nearest rank. Hitches strictly exceed median times the configured multiplier. */
 perf_status_t perf_summarize(const perf_t *perf, perf_summary_t *out);
 

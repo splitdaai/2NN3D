@@ -86,6 +86,8 @@ static void render_submit_hud(renderer_t *renderer, hud_batch_t batch, mat4_t cl
     GLsizeiptr bytes = (GLsizeiptr)(batch.count * sizeof(*batch.vertices));
     glBufferData(GL_ARRAY_BUFFER, bytes, batch.vertices, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)batch.count);
+    renderer->stats.hud_draws++;
+    renderer->stats.hud_bytes += (uint64_t)bytes;
     if (depth == GL_TRUE)
         glEnable(GL_DEPTH_TEST);
 }

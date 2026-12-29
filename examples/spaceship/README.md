@@ -44,7 +44,7 @@ packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebA
 
 ## Test Spaceship
 
-Run all ten application checks from a native build with tests enabled. The five
+Run all eleven application checks from a native build with tests enabled. The six
 windowed checks use the same game entry point as interactive flight.
 
 ```sh
@@ -54,3 +54,23 @@ ctest --test-dir build --output-on-failure -R '^spaceship_'
 
 The [test guide](../../tests/README.md#spaceship-application-checks) covers these checks
 and the browser test of the local WebAssembly build.
+
+## Inspect a flight
+
+Run the native release build twice from the repository root. Choose a fresh directory
+for the two raw JSON records and final RGB captures. The comparison prints JSON to stdout.
+
+```sh
+python3 -B tools/compare_runs.py run --spec examples/spaceship/inspect.json \
+  --binary build/examples/spaceship/spaceship --output-dir build/flight-report
+```
+
+The [fixture generator](tests/make_flight.py) records 180 ticks at 120 Hz. The pilot
+boosts through the first gate, switches the chase camera, triggers a gust, then turns
+and climbs. Each tick uses the game's flight controls, scene and instrument display.
+The runner draws once per fixed step. This measures that playback workload, so use
+an interactive run to judge input latency and display interpolation.
+
+The [spec](inspect.json) sets per-tick limits on scene draws, triangles, binds,
+streamed bytes and HUD work. See the [report guide](../../docs/run-comparison.md#inspect-a-replay)
+for the timing breakdown and what the image check covers.

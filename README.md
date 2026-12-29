@@ -510,6 +510,13 @@ present, the most recent GPU time, draw calls, triangles, submitted instances an
 The [GPU harness](tests/gpu/profile.c) shows a working client. Measurements never feed back into
 the fixed-step simulation.
 
+For a spike, inspect `perf_summary_t.p95_ns` and `worst`. The latter retains all scopes
+and counters for the slowest frame. `worst_index` counts from zero at the oldest retained frame.
+`renderer.stats.stream_bytes` counts vertex and instance data streamed during `render_draw`.
+Read `hud_draws` and `hud_bytes` after drawing the HUD and before the next `render_draw`.
+The [Spaceship replay](examples/spaceship/README.md#inspect-a-flight) reports the slowest tick
+and checks work limits without making test success depend on host speed.
+
 ## Web build
 
 The same sources build for the browser with Emscripten (`brew install emscripten` on macOS).

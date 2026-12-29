@@ -84,6 +84,72 @@ class CompareRunsTests(unittest.TestCase):
                     self.candidate_capture, digest(self.fixture))
         self.assertEqual(error.exception.field, field)
 
+    def make_repeat(self):
+        self.spec.pop("variable", None)
+        self.spec.update(repeat={"draw_calls": [1, 4], "hud_bytes": [1, 128]}, candidate_args=[],
+                         settings=deepcopy(self.baseline["settings"]))
+        self.baseline.update(replay_buffer_bytes=512, inspection=[
+            dict(step_ns=10, draw_ns=20, swap_ns=n - 30, program_binds=1, texture_binds=2,
+                 stream_bytes=0, hud_draws=1, hud_bytes=128, gpu_ns=None if i else 0)
+            for i, n in enumerate(self.baseline["frame_times_ns"])
+        ])
+        self.candidate = deepcopy(self.baseline)
+        self.candidate_capture = self.baseline_capture
+
+    def test_repeat_reports_slow_frames_and_fresh_gpu_samples_without_timing_gate(self):
+        self.make_repeat()
+        self.candidate["frame_times_ns"][2] = 90_000_000
+        self.candidate["inspection"][2].update(draw_ns=89_999_520, gpu_ns=1000)
+        code, report = self.run_cli()
+        self.assertEqual(code, 0, report)
+        sample = report["candidate"]["inspector"]
+        self.assertEqual(sample["worst_frame"]["tick"], 2)
+        self.assertEqual(sample["worst_frame"]["draw_calls"], 4)
+        self.assertEqual(sample["stages"]["draw_ns"]["p95"], 89_999_520)
+        self.assertEqual(sample["fresh_gpu_samples"], 2)
+        self.assertEqual(sample["stages"]["gpu_ns"]["median"], 500)
+        self.assertEqual(sample["max_per_tick"]["hud_bytes"], 128)
+        self.assertEqual(sample["replay_buffer_bytes"], 512)
+
+    def test_repeat_rejects_work_drift_and_shared_budget_overrun(self):
+        self.make_repeat()
+        self.candidate["inspection"][1]["stream_bytes"] = 64
+        self.reject_in_memory("stream_bytes[1]")
+        self.make_repeat()
+        self.baseline["draw_calls"][0] = self.candidate["draw_calls"][0] = 5
+        self.reject_in_memory("draw_calls[0]")
+        self.baseline["draw_calls"][0] = self.candidate["draw_calls"][0] = 0
+        self.reject_in_memory("draw_calls[0]")
+
+    def test_repeat_rejects_invalid_samples(self):
+        for key, value, field in (("gpu_ns", False, "inspection[0].gpu_ns"),
+                                  ("step_ns", 5, "inspection[0]")):
+            self.make_repeat()
+            self.candidate["inspection"][0][key] = value
+            self.reject_in_memory(field)
+
+    def test_repeat_rejects_changed_or_empty_scene(self):
+        capture = self.candidate_capture
+        self.make_repeat()
+        self.candidate_capture = capture
+        self.candidate["capture_sha256"] = digest(capture)
+        self.reject_in_memory("changed_pixels")
+        blank = b"P6\n2 1\n255\n" + b"\x00" * 6
+        self.candidate_capture = self.baseline_capture = blank
+        self.candidate["capture_sha256"] = self.baseline["capture_sha256"] = digest(blank)
+        self.reject_in_memory("capture")
+
+    def test_repeat_disallows_variable_or_different_arguments(self):
+        variable = self.spec["variable"]
+        self.make_repeat()
+        self.spec["candidate_args"] = ["--cool"]
+        self.reject_in_memory("spec.candidate_args")
+        self.spec.update(candidate_args=[], variable=variable)
+        self.reject_in_memory("spec.repeat")
+        self.spec.pop("variable")
+        self.spec["repeat"]["draw_calls"] = [3, 1]
+        self.reject_in_memory("spec.repeat")
+
     def test_embedded_nul_in_fixture_path(self):
         self.spec["fixture"] = "fixture\x00.nnrp"
         self.reject("spec.fixture")
