@@ -7,9 +7,11 @@
 
 #include "nn3d/camera.h"
 #include "nn3d/daylight.h"
+#include "nn3d/depth.h"
 #include "nn3d/draw_queue.h"
 #include "nn3d/hud.h"
 #include "nn3d/indirect.h"
+#include "nn3d/inspector.h"
 #include "nn3d/light.h"
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
@@ -37,6 +39,7 @@ enum {
 
 typedef enum {
     RENDER_OK = 0,
+    RENDER_PENDING = 1,
     RENDER_ERR_ARG = -1,
     RENDER_ERR_SHADER = -2,
     RENDER_ERR_GL = -3,
@@ -75,7 +78,7 @@ typedef struct {
     vec3_t line_color;
     shadow_cfg_t shadow;
     vec3_t sky_ambient; /* Flat GGX specular radiance without daylight. Black disables it. */
-    float reflection_strength; /* [0, 1], mix between default specular and a borrowed probe. */
+    float reflection_strength; /* [0, 1], blend in a borrowed reflection or lighting probe. */
     /* XZ direction, peak displacement in local metres for a one-metre blade, and
      * caller-controlled phase time. A zero direction or strength disables wind. */
     vec3_t wind_dir;
@@ -135,11 +138,15 @@ typedef struct {
     int32_t scene_sampler;
     int32_t resolution;
     int32_t time;
+    int32_t stage_sampler;
+    shader_job_t pending; /* Never owns a program at the same time as shader. */
 } render_post_t;
 
 /* Each stage samples the previous result or the original display-space scene. Divide the
  * viewport dimensions by divisor, rounding up. The final stage must be full resolution.
- * The optional pass.post shorthand appends one full-size stage reading the previous result. */
+ * The optional pass.post shorthand appends one full-size stage reading the previous result.
+ * For a two-input program, secondary names an earlier stage (one-based) sampled as u_stage.
+ * Leave secondary zero for single-input programs. Unreachable stages are validated but skipped. */
 typedef enum {
     RENDER_PREVIOUS,
     RENDER_DISPLAY
@@ -148,6 +155,7 @@ typedef struct {
     const render_post_t *program;
     render_input_t input;
     uint8_t divisor;
+    uint8_t secondary;
 } render_stage_t;
 
 /* Renderer-owned attachments. Width and height describe the last complete framebuffer. */
@@ -161,6 +169,16 @@ typedef struct {
     int32_t height_px;
 } render_target_t;
 
+/* Program-local bindings for the camera and optional rigid-motion resolves. */
+typedef struct {
+    int32_t depth;
+    int32_t past;
+    int32_t transform;
+    int32_t clip;
+    int32_t reuse;
+    int32_t velocity;
+} render_temporal_inputs_t;
+
 /* A single temporal view per renderer. The alternating HDR or RGBA8 targets never
  * alias each other. Alpha stores logarithmic depth for history rejection. */
 enum { RENDER_HISTORY_TARGETS = 2 };
@@ -171,11 +189,8 @@ typedef struct {
     mat4_t projection;
     mat4_t reproject;
     nn_ref_t camera;
-    int32_t depth;
-    int32_t past;
-    int32_t transform;
-    int32_t clip;
-    int32_t reuse;
+    render_temporal_inputs_t inputs;
+    struct render_motion *motion; /* Owned only after requesting object vectors. */
     int32_t width_px;
     int32_t height_px;
     unsigned phase;
@@ -202,6 +217,7 @@ typedef struct {
 
 /* Created on demand with crowd_create in nn3d/crowd.h. */
 typedef struct crowd crowd_t;
+typedef struct particle_gpu particle_gpu_t;
 
 /* One presented view. scene, camera, sky, and physics are borrowed.
  * sky is NULL for a plain clear-colour background. physics is NULL when
@@ -210,8 +226,9 @@ typedef struct {
     const scene_t *scene;
     const camera_t *camera;
     const skybox_t *sky;
-    /* Optional cubemap for specular. Roughness selects its mip level and sky_intensity
-     * scales its radiance. The probe may differ from the visible sky. */
+    /* Optional specular cubemap. A skybox prepared with skybox_prepare_lighting
+     * also supplies diffuse irradiance for GGX. Both follow sky_intensity.
+     * The probe may differ from the visible sky. */
     const skybox_t *reflection_probe;
     const physics_world_t *physics;
     render_env_t env;
@@ -262,6 +279,17 @@ typedef struct {
     /* Borrowed, opaque animated instance groups. Their meshes receive shadows. */
     crowd_t *const *crowds;
     size_t crowd_count;
+    /* Opt in to screen velocities for opaque rigid nodes. Requires temporal. */
+    bool motion_vectors;
+    /* Optional additive jets from nn3d/particle_gpu.h, borrowed for the main view only. */
+    const particle_gpu_t *particles;
+    /* Optional borrowed scratch for opaque occlusion. Only the main colour pass uses it. */
+    depth_pyramid_t *depth_pyramid;
+    /* Reuse expired stage colours. Every effect must write every output pixel. */
+    bool reuse_stage_targets;
+    /* Opt into per-fragment point and spot selection for up to LIGHT_CLUSTER_MAX emitters.
+     * Larger lists retain the default nearest LIGHTS_PER_DRAW selection. */
+    bool clustered_lights;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
@@ -319,12 +347,16 @@ typedef struct {
     int32_t model;
     int32_t local;
     int32_t local_count;
+    int32_t forward_map;
+    int32_t forward_scale;
     render_receiver_t shadow;
     render_lighting_t lighting;
     int32_t sky_ambient;
     int32_t reflection_probe;
     int32_t reflection_strength;
     int32_t reflection_intensity;
+    int32_t ibl_level;
+    int32_t ibl_response;
     int32_t planar_map;
     int32_t planar_clip;
     int32_t planar_strength;
@@ -341,7 +373,7 @@ typedef struct {
     int32_t phase;
     int32_t ggx;
     int32_t metallic;
-    int32_t roughness;
+    int32_t finish;
     int32_t emissive;
     int32_t emissive_map;
     int32_t has_emissive;
@@ -446,7 +478,8 @@ typedef struct {
     render_timer_t timer;
     render_timer_t stage_timers[PERF_POST_GROUPS];
     render_target_t pool[RENDER_POOL_TARGETS];
-    size_t pool_used;
+    size_t pool_used; /* Physical slots in this draw, excluding post_target. */
+    size_t stage_slots[RENDER_GAME_STAGES]; /* Zero names post_target, then slots after bloom. */
     size_t target_objects; /* Live framebuffer, texture and depth names for scene and stages. */
     render_post_t downsample;
     render_post_t upsample;
@@ -474,6 +507,7 @@ typedef struct {
     render_mesh_program_t masked_mesh; /* Cutouts, blending or a planar capture. */
     render_mesh_program_t lit_mesh;
     light_clusters_t light_clusters;
+    struct render_forward *forward; /* Optional per-view light atlas. */
     shader_t cutout_shadow;
     int32_t cutout_mvp;
     int32_t cutout_clamp_near;
@@ -575,8 +609,8 @@ render_status_t render_init(renderer_t *renderer);
  * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene, targets,
  * lights or batches are read. A non-null daylight supersedes a sky. Repeated calls reuse
  * linked programs. With no local lights, prepare both opaque and masked mesh programs.
- * Temporal with MSAA or instance requests in a build without instance
- * support return RENDER_ERR_ARG. Prior links remain available on failure. Requires GL. */
+ * Temporal with MSAA, motion_vectors without temporal and instance requests in a build without
+ * instance support return RENDER_ERR_ARG. Prior links remain available on failure. Requires GL. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
@@ -588,6 +622,15 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
  * Start with unused storage. On success release it with render_post_deinit. */
 render_status_t render_post_init(render_post_t *post, const char *fragment);
 
+/* Submit the same effect into a zeroed post. Discard the fragment source on return.
+ * Reject NULL arguments or a busy post. Call render_post_deinit to cancel or release. */
+render_status_t render_post_submit(render_post_t *post, const char *fragment);
+
+/* Poll the submitted effect once per frame. Returns RENDER_PENDING until completion,
+ * RENDER_OK for a usable effect or RENDER_ERR_SHADER on compile/link failure.
+ * Requires the submitting context. Without parallel support the first poll may block. */
+render_status_t render_post_poll(render_post_t *post);
+
 /* True for a built program. NULL and a released effect return false. */
 bool render_post_is_live(const render_post_t *post);
 
@@ -598,14 +641,15 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid scale, simultaneous temporal and MSAA, invalid appearance, lighting or exposure,
- * an unknown tone curve, or bloom outside [0, 1],
+ * invalid scale, temporal with MSAA, motion_vectors without temporal, invalid appearance,
+ * lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries, or invalid indirect lighting.
  * Scaled sunlight and all three scaled sky colours must fit in floating-point RGB.
  * Stale or duplicate skin references and palettes incompatible with any detail level
- * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints.
+ * also return RENDER_ERR_ARG. RENDER_ERR_LIMIT means too many skin joints
+ * or insufficient storage for a requested light atlas. Atlas creation can return RENDER_ERR_GL.
  * RENDER_ERR_SHADER means an optional program failed to link on first use.
  * Fails with RENDER_ERR_CAMERA when the view cannot be built. Presentation writes colour
  * only. The destination depth buffer retains its previous contents. Depth testing and
@@ -636,6 +680,13 @@ render_status_t render_draw_hud_text(renderer_t *renderer, hud_view_t view, cons
 /* Draws caller-built HUD triangles in one colour. The batch is borrowed for this call. */
 render_status_t render_draw_hud_batch(renderer_t *renderer, hud_view_t view,
                                       const hud_batch_t *batch, vec3_t color);
+
+/* After a successful render_draw, inspect its unchanged borrowed pass. Draw the selected
+ * origin and material panel over the final output. Zero the inspector before first use.
+ * NULL arguments or invalid dimensions return RENDER_ERR_ARG. Invalid camera state returns
+ * RENDER_ERR_CAMERA. Text beyond HUD limits returns RENDER_ERR_LIMIT. */
+render_status_t render_draw_inspector(renderer_t *renderer, inspector_t *inspector,
+                                      const render_pass_t *pass, inspector_step_t step);
 
 /* GL renderer name for diagnostics. Borrowed until the current context is destroyed.
  * Call with a current context. Returns an empty string when the name is unavailable. */

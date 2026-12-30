@@ -1,10 +1,18 @@
 /* mesh_pages.c: decode independent OBJ pages and merge shared detail requests. */
 
+#include <assert.h>
 #include <math.h>
 #include <stdlib.h>
 
 #include "../mesh_stream_internal.h"
 #include "scene_internal.h"
+
+/* Merge a visible request into the borrowed page, retrying a failed prediction. */
+static void mesh_page_demand(mesh_page_t *page, float radius_m);
+
+/* Return the slot predicted for a borrowed node or SIZE_MAX if outside this cache. */
+static size_t mesh_page_hint(const scene_node_t *node, const mesh_cache_t *cache,
+                             const draw_view_t *view);
 
 mesh_status_t mesh_page_read(mesh_cpu_t *cpu, const mesh_file_t *file)
 {
@@ -47,9 +55,7 @@ mesh_status_t mesh_page_request(mesh_page_t *pages, const scene_detail_t *detail
         size_t slot = detail->levels[i].slot;
         mesh_page_t *page = &pages[slot];
         if (missing) {
-            if (!page->wanted || page->radius_m > detail->radius_m)
-                page->radius_m = detail->radius_m;
-            page->wanted = true;
+            mesh_page_demand(page, detail->radius_m);
             /* Failed levels remain suppressed while visible. Try the next page. */
             missing = page->failed;
         }
@@ -60,4 +66,63 @@ mesh_status_t mesh_page_request(mesh_page_t *pages, const scene_detail_t *detail
         }
     }
     return MESH_OK;
+}
+
+void mesh_page_predict(mesh_page_t *pages, const mesh_cache_t *cache, const scene_t *scene,
+                       const draw_view_t *view)
+{
+    assert(pages && cache && scene && view);
+    assert(scene->count <= SCENE_MAX_NODES);
+    /* Leave the entire remaining budget to a missing main or reflected page. */
+    for (size_t i = 0; i < cache->count; ++i) {
+        if (pages[i].wanted && !pages[i].failed && !pages[i].keep)
+            return;
+    }
+    size_t candidate = cache->count;
+    float radius_m = 0;
+    for (size_t i = 0; i < scene->count; ++i) {
+        const scene_node_t *node = &scene->nodes[i];
+        size_t slot = mesh_page_hint(node, cache, view);
+        if (slot >= cache->count || slot > candidate || pages[slot].wanted || pages[slot].keep)
+            continue;
+        float bound = node->detail->radius_m;
+        radius_m = slot == candidate ? fminf(radius_m, bound) : bound;
+        candidate = slot;
+    }
+    if (candidate == cache->count)
+        return;
+    mesh_page_t *page = &pages[candidate];
+    page->radius_m = radius_m;
+    page->failed = page->predicted && page->failed;
+    page->predicted = true;
+    page->wanted = true;
+    mesh_t mesh = mesh_cache_get(cache, candidate);
+    page->keep = mesh_is_live(mesh) && mesh.radius_m <= radius_m;
+}
+
+static void mesh_page_demand(mesh_page_t *page, float radius_m)
+{
+    assert(page && radius_m > 0);
+    if (page->predicted) {
+        page->predicted = false;
+        page->failed = false;
+    }
+    if (!page->wanted || page->radius_m > radius_m)
+        page->radius_m = radius_m;
+    page->wanted = true;
+}
+
+static size_t mesh_page_hint(const scene_node_t *node, const mesh_cache_t *cache,
+                             const draw_view_t *view)
+{
+    assert(node && cache && view);
+    if (!node->occupied || !node->detail)
+        return SIZE_MAX;
+    const scene_detail_t *detail = node->detail;
+    if (detail->cache != cache)
+        return SIZE_MAX;
+    size_t level = draw_preview_level(node, view);
+    if (level == SCENE_MAX_LODS || level >= detail->count)
+        return SIZE_MAX;
+    return detail->levels[level].slot;
 }

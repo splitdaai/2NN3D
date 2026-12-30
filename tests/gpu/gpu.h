@@ -97,6 +97,9 @@ struct game {
     window_t *window;
     renderer_t renderer;
     render_post_t post;
+    render_post_t queued_post;
+    size_t shader_frames;
+    bool shader_checked;
     scene_t scene;
     camera_t camera;
     mesh_t ridge;
@@ -119,6 +122,10 @@ struct game {
 
 /* Check selective preparation, staged updates and rollback before the timed frames. */
 gpu_status_t gpu_check_reload(game_t *game);
+
+/* Compare an asynchronously linked effect with the original program on live frames.
+ * Keeps the borrowed fixture usable while the replacement compiles. */
+gpu_status_t gpu_check_post_job(game_t *game);
 
 /* Builds a fixed view in zeroed caller-owned storage. On failure release partial resources
  * through gpu_fixture_deinit while the window context is still current. */
@@ -159,11 +166,17 @@ gpu_status_t gpu_raise_block(game_t *game);
 /* Measures one real presentation interval and verifies the overlay against framebuffer pixels. */
 gpu_status_t gpu_profile_frame(game_t *game);
 
+/* Compare a morph's silhouette before, during and after a change in target weights. */
+gpu_status_t gpu_check_morph(game_t *game);
+
 /* Compare rigid and skinned two-joint bars and measure shadow movement. */
 gpu_status_t gpu_check_bar(game_t *game);
 
 /* Reuse the bar upload in an animated crowd with staggered phases. */
 bool gpu_check_crowd(game_t *game, scene_t *scene, mesh_t mesh);
+
+/* Verify ballistic motion, overlap and opaque depth with the borrowed GPU fixture. */
+gpu_status_t gpu_check_particles(game_t *game);
 
 /* Check HDR bloom, automatic bypass, stage ordering and target lifetimes. */
 gpu_status_t gpu_check_bloom(game_t *game);
@@ -209,6 +222,9 @@ gpu_status_t gpu_check_switches(game_t *game);
 
 /* Verifies albedo binding counts, compositing, depth rejection and shared caster LOD. */
 gpu_status_t gpu_check_queue(game_t *game);
+
+/* Compare a full draw against the same frame with the optional depth pyramid. */
+gpu_status_t gpu_check_depth(game_t *game);
 
 #ifndef __EMSCRIPTEN__
 /* Check worker ownership, cancellation and admission on the current GL context. */

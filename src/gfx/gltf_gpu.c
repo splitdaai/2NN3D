@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdlib.h>
 
+#include "gl.h"
 #include "nn3d/gltf_gpu.h"
 #include "nn3d/mesh_gpu.h"
 #include "../gltf_gpu_internal.h"
@@ -43,6 +44,33 @@ gltf_status_t gltf_gpu_create(gltf_gpu_t **out, const gltf_asset_t *asset)
     return GLTF_OK;
 }
 
+gltf_status_t gltf_gpu_morph(gltf_gpu_t *gpu, mesh_t *out, const gltf_morph_pose_t *pose)
+{
+    if (!gpu || !out || !pose || !gltf_asset_info(gpu->asset).morph_targets)
+        return GLTF_ERR_ARG;
+    const gltf_mesh_t *part = gltf_asset_mesh(gpu->asset, 0);
+    assert(part && gpu->meshes);
+    mesh_cpu_t cpu = part->cpu;
+    size_t bytes = cpu.vertex_count * sizeof(*cpu.vertices);
+    if (!gpu->posed)
+        gpu->posed = malloc(bytes);
+    if (!gpu->posed)
+        return GLTF_ERR_ALLOC;
+    cpu.vertices = gpu->posed;
+    gltf_status_t status = gltf_morph_deform(gpu->asset, cpu.vertices, cpu.vertex_count, pose);
+    if (status != GLTF_OK)
+        return status;
+    mesh_t *mesh = &gpu->meshes[0];
+    glBindBuffer(GL_ARRAY_BUFFER, mesh->vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, cpu.vertices, GL_STREAM_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (glGetError() != GL_NO_ERROR)
+        return GLTF_ERR_UPLOAD;
+    mesh->radius_m = mesh_radius(&cpu);
+    *out = *mesh;
+    return GLTF_OK;
+}
+
 void gltf_gpu_destroy(gltf_gpu_t *gpu)
 {
     if (!gpu)
@@ -59,6 +87,7 @@ void gltf_gpu_destroy(gltf_gpu_t *gpu)
         }
     }
     texture_deinit(&gpu->white);
+    free(gpu->posed);
     free(gpu->meshes);
     free(gpu->images);
     free(gpu);

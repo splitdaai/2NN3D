@@ -29,6 +29,14 @@ static const float GPU_BLOOM_STRENGTH = 0.1f;
 static const float GPU_BLOOM_DIM = 0.5f;
 static const vec3_t GPU_BLOOM_CLEAR = {.x = 0.5f, .y = 0.5f, .z = 0.5f};
 static const float GPU_BLOOM_HALF_PERIOD = 3.14159265f;
+static const char GPU_BLOOM_COMPOSITE[] =
+    "in vec2 v_uv;\n"
+    "uniform sampler2D u_scene;\n"
+    "uniform sampler2D u_stage;\n"
+    "out vec4 color;\n"
+    "void main() {\n"
+    "    color = vec4(texture(u_scene, v_uv).r, texture(u_stage, v_uv).r, 0.0, 1.0);\n"
+    "}\n";
 static const char GPU_BLOOM_VIGNETTE[] =
     "in vec2 v_uv;\n"
     "uniform sampler2D u_scene;\n"
@@ -48,6 +56,7 @@ typedef struct {
     renderer_t renderer;
     gpu_quad_t quad;
     render_post_t vignette;
+    render_post_t composite;
 } gpu_bloom_t;
 
 /* The pool may retain inactive targets. Record every slot, followed by scene and display. */
@@ -104,11 +113,25 @@ static gpu_status_t gpu_bloom_check_invalid(renderer_t *renderer, render_pass_t 
 /* A new early scale must not evict a target needed later in the same chain. */
 static gpu_status_t gpu_bloom_check_pool(game_t *game, renderer_t *renderer, render_pass_t pass);
 
+/* Stress the maximum stage count, a late display read and a change of output sizes. */
+static gpu_status_t gpu_bloom_check_reuse(gpu_bloom_t *fixture, game_t *game, render_pass_t pass);
+
+/* A later composite must retain stage one's colour through two intervening draws. */
+static gpu_status_t gpu_bloom_check_secondary(gpu_bloom_t *fixture, game_t *game,
+                                              render_pass_t pass, render_stage_t *stages);
+
+/* Compare every pixel with dedicated storage and check retired GL names. */
+static gpu_status_t gpu_bloom_compare_reuse(game_t *game, renderer_t *renderer, render_pass_t pass);
+
 /* Exercise both resolve formats and the full chain with FXAA. */
 static gpu_status_t gpu_bloom_check_coverage(gpu_bloom_t *fixture, game_t *game,
                                              render_pass_t pass);
 
-/* Route every effect to a full chain ending with the filtered original display. */
+/* Check both branches of a composite after dropping an unrelated effect. */
+static gpu_status_t gpu_bloom_check_graph(gpu_bloom_t *fixture, game_t *game,
+                                          render_pass_t pass);
+
+/* A return to the filtered display must bypass all earlier single-input effects. */
 static gpu_status_t gpu_bloom_check_display(gpu_bloom_t *fixture, game_t *game,
                                             render_pass_t pass);
 
@@ -123,6 +146,7 @@ gpu_status_t gpu_check_bloom(game_t *game)
     if (status == GPU_OK)
         status = gpu_bloom_run(fixture, game);
     mesh_deinit(&fixture->quad.mesh);
+    render_post_deinit(&fixture->composite);
     render_post_deinit(&fixture->vignette);
     render_msaa_t msaa = fixture->renderer.msaa;
     gpu_bloom_targets_t previous = gpu_bloom_capture_targets(&fixture->renderer);
@@ -189,6 +213,8 @@ static gpu_status_t gpu_bloom_init(gpu_bloom_t *fixture, const game_t *game)
     if (status != RENDER_OK)
         return GPU_ERR_RENDER;
     status = render_post_init(&fixture->vignette, GPU_BLOOM_VIGNETTE);
+    if (status == RENDER_OK)
+        status = render_post_init(&fixture->composite, GPU_BLOOM_COMPOSITE);
     if (status != RENDER_OK)
         return GPU_ERR_RENDER;
     const vec3_t shape = {0.1f, 0.1f, -3};
@@ -225,7 +251,13 @@ static gpu_status_t gpu_bloom_run(gpu_bloom_t *fixture, game_t *game)
     status = gpu_bloom_check_pool(game, renderer, pass);
     if (status != GPU_OK)
         return status;
-    return gpu_bloom_check_coverage(fixture, game, pass);
+    status = gpu_bloom_check_reuse(fixture, game, pass);
+    if (status != GPU_OK)
+        return status;
+    status = gpu_bloom_check_coverage(fixture, game, pass);
+    if (status != GPU_OK)
+        return status;
+    return gpu_bloom_check_graph(fixture, game, pass);
 }
 
 static gpu_status_t gpu_bloom_check_field(game_t *game, renderer_t *renderer, render_pass_t pass)
@@ -493,6 +525,89 @@ static gpu_status_t gpu_bloom_check_pool(game_t *game, renderer_t *renderer, ren
     return GPU_OK;
 }
 
+static gpu_status_t gpu_bloom_check_reuse(gpu_bloom_t *fixture, game_t *game, render_pass_t pass)
+{
+    assert(fixture && game);
+    renderer_t *renderer = &fixture->renderer;
+    render_stage_t stages[RENDER_GAME_STAGES] = {0};
+    for (size_t i = 0; i < RENDER_GAME_STAGES; i++) {
+        stages[i].program = &fixture->vignette;
+        stages[i].divisor = 1;
+    }
+    pass.stages = stages;
+    pass.stage_count = RENDER_GAME_STAGES;
+    pass.post = &game->post;
+    pass.fxaa = true;
+    pass.time_s = GPU_BLOOM_HALF_PERIOD;
+    gpu_status_t status = gpu_bloom_compare_reuse(game, renderer, pass);
+    if (status != GPU_OK)
+        return status;
+    size_t bloom = renderer->scene_target.floating ? RENDER_BLOOM_STAGES : 0;
+    if (renderer->pool_used != bloom + 1)
+        return GPU_ERR_RENDER;
+    status = gpu_bloom_check_secondary(fixture, game, pass, stages);
+    if (status != GPU_OK)
+        return status;
+    stages[RENDER_GAME_STAGES - 1].input = RENDER_DISPLAY;
+    status = gpu_bloom_compare_reuse(game, renderer, pass);
+    if (status != GPU_OK)
+        return status;
+    stages[RENDER_GAME_STAGES - 1].input = RENDER_PREVIOUS;
+    stages[0].divisor = GPU_BLOOM_HALF;
+    stages[2].divisor = GPU_BLOOM_HALF;
+    stages[3].divisor = 3;
+    pass.width_px--;
+    pass.height_px--;
+    pass.fxaa = false;
+    pass.force_rgba8 = true;
+    status = gpu_bloom_compare_reuse(game, renderer, pass);
+    if (status != GPU_OK)
+        return status;
+    return renderer->pool_used == 2 ? GPU_OK : GPU_ERR_RENDER;
+}
+
+static gpu_status_t gpu_bloom_check_secondary(gpu_bloom_t *fixture, game_t *game,
+                                              render_pass_t pass, render_stage_t *stages)
+{
+    assert(fixture && game && stages == pass.stages && pass.stage_count == RENDER_GAME_STAGES);
+    renderer_t *renderer = &fixture->renderer;
+    render_stage_t saved = stages[3];
+    stages[3].program = &fixture->composite;
+    stages[3].secondary = 1;
+    gpu_status_t status = gpu_bloom_compare_reuse(game, renderer, pass);
+    stages[3] = saved;
+    if (status != GPU_OK)
+        return status;
+    return renderer->stage_slots[0] == renderer->stage_slots[2] ? GPU_ERR_RENDER : GPU_OK;
+}
+
+static gpu_status_t gpu_bloom_compare_reuse(game_t *game, renderer_t *renderer, render_pass_t pass)
+{
+    assert(game && renderer && !pass.reuse_stage_targets);
+    gpu_status_t status = gpu_read_pass(renderer, &game->baseline, &pass);
+    if (status != GPU_OK)
+        return status;
+    gpu_bloom_targets_t previous = gpu_bloom_capture_targets(renderer);
+    size_t before = renderer->pool_used;
+    uint64_t draws = renderer->stats.draw_calls;
+    pass.reuse_stage_targets = true;
+    status = gpu_read_pass(renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    if (draws != renderer->stats.draw_calls || !gpu_bloom_has_expected_objects(renderer, &previous))
+        return GPU_ERR_RENDER;
+    size_t targets = renderer->pool_used + 1;
+    size_t expected = GPU_BLOOM_EXPECTED_SCENE_OBJECTS + GPU_BLOOM_ATTACHMENT_OBJECTS * targets;
+    if (renderer->target_objects != expected)
+        return GPU_ERR_RENDER;
+    size_t bytes = (size_t)pass.width_px * (size_t)pass.height_px * GPU_RGBA;
+    if (memcmp(&game->baseline, &game->candidate, bytes) != 0)
+        return GPU_ERR_PICTURE;
+    printf("PASS identical stage output, %zu -> %zu active pool slots\n",
+           before, renderer->pool_used);
+    return GPU_OK;
+}
+
 static gpu_status_t gpu_bloom_check_coverage(gpu_bloom_t *fixture, game_t *game,
                                              render_pass_t pass)
 {
@@ -544,16 +659,55 @@ static gpu_status_t gpu_bloom_check_display(gpu_bloom_t *fixture, game_t *game,
     pass.stage_count = RENDER_GAME_STAGES;
     pass.post = &game->post;
     pass.time_s = GPU_BLOOM_HALF_PERIOD;
-    size_t expected = RENDER_GAME_STAGES + 1;
+    uint64_t draws = renderer->stats.draw_calls;
+    /* The filtered display plus the first grayscale result feed the two live effects. */
+    size_t expected = GPU_BLOOM_DISPLAY_TARGETS;
     if (renderer->scene_target.floating)
         expected += RENDER_BLOOM_STAGES;
     gpu_status_t status = gpu_read_pass(renderer, &game->candidate, &pass);
     if (status != GPU_OK)
         return status;
     if (renderer->pool_used != expected || renderer->scene_samples != samples ||
+        renderer->stats.draw_calls != draws + 2 ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
         return GPU_ERR_PICTURE;
     printf("PASS MSAA request 2, GL_SAMPLES %d, FXAA before all game stages, %zu slots\n",
            (int)samples, renderer->pool_used);
+    return GPU_OK;
+}
+
+static gpu_status_t gpu_bloom_check_graph(gpu_bloom_t *fixture, game_t *game,
+                                          render_pass_t pass)
+{
+    assert(fixture && game);
+    renderer_t *renderer = &fixture->renderer;
+    render_stage_t stages[] = {
+        {.program = &game->post, .divisor = 2},
+        {.program = &fixture->vignette, .input = RENDER_DISPLAY, .divisor = 1},
+        {.program = &game->post, .input = RENDER_DISPLAY, .divisor = 1},
+        {.program = &fixture->composite, .divisor = 1, .secondary = 2}
+    };
+    pass.env.bloom_strength = 0;
+    pass.env.clear_color = GPU_BLOOM_CLEAR;
+    pass.stages = stages;
+    pass.stage_count = sizeof(stages) / sizeof(stages[0]);
+    gpu_status_t status = gpu_read_pass(renderer, &game->candidate, &pass);
+    if (status != GPU_OK)
+        return status;
+    const uint8_t *corner = game->candidate.pixels[0];
+    const uint8_t *center = game->candidate.pixels[GPU_BLOOM_CENTER];
+    if (renderer->pool_used != 2 || corner[0] < 100 || corner[1] > 1 ||
+        center[0] < GPU_BLOOM_MIN_CENTER || center[1] < GPU_BLOOM_MIN_CENTER)
+        return GPU_ERR_PICTURE;
+    /* Reject missing inputs and cycles, even on the disconnected first stage. */
+    stages[3].secondary = 0;
+    if (render_draw(renderer, &pass) != RENDER_ERR_ARG)
+        return GPU_ERR_RENDER;
+    stages[3].secondary = 2;
+    stages[0].program = &fixture->composite;
+    stages[0].secondary = 1;
+    if (render_draw(renderer, &pass) != RENDER_ERR_ARG)
+        return GPU_ERR_RENDER;
+    puts("PASS composite after pruning an unrelated branch, two targets");
     return GPU_OK;
 }

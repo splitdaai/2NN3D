@@ -65,8 +65,8 @@ export async function setup(canvas, gl, w) {
         obj.frustumCulled = obj.matrixAutoUpdate = false;
         scene.add(obj);
     }
-    return () => {
-        for (const {instances,b} of streams) {
+    return (refresh = true) => {
+        if (refresh) for (const {instances,b} of streams) {
             if (b.end <= b.first) continue;
             if (b.first || b.end < instances.count)
                 instances.addUpdateRange(b.first*8, (b.end-b.first)*8);

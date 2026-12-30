@@ -3,7 +3,7 @@ struct View {
     clip: mat4x4<f32>,
     clearAmbient: vec4<f32>,
     lightIntensity: vec4<f32>,
-    sunRadius: vec4<f32>,
+    sun: vec3<f32>,
 }
 struct Instance {
     rootYaw: vec4<f32>,
@@ -14,7 +14,17 @@ struct Instance {
 @group(0) @binding(1) var<storage, read> records: array<Instance>;
 @group(0) @binding(2) var<storage, read_write> ranks: array<u32>;
 @group(0) @binding(3) var<storage, read_write> blocks: array<u32>;
-@group(0) @binding(4) var<storage, read_write> commands: array<u32>;
+// The first five words are the WebGPU drawIndexedIndirect ABI. Keep the
+// mesh radius with this batch so the camera only needs one upload per pass.
+struct Draw {
+    indexCount: u32,
+    instanceCount: u32,
+    firstIndex: u32,
+    baseVertex: i32,
+    firstInstance: u32,
+    radius: f32,
+}
+@group(0) @binding(4) var<storage, read_write> command: Draw;
 @group(0) @binding(5) var<storage, read_write> selected: array<u32>;
 // The same buffer becomes read-only during the subsequent render pass.
 @group(0) @binding(6) var<storage, read> visible: array<u32>;
@@ -23,7 +33,7 @@ struct Instance {
 fn inFrustum(item: Instance) -> bool {
     let p = view.clip * vec4f(item.rootYaw.xyz, 1.0);
     let rows = transpose(view.clip);
-    let radius = view.sunRadius.w * item.scaleTint.x;
+    let radius = command.radius * item.scaleTint.x;
     for (var i = 0u; i < 3u; i++) {
         let w = rows[3].xyz;
         let axis = rows[i].xyz;
@@ -74,7 +84,7 @@ fn offsets() {
         blocks[i] = total;
         total += count;
     }
-    commands[1] = total;
+    command.instanceCount = total;
 }
 
 @compute @workgroup_size(64)
@@ -115,7 +125,7 @@ fn fragment(input: Surface) -> @location(0) vec4f {
     let direction = view.lightIntensity.xyz;
     let travel = direction / max(length(direction), 1e-20);
     let direct = max(dot(normalize(input.normal), -travel), 0.0);
-    let sun = view.sunRadius.xyz * view.lightIntensity.w;
+    let sun = view.sun * view.lightIntensity.w;
     let light = vec3f(view.clearAmbient.w) + sun * direct;
     return vec4f(input.tint * light, 1.0);
 }

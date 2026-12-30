@@ -19,7 +19,8 @@ typedef enum {
     TEXTURE_ERR_ARG = -1,
     TEXTURE_ERR_DECODE = -2,
     TEXTURE_ERR_LIMIT = -3,
-    TEXTURE_ERR_GL = -4
+    TEXTURE_ERR_GL = -4,
+    TEXTURE_ERR_UNSUPPORTED = -5
 } texture_status_t;
 
 /* Non-owning GPU handle. The loader calls texture_deinit once. */
@@ -67,6 +68,19 @@ texture_status_t texture_load_2d(texture_t *out_texture, const char *path,
  * TEXTURE_ERR_GL if the device refuses the texture. */
 texture_status_t texture_load_2d_memory(texture_t *out_texture, const void *data, size_t bytes,
                                         texture_space_t space);
+
+/* Upload a bottom-first KTX2 as zlib RGBA8 or a full BC3, ETC2 RGBA or ASTC 4x4 mip chain.
+ * Transcode Basis before shipping. Borrows bytes for the call. Returns TEXTURE_ERR_ARG
+ * for invalid arguments, TEXTURE_ERR_DECODE for malformed input, TEXTURE_ERR_LIMIT for
+ * oversized input, TEXTURE_ERR_UNSUPPORTED for unavailable formats or texture space,
+ * or TEXTURE_ERR_GL on device failure. Release successful uploads with texture_deinit. */
+texture_status_t texture_load_ktx2_memory(texture_t *out, const void *data, size_t bytes,
+                                          texture_space_t space);
+
+/* Read a GPU-ready KTX2 from path. If absent or unsupported, load fallback with
+ * texture_load_2d when supplied. Borrows paths. Other failures match the memory loader. */
+texture_status_t texture_load_ktx2(texture_t *out, const char *path, const char *fallback,
+                                   texture_space_t space);
 
 /* Loads six image files as a cubemap. Order is +X, -X, +Y, -Y, +Z, -Z.
  * paths holds TEXTURE_CUBE_FACES strings. Failure modes match texture_load_2d.

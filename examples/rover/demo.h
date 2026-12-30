@@ -100,6 +100,7 @@ typedef struct {
     camera_t *camera;
     control_t *control;
     input_t *input;
+    bool meshlets; /* Partition the static terrain for camera culling. */
     bool truck; /* Use the articulated glTF and engine vehicle controls in solo play. */
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
@@ -135,6 +136,8 @@ typedef struct {
     mesh_t crate_mesh;
     mesh_t crate_trim;
     mesh_t crate_fine;
+    mesh_cpu_t staged_trim; /* Optional detail, released on upload or shutdown. */
+    mesh_cpu_t staged_fine;
     mesh_t terrain_mesh;
     texture_t rover_tex;
     scene_material_t metal_finish; /* Owns the three optional rover maps. */
@@ -193,6 +196,10 @@ demo_status_t demo_init(demo_t *demo, demo_host_t host);
 
 /* Releases the assets owned by the demo. Safe on a zeroed demo. */
 void demo_deinit(demo_t *demo);
+
+/* Decode static preview meshes before play without touching the GPU. The demo
+ * owns partial results until upload or shutdown. Same errors as demo_load_detail. */
+demo_status_t demo_stage_detail(demo_t *demo, bool fine);
 
 /* Loads the preview meshes and cutout texture once. A thin package omits the finest mesh.
  * In streaming mode load just the slats. The stream owns its own pages.

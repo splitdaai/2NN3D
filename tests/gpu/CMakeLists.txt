@@ -1,21 +1,26 @@
 add_executable(nn3d_gpu_test game.c fixture.c checks.c golden.c profile.c output.c bloom.c
-    queue.c day.c field.c instances.c material.c mapped.c bar.c lights.c indirect.c timer.c)
+    queue.c depth.c day.c field.c instances.c material.c mapped.c bar.c lights.c indirect.c timer.c)
 target_link_libraries(nn3d_gpu_test PRIVATE nn3d_main nn3d)
 target_compile_options(nn3d_gpu_test PRIVATE ${NN3D_WARNINGS})
 target_sources(nn3d_gpu_test PRIVATE texture_memory.c appearance.c planar.c reload.c temporal.c
                crowd.c tints.c)
+target_sources(nn3d_gpu_test PRIVATE particles.c morph.c)
 
 set(fixtures assets/ridge.obj assets/white.ppm assets/grey.ppm assets/llvmpipe.ppm)
 list(APPEND fixtures assets/red.material assets/swap.frag assets/wrong.frag assets/copy.frag)
 list(APPEND fixtures assets/green.material assets/block.obj)
 set(block "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/block.glb")
+set(morph "${CMAKE_CURRENT_SOURCE_DIR}/../fuzz/corpus/gltf/morph.gltf")
 set(mapped "${CMAKE_CURRENT_SOURCE_DIR}/../assets/gltf/mapped.gltf")
 set(strip "${CMAKE_CURRENT_SOURCE_DIR}/../assets/SimpleSkin")
 list(APPEND fixtures assets/noon.ppm assets/midnight.ppm
-    assets/probe-half-red.ppm assets/probe-split.ppm assets/memory.png)
+    assets/probe-half-red.ppm assets/probe-split.ppm assets/memory.png
+    assets/rows.ktx2 assets/plain.ktx2)
 set(triangle "${CMAKE_CURRENT_SOURCE_DIR}/../fuzz/corpus/gltf/triangle.gltf")
 set(toy "${CMAKE_CURRENT_SOURCE_DIR}/../assets/ToyCar")
 if(EMSCRIPTEN)
+    configure_file("${morph}" assets/morph.gltf COPYONLY)
+    set_property(TARGET nn3d_gpu_test APPEND PROPERTY LINK_DEPENDS "${morph}")
     configure_file("${mapped}" assets/mapped.gltf COPYONLY)
     configure_file("${block}" assets/block.glb COPYONLY)
     configure_file("${triangle}" assets/triangle.gltf COPYONLY)
@@ -49,7 +54,7 @@ else()
     file(GENERATE OUTPUT "$<TARGET_FILE_DIR:nn3d_gpu_test>/overlong.obj"
         CONTENT "${long_line}\n")
     nn3d_stage_assets(nn3d_gpu_test nn3d_gpu_assets
-        "${block}" "${triangle}" "${mapped}" "${toy}" "${strip}")
+        "${block}" "${triangle}" "${mapped}" "${morph}" "${toy}" "${strip}")
     add_test(NAME nn3d_gpu_test COMMAND nn3d_gpu_test)
     # Also exercise a launch outside the fixture directory. Failure images go here.
     set_tests_properties(nn3d_gpu_test PROPERTIES LABELS gpu

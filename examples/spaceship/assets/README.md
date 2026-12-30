@@ -25,6 +25,11 @@ The six gate positions and the meshes
 come from [splitdaai's original Spaceship example](https://github.com/splitdaai/2NN3D/blob/46819b86c1324f5e4cf8b1601e62fb745bc74967/examples/spaceship/course.c#L8-L24).
 They use the [project MIT licence](../../../LICENSE).
 
+[folding.gltf](meshes/folding.gltf) uses the same hull vertices and faces with two
+wingtip morph targets and looping hover and cruise weight clips. Regenerate this
+project-licensed variation with `python3 examples/spaceship/tools/folding.py` from
+the repository root.
+
 ## Grayscale effect
 
 [grayscale.frag](grayscale.frag) contains Alex Lewis's

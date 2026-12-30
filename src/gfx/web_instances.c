@@ -13,11 +13,11 @@
 enum {
     WEB_GL = 1,
     WEB_GPU = 2,
-    WEB_MAX_INSTANCES = 262144,
     WEB_MESH_WORDS = 4,
     WEB_VERTEX_FLOATS = 12,
     WEB_RECORD_FLOATS = 8,
-    WEB_UNIFORM_FLOATS = 28
+    WEB_VIEW_FLOATS = 27,
+    WEB_UPLOAD_WORDS = 3
 };
 
 typedef struct {
@@ -34,28 +34,31 @@ struct web_instances {
 };
 
 typedef struct {
-    web_instances_view_t view;
+    const instance_t *items;
+    uint32_t count;
     float radius;
-} web_uniforms_t;
+} web_upload_t;
 
 _Static_assert(sizeof(mesh_cpu_t) == WEB_MESH_WORDS * sizeof(uint32_t), "wasm32 mesh descriptor");
 _Static_assert(sizeof(mesh_vertex_t) == WEB_VERTEX_FLOATS * sizeof(float), "vertex stride");
 _Static_assert(sizeof(instance_t) == WEB_RECORD_FLOATS * sizeof(float), "instance stride");
-_Static_assert(sizeof(web_uniforms_t) == WEB_UNIFORM_FLOATS * sizeof(float), "uniform stride");
+_Static_assert(sizeof(web_instances_view_t) == WEB_VIEW_FLOATS * sizeof(float), "view stride");
+_Static_assert(sizeof(web_upload_t) == WEB_UPLOAD_WORDS * sizeof(uint32_t), "wasm32 upload");
 
 /* The selected browser device, or zero before setup and after a reported device failure. */
 extern int web_device_mode(void);
 
 /* Copy a triangle mesh and records into a new set of device buffers. */
 extern bool web_gpu_upload(web_instances_t *owner, const mesh_cpu_t *mesh,
-                           const instance_t *items, size_t count);
+                           const web_upload_t *upload);
 
 /* Replace a validated contiguous range on the device. */
 extern bool web_gpu_update(web_instances_t *owner, size_t first, const instance_t *items,
                            size_t count);
 
 /* Encode one compute and indirect raster pass on the attached canvas. */
-extern bool web_gpu_draw(web_instances_t *owner, const web_uniforms_t *uniforms);
+extern bool web_gpu_draw(web_instances_t *const *batches, size_t count,
+                         const web_instances_view_t *view);
 
 /* Drop all buffers for one batch. Safe after a failed upload. */
 extern void web_gpu_release(web_instances_t *owner);
@@ -75,8 +78,11 @@ static bool web_gl_init(web_instances_t *owner, const mesh_cpu_t *mesh, const in
 /* Copy changed records and rebuild only their matching visibility bounds. */
 static void web_gl_update(web_gl_t *gl, size_t first, const instance_t *items, size_t count);
 
-/* Submit the original unmodified engine instance shader to the current framebuffer. */
-static bool web_gl_draw(web_gl_t *gl, const web_instances_view_t *view);
+/* Clear the current framebuffer once before drawing the validated list. */
+static void web_gl_clear(vec3_t clear);
+
+/* Submit one fallback batch, preserving the previous colour and depth. */
+static void web_gl_draw(web_gl_t *gl, const web_instances_view_t *view);
 
 web_instances_t *web_instances_create(const mesh_cpu_t *mesh, const instance_t *items,
                                       size_t count)
@@ -93,7 +99,8 @@ web_instances_t *web_instances_create(const mesh_cpu_t *mesh, const instance_t *
         return NULL;
     owner->count = count;
     owner->radius = radius;
-    bool ready = mode == WEB_GPU ? web_gpu_upload(owner, mesh, items, count) :
+    web_upload_t upload = {.items = items, .count = (uint32_t)count, .radius = radius};
+    bool ready = mode == WEB_GPU ? web_gpu_upload(owner, mesh, &upload) :
                                    web_gl_init(owner, mesh, items);
     if (!ready) {
         web_instances_destroy(owner);
@@ -116,18 +123,37 @@ bool web_instances_update(web_instances_t *batch, size_t first, const instance_t
 
 bool web_instances_draw(web_instances_t *batch, const web_instances_view_t *view)
 {
-    if (!batch || !view || !web_finite(view->clear) || !web_finite(view->light_dir) ||
+    return web_instances_draw_many(&batch, 1, view);
+}
+
+bool web_instances_draw_many(web_instances_t *const *batches, size_t count,
+                             const web_instances_view_t *view)
+{
+    if (!batches || !count || count > WEB_INSTANCES_MAX_BATCHES)
+        return false;
+    int mode = web_device_mode();
+    if ((mode != WEB_GL && mode != WEB_GPU) || !view || !web_finite(view->clear) ||
+        !web_finite(view->light_dir) ||
         !web_finite(view->sun_color) || !isfinite(view->ambient) || view->ambient < 0 ||
         !isfinite(view->sun_intensity) || view->sun_intensity < 0 ||
-        !web_finite(vec_scale(view->sun_color, view->sun_intensity)) || !web_device_mode())
+        !web_finite(vec_scale(view->sun_color, view->sun_intensity)))
         return false;
     for (size_t i = 0; i < MAT_FLOATS; i++)
         if (!isfinite(view->view_proj.m[i]))
             return false;
-    if (batch->gl)
-        return web_gl_draw(batch->gl, view);
-    web_uniforms_t uniforms = {.view = *view, .radius = batch->radius};
-    return web_gpu_draw(batch, &uniforms);
+    for (size_t i = 0; i < count; ++i) {
+        const web_instances_t *batch = batches[i];
+        if (!batch || (batch->gl != NULL) != (mode == WEB_GL))
+            return false;
+    }
+    if (mode == WEB_GPU)
+        return web_gpu_draw(batches, count, view);
+    web_gl_clear(view->clear);
+    for (size_t i = 0; i < count; ++i) {
+        web_instances_t *batch = batches[i];
+        web_gl_draw(batch->gl, view);
+    }
+    return true;
 }
 
 void web_instances_destroy(web_instances_t *batch)
@@ -223,7 +249,17 @@ static void web_gl_update(web_gl_t *gl, size_t first, const instance_t *items, s
     }
 }
 
-static bool web_gl_draw(web_gl_t *gl, const web_instances_view_t *view)
+static void web_gl_clear(vec3_t clear)
+{
+    assert(web_finite(clear));
+    glEnable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glClearColor(clear.x, clear.y, clear.z, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+
+static void web_gl_draw(web_gl_t *gl, const web_instances_view_t *view)
 {
     assert(gl && view);
     appearance_t appearance = appearance_default();
@@ -234,12 +270,6 @@ static bool web_gl_draw(web_gl_t *gl, const web_instances_view_t *view)
                 .sun_color = view->sun_color, .sun_intensity = view->sun_intensity}
     };
     render_day_view_t day = {0};
-    glEnable(GL_CULL_FACE);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glClearColor(view->clear.x, view->clear.y, view->clear.z, 1);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     gl->renderer.stats = (perf_render_t){0};
     render_instances_draw(&gl->renderer, &pass, view->view_proj, &day);
-    return true;
 }

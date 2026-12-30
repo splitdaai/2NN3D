@@ -2,6 +2,14 @@ import { GRIT_SIZE, checkSurface, verifyGrit } from './grit.mjs';
 import { camera, createScene } from './scenes.mjs';
 import { driveScene } from './drive.mjs';
 import { pace } from './pacing.mjs';
+import { shadowTest } from './build/shaders.mjs';
+import { fullScene } from './full_scene.mjs';
+
+export async function renderer(canvas, gl, scene, engine) {
+    const {setup} = await import(new URL(engine + '.js', import.meta.url).href);
+    const draw = await setup(canvas, gl, scene, engine === 'stream');
+    return BENCH_FULL_SCENE ? fullScene(gl, scene, draw, shadowTest) : draw;
+}
 
 export async function workload(name, aspect) {
     if (name !== 'orbit') return createScene(name, aspect);
@@ -28,10 +36,10 @@ export async function start({name, engine, width, height}) {
     canvas.height = height;
     const gl = canvas.getContext('webgl2', options);
     if (!gl) throw Error('WebGL 2 required');
-    const {setup} = await import(new URL(engine + '.js', import.meta.url).href);
     const w = await workload(name, width/height);
-    const expected = w.batches.reduce((n,b) => n+b.indices.length*b.data.length/24,0);
-    const draw = await setup(canvas, gl, w, engine === 'stream');
+    const geometry = w.batches.reduce((n,b) => n+b.indices.length*b.data.length/24,0);
+    const expected = BENCH_FULL_SCENE ? 2*geometry+1 : geometry;
+    const draw = await renderer(canvas, gl, w, engine);
     const pixel = new Uint8Array(4);
     const drain = () => gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
     const render = frame => { w.update(frame); draw(); };
@@ -106,6 +114,7 @@ export async function start({name, engine, width, height}) {
 
     // Install instrumentation only after timings to count actual GL work independently.
     window.audit = frame => {
+        const passes = BENCH_FULL_SCENE ? {shadow:0, lit:0, display:0} : null;
         let triangles = 0, uploads = 0, draws = 0;
         const surfaces = BENCH_TEXTURED && frame === 0 ? new Set() : null;
         const hooks = {
@@ -124,8 +133,12 @@ export async function start({name, engine, width, height}) {
         for (const [name,hook] of Object.entries(hooks)) {
             const fn = gl[name];
             gl[name] = function(...args) {
-                if (surfaces && name.startsWith('draw')) checkSurface(gl, surfaces, w);
+                const drawing = name.startsWith('draw');
+                const pass = drawing && passes ? draw.pass() : null;
+                if (surfaces && drawing && (!pass || pass === 'lit')) checkSurface(gl, surfaces, w);
+                const before = triangles;
                 hook(...args);
+                if (pass) passes[pass] += triangles - before;
                 return fn.apply(this,args);
             };
         }
@@ -135,9 +148,12 @@ export async function start({name, engine, width, height}) {
             for (const name of Object.keys(hooks)) delete gl[name];
         }
         if (surfaces) verifyGrit(gl, surfaces, w.grit);
+        const shadowPixels = passes && frame === 0 ? draw.shadowPixels() : 0;
         check();
         if (triangles !== expected) throw Error('Submitted ' + triangles + ' of ' + expected + ' triangles');
-        return {triangles, draws, uploads, ...(surfaces && {grit:true}), png:canvas.toDataURL()};
+        if (passes && (passes.shadow !== geometry || passes.lit !== geometry || passes.display !== 1))
+            throw Error('Incomplete scene passes: ' + JSON.stringify(passes));
+        return {triangles, draws, uploads, ...(passes && {passes, shadowPixels}), ...(surfaces && {grit:true}), png:canvas.toDataURL()};
     };
     return {gpu, startup, timer:!!timed, expected,
             wasmBytes:window.wasmBytes || 0, isolated:crossOriginIsolated};

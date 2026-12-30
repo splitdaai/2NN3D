@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "gltf_import.h"
 #include "scene_material.h"
@@ -44,6 +45,10 @@ static gltf_status_t gltf_read_primitive(gltf_mesh_t *out, size_t *remaining,
 /* Resolve the borrowed opaque material or the glTF default for an absent material. */
 static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *material,
                                         const cgltf_data *data, bool has_uv);
+
+/* Apply scalar layers to the borrowed output. Required texture layers are unsupported. */
+static gltf_status_t gltf_read_finish(scene_material_t *out, const cgltf_material *material,
+                                      const cgltf_data *data);
 
 /* Validate the borrowed material factors before conversion. */
 static bool gltf_is_material_valid(const cgltf_material *material);
@@ -87,7 +92,7 @@ gltf_status_t gltf_read_meshes(gltf_asset_t *asset, const cgltf_data *data, size
             return status;
         index += mesh->primitives_count;
     }
-    return GLTF_OK;
+    return gltf_read_morph(asset, data, remaining);
 }
 
 static gltf_status_t gltf_allocate_meshes(gltf_asset_t *asset, const cgltf_data *data)
@@ -163,6 +168,7 @@ static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *
     out->material.tint = vec_make(color[0], color[1], color[GLTF_BLUE]);
     out->material.metallic = base->metallic_factor;
     out->material.roughness = base->roughness_factor;
+    GLTF_TRY(gltf_read_finish(&out->material, material, data));
     out->material.emissive = vec_make(emission[0], emission[1], emission[GLTF_BLUE]);
     out->material.emissive_strength = 1;
     if (material->normal_texture.texture)
@@ -174,6 +180,34 @@ static gltf_status_t gltf_read_material(gltf_mesh_t *out, const cgltf_material *
     return gltf_read_maps(out, material, data, has_uv);
 }
 
+static gltf_status_t gltf_read_finish(scene_material_t *out, const cgltf_material *material,
+                                      const cgltf_data *data)
+{
+    assert(out && material && data);
+    const cgltf_clearcoat *coat = &material->clearcoat;
+    const cgltf_transmission *glass = &material->transmission;
+    bool has_coat_map = coat->clearcoat_texture.texture ||
+                        coat->clearcoat_roughness_texture.texture ||
+                        coat->clearcoat_normal_texture.texture;
+    bool has_glass_map = glass->transmission_texture.texture != NULL;
+    /* Leave optional mapped layers off to preserve the authored base material. */
+    for (size_t i = 0; i < data->extensions_required_count; i++) {
+        const char *name = data->extensions_required[i];
+        assert(name);
+        if ((has_coat_map && strcmp(name, GLTF_CLEARCOAT) == 0) ||
+            (has_glass_map && strcmp(name, GLTF_TRANSMISSION) == 0))
+            return GLTF_ERR_UNSUPPORTED;
+    }
+    if (!has_coat_map) {
+        out->clearcoat = coat->clearcoat_factor;
+        out->clearcoat_roughness = coat->clearcoat_roughness_factor;
+    }
+    if (!has_glass_map) {
+        out->transmission = glass->transmission_factor;
+    }
+    return GLTF_OK;
+}
+
 static bool gltf_is_material_valid(const cgltf_material *material)
 {
     assert(material);
@@ -182,6 +216,9 @@ static bool gltf_is_material_valid(const cgltf_material *material)
             scene_is_unit_factor(material->occlusion_texture.scale)) &&
            gltf_is_factor_valid(base->base_color_factor, GLTF_XYZW) &&
            gltf_is_factor_valid(material->emissive_factor, GLTF_XYZ) &&
+           scene_is_unit_factor(material->clearcoat.clearcoat_factor) &&
+           scene_is_unit_factor(material->clearcoat.clearcoat_roughness_factor) &&
+           scene_is_unit_factor(material->transmission.transmission_factor) &&
            scene_is_unit_factor(base->metallic_factor) &&
            scene_is_unit_factor(base->roughness_factor) && isfinite(material->normal_texture.scale);
 }

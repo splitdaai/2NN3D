@@ -36,6 +36,7 @@ enum {
     ROVER_CONVOY_OFFSET_PX = 60, /* Both link rows end at y = 106. */
     ROVER_TITLE_BYTES = 128,
     ROVER_COUNTER_BYTES = 64,
+    ROVER_UPLOAD_ESTIMATE_NS = 1000000,
     ROVER_PAGE_BYTES = 32 * 1024,
     ROVER_RESIDENT_BYTES = 44 * 1024,
     ROVER_CLOCK_BYTES = 16
@@ -74,6 +75,7 @@ static const float ROVER_TRIM_PX = 32;
 static const float ROVER_LEAN_PX = 60;
 static const float ROVER_CULL_M = 38;
 static const float ROVER_CULL_PX = 3;
+static const float ROVER_LOOKAHEAD_S = 0.4f;
 static const float ROVER_FINISH_REFLECTION = 0.35f;
 static const appearance_t ROVER_RAIN = {
     .surface = {.albedo = 0.8f, .roughness = 0.65f, .dielectric_f0 = 0.025f},
@@ -201,6 +203,9 @@ static const char *rover_select_filter_label(const rover_t *rover);
 
 /* Open two optional pages once. The ordinary crate stays drawable during loading. */
 static rover_status_t rover_open_pages(rover_t *rover);
+
+/* Use the player's velocity only for the moving chase view. The pass is borrowed. */
+static mesh_stream_frame_t rover_step_pages(rover_t *rover, const render_pass_t *pass);
 
 /* Configure the shared descriptor for this frame's visible crates. */
 static rover_status_t rover_crate_detail(rover_t *rover);
@@ -444,9 +449,38 @@ rover_status_t rover_frame(rover_t *rover, bool *out_quit)
         ROVER_TRY(rover_simulate(rover, elapsed_s));
     rover_update_settings(rover, chase, demo_is_chasing(&rover->demo), rebound);
     ROVER_TRY(rover_draw(rover, demo_shows_colliders(&rover->demo)));
+    if (rover->warm_limit_ns)
+        rover_warm_detail(rover, &rover->renderer.stats, host_ticks_ns() - rover->prev_ns);
     window_swap(rover->window);
     rover_retitle(rover);
     return ROVER_OK;
+}
+
+void rover_warm_detail(rover_t *rover, const perf_render_t *draw, uint64_t cpu_ns)
+{
+    if (!rover || !draw || !rover->warm_limit_ns)
+        return;
+    demo_t *demo = &rover->demo;
+    bool unsupported = !rover->pause.open && !draw->stages_requested && !draw->gpu_supported;
+    if (unsupported || demo->show_queue ||
+        (!demo->staged_trim.vertices && !demo->staged_fine.vertices)) {
+        rover->warm_limit_ns = 0;
+        return;
+    }
+
+    uint64_t limit = rover->pause.open ? 0 : rover->warm_limit_ns;
+    gpu_schedule_t *uploads = &rover->uploads;
+    if (gpu_schedule_begin(uploads, draw, cpu_ns, limit) != GPU_SCHEDULE_OK ||
+        gpu_schedule_claim(uploads, ROVER_UPLOAD_ESTIMATE_NS) != GPU_SCHEDULE_OK)
+        return;
+
+    /* Only the first request also creates the small cutout texture. */
+    bool fine = !demo->staged_trim.vertices;
+    demo_status_t status = demo_load_detail(demo, fine, false);
+    if (status != DEMO_OK || !demo->staged_fine.vertices)
+        rover->warm_limit_ns = 0;
+    if (status != DEMO_OK)
+        fprintf(stderr, "rover: optional detail upload failed (%d)\n", (int)status);
 }
 
 rover_status_t rover_tick(rover_t *rover)
@@ -602,13 +636,13 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
     uint64_t budget = rover->quality.budget_ns;
     quality_level_t level = rover->quality.level;
     rover_limit_quality(pass, level);
+    pass->measure_gpu = rover->warm_limit_ns && !rover->pause.open;
     render_status_t status = render_draw_adaptive(&rover->renderer, pass, &rover->quality,
                                                   rover->pause.open);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)status);
     if (ROVER_STREAM_ENABLED && rover->pages) {
-        mesh_stream_frame_t frame = mesh_stream_step(rover->pages, &rover->renderer,
-                                                      &rover->presentation, ROVER_PAGE_BYTES);
+        mesh_stream_frame_t frame = rover_step_pages(rover, pass);
         if (frame.status != MESH_OK)
             fprintf(stderr, "rover: using fallback for missing detail (%d)\n", (int)frame.status);
     }
@@ -681,6 +715,8 @@ static rover_status_t rover_prepare_bloom(rover_t *rover, render_pass_t *pass,
     };
     pass->stages = stage;
     pass->stage_count = 1;
+    /* FXAA finishes reading the unfiltered display before the vignette writes. */
+    pass->reuse_stage_targets = pass->post != NULL && pass->fxaa;
     return ROVER_OK;
 }
 
@@ -704,6 +740,17 @@ static const char *rover_select_filter_label(const rover_t *rover)
     if (filter.anisotropy > 1 && !rover->demo.anisotropic)
         return filter.unavailable;
     return filter.label;
+}
+
+static mesh_stream_frame_t rover_step_pages(rover_t *rover, const render_pass_t *pass)
+{
+    assert(rover && rover->pages && pass);
+    mesh_lookahead_t motion = {.horizon_s = ROVER_LOOKAHEAD_S, .upload_bytes = ROVER_PAGE_BYTES};
+    if (rover->predict_lod && !rover->pause.open && demo_is_chasing(&rover->demo) &&
+        physics_velocity(&rover->physics, &motion.velocity_mps, rover->demo.player.body) ==
+            PHYSICS_OK)
+        return mesh_stream_step_ahead(rover->pages, &rover->renderer, pass, motion);
+    return mesh_stream_step(rover->pages, &rover->renderer, pass->scene, ROVER_PAGE_BYTES);
 }
 
 static rover_status_t rover_open_pages(rover_t *rover)
@@ -1159,6 +1206,7 @@ static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
         .planar_preset = options.planar_preset,
         .control = &rover->control,
         .input = &rover->input,
+        .meshlets = options.meshlets,
         .truck = options.truck,
         .asset_root = assets,
         .camera_motion = options.camera_motion

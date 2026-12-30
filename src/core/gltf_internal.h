@@ -33,6 +33,7 @@ struct gltf_asset {
     anim_joint_t *joints;
     anim_skeleton_t skeleton;
     gltf_animation_t *animations;
+    struct gltf_morph *morph;
 };
 
 #endif /* NN_GLTF_INTERNAL_H */

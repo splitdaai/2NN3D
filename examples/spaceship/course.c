@@ -19,6 +19,9 @@ typedef struct {
     scene_material_t material;
 } course_mesh_t;
 
+/* Configure the same base colour under either hull finish. */
+static scene_material_t course_hull_material(bool lacquer);
+
 /* Load the very same gate centers used for flight and drawing. */
 static bool course_load_route(spaceship_route_t *route);
 
@@ -30,6 +33,12 @@ static bool course_body(mesh_cpu_t *body);
 
 /* Upload the borrowed body and any winglets. Keep partial GPU resources with course. */
 static bool course_upload_hull(spaceship_course_t *course, const mesh_cpu_t *body);
+
+#ifndef NN3D_COMPILED_ASSETS
+/* Reproduce the complete body and wing triangle order for the optional depth hierarchy. */
+static bool course_capture_hull(spaceship_course_t *course, const mesh_cpu_t *body,
+                                const mesh_cpu_t *wings);
+#endif
 
 /* Bake the rails into one reusable gate in its local XY plane. */
 static bool course_build_gate(spaceship_course_t *course, const mesh_cpu_t *rail);
@@ -81,12 +90,12 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
         return false;
     course_mesh_t hull = {
         .mesh = course->hull, .texture = course->white,
-        .scale = unit_scale, .material = scene_material_default()
+        .scale = unit_scale, .material = course_hull_material(course->lacquer)
     };
-    hull.material.tint = vec_make(0.02f, 0.42f, 0.72f);
-    hull.material.emissive = vec_make(0.01f, 0.12f, 0.26f);
-    hull.material.emissive_strength = 1;
     if (!course_add_mesh(scene, &course->ship, &hull))
+        return false;
+    depth_pyramid_t *depth = course->depth;
+    if (depth && scene_capture_ref(scene, &depth->sources[0].node, course->ship) != SCENE_OK)
         return false;
     course_mesh_t band = {
         .mesh = course->rail, .texture = course->white,
@@ -121,6 +130,22 @@ void spaceship_course_deinit(spaceship_course_t *course)
     texture_deinit(&course->white);
 }
 
+static scene_material_t course_hull_material(bool lacquer)
+{
+    static const float lacquer_roughness = 0.28f;
+    static const float lacquer_transmission = 0.2f;
+    scene_material_t material = scene_material_default();
+    material.tint = vec_make(0.02f, 0.42f, 0.72f);
+    material.emissive = vec_make(0.01f, 0.12f, 0.26f);
+    material.emissive_strength = 1;
+    if (lacquer) {
+        material.clearcoat = 1;
+        material.clearcoat_roughness = lacquer_roughness;
+        material.transmission = lacquer_transmission;
+    }
+    return material;
+}
+
 static bool course_load_route(spaceship_route_t *route)
 {
     assert(route);
@@ -151,7 +176,9 @@ static bool course_upload_hull(spaceship_course_t *course, const mesh_cpu_t *bod
 {
     assert(course && body);
 #ifdef NN3D_COMPILED_ASSETS
-    return mesh_upload(&course->hull, body) == MESH_OK;
+    depth_pyramid_t *depth = course->depth;
+    return mesh_upload(&course->hull, body) == MESH_OK &&
+           (!depth || depth_capture(depth->sources, course->hull, body) == DRAW_OK);
 #else
     static const vec3_t neutral = {1, 1, 1};
     mesh_cpu_t wings = {0};
@@ -163,11 +190,34 @@ static bool course_upload_hull(spaceship_course_t *course, const mesh_cpu_t *bod
     bool ready = render_parts_init(owner, vertices, indices) == RENDER_OK &&
                  render_parts_append(owner, body, neutral) == RENDER_OK &&
                  render_parts_append(owner, &wings, neutral) == RENDER_OK &&
-                 render_parts_drawable(owner, &course->hull) == RENDER_OK;
+                 render_parts_drawable(owner, &course->hull) == RENDER_OK &&
+                 (!course->depth || course_capture_hull(course, body, &wings));
     mesh_cpu_deinit(&wings);
     return ready;
 #endif
 }
+
+#ifndef NN3D_COMPILED_ASSETS
+static bool course_capture_hull(spaceship_course_t *course, const mesh_cpu_t *body,
+                                const mesh_cpu_t *wings)
+{
+    assert(course && course->depth && body && wings);
+    scene_material_t material = scene_material_default();
+    const mesh_part_t parts[] = {
+        {.mesh = body, .texture = course->white, .material = &material, .local = mat_identity()},
+        {.mesh = wings, .texture = course->white, .material = &material, .local = mat_identity()}
+    };
+    const size_t count = sizeof(parts) / sizeof(parts[0]);
+    mesh_cpu_t combined = {0};
+    size_t used = 0;
+    if (mesh_batch_next(&combined, &used, parts, count) != MESH_OK)
+        return false;
+    depth_source_t *source = course->depth->sources;
+    bool ready = used == count && depth_capture(source, course->hull, &combined) == DRAW_OK;
+    mesh_cpu_deinit(&combined);
+    return ready;
+}
+#endif
 
 static bool course_build_gate(spaceship_course_t *course, const mesh_cpu_t *rail)
 {

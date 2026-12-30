@@ -44,6 +44,9 @@ static void test_scene_parenting(void);
 /* Check a new node's default material and recovery from invalid assignments. */
 static void test_scene_material(scene_t *scene, size_t first);
 
+/* Invalid optical layers leave the borrowed scene's active material intact. */
+static void test_scene_finish(scene_t *scene, size_t first);
+
 /* Bad arguments and bad links are reported, not applied. */
 static void test_scene_errors(void);
 
@@ -262,6 +265,29 @@ static void test_scene_material(scene_t *scene, size_t first)
     }
     test_check(scene->nodes[first].material.roughness == 1 &&
                scene->nodes[first].material.emissive.y == 0, "bad factors leave material intact");
+    test_scene_finish(scene, first);
+}
+
+static void test_scene_finish(scene_t *scene, size_t first)
+{
+    static const scene_bad_material_t invalid[] = {
+        {{.clearcoat = -1}, "negative clearcoat"},
+        {{.clearcoat = 2}, "excess clearcoat"},
+        {{.clearcoat = NAN}, "NaN clearcoat"},
+        {{.clearcoat_roughness = -1}, "negative coat roughness"},
+        {{.clearcoat_roughness = 2}, "excess coat roughness"},
+        {{.clearcoat_roughness = INFINITY}, "infinite coat roughness"},
+        {{.transmission = -1}, "negative transmission"},
+        {{.transmission = 2}, "excess transmission"},
+        {{.transmission = NAN}, "NaN transmission"}
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        scene_status_t status = scene_set_material(scene, first, invalid[i].material);
+        test_check(status == SCENE_ERR_ARG, invalid[i].label);
+    }
+    scene_material_t material = scene->nodes[first].material;
+    test_check(material.clearcoat == 0 && material.clearcoat_roughness == 0 &&
+               material.transmission == 0, "uncoated defaults survive invalid assignment");
 }
 
 static void test_scene_errors(void)

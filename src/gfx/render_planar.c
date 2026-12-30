@@ -15,6 +15,9 @@ static uint64_t render_hash_bytes(uint64_t hash, const void *data, size_t bytes)
 /* Include all material factors and map names for a visible draw. */
 static uint64_t render_hash_material(uint64_t hash, const scene_material_t *material);
 
+/* Include optional lighting maps even when the visible sky has the same texture. */
+static uint64_t render_hash_probe(uint64_t hash, const skybox_t *probe);
+
 /* Fold in the sky, daylight sample and local lights before shadow attenuation. */
 static uint64_t render_hash_lighting(const render_pass_t *pass);
 
@@ -102,10 +105,22 @@ static uint64_t render_hash_appearance(uint64_t hash, const render_pass_t *pass)
     RENDER_HASH(a->lighting.sky);
     RENDER_HASH(a->lighting.local);
     RENDER_HASH(a->lighting.light_props);
+    RENDER_HASH(pass->clustered_lights);
     RENDER_HASH(a->water.tint);
     RENDER_HASH(a->water.ripple);
     if (a->water.ripple > 0)
         RENDER_HASH(pass->time_s);
+    return hash;
+}
+
+static uint64_t render_hash_probe(uint64_t hash, const skybox_t *probe)
+{
+    uint32_t source = probe ? probe->texture.id : 0;
+    RENDER_HASH(source);
+    if (probe && source) {
+        RENDER_HASH(probe->radiance.id);
+        RENDER_HASH(probe->response.id);
+    }
     return hash;
 }
 
@@ -122,9 +137,7 @@ static uint64_t render_hash_lighting(const render_pass_t *pass)
     RENDER_HASH(env->sky_ambient);
     RENDER_HASH(env->sky_intensity);
     RENDER_HASH(env->reflection_strength);
-    /* The same cube can move from the sky to a material probe between frames. */
-    uint32_t probe = pass->reflection_probe ? pass->reflection_probe->texture.id : 0;
-    RENDER_HASH(probe);
+    hash = render_hash_probe(hash, pass->reflection_probe);
     if (pass->daylight) {
         RENDER_HASH(pass->daylight->colors.zenith);
         RENDER_HASH(pass->daylight->colors.horizon);
@@ -203,6 +216,9 @@ static uint64_t render_hash_material(uint64_t hash, const scene_material_t *mate
     if (material->ggx) {
         RENDER_HASH(material->metallic);
         RENDER_HASH(material->roughness);
+        RENDER_HASH(material->clearcoat);
+        RENDER_HASH(material->clearcoat_roughness);
+        RENDER_HASH(material->transmission);
         RENDER_HASH(material->metallic_roughness.id);
         RENDER_HASH(material->occlusion_strength);
         RENDER_HASH(material->normal_map.id);

@@ -102,6 +102,8 @@ void skybox_deinit(skybox_t *sky)
     if (sky == NULL)
         return;
     mesh_deinit(&sky->mesh);
+    texture_deinit(&sky->response);
+    texture_deinit(&sky->radiance);
     texture_deinit(&sky->texture);
 }
 

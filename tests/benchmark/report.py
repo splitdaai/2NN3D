@@ -166,7 +166,8 @@ def report(folder):
     cfg, build = data["config"], data["manifest"]
     scenes = cfg["scenes"]
     orbit = "orbit" in scenes
-    if orbit:
+    full = build.get("pipeline") == "full-scene-v1"
+    if orbit or full:
         validate(data, smoke=True)
     summary, error = None, ""
     try:
@@ -231,6 +232,12 @@ def report(folder):
     if build["shader"] == "shared-grit":
         title += " · Textured terrain"
         scope += f' Tile SHA-256 · <code>{build["bundles"]["grit"][0]["sha256"]}</code>.'
+    workload = "One instance pass in 2NN3D compared with optimized scene renders in Three.js"
+    if full:
+        title += " · Matched full scene"
+        workload = ("Each engine draws a 2048² shadow map and an HDR colour view. A shared "
+                    "WebGL pass filters shadows, tone maps and presents. The workloads compare "
+                    "2NN3D instance draws with scene renders in Three.js")
     baseline = escape(build.get("baseline") or "same build, streaming path")
     gpu = escape(data["trials"][0]["gpu"])
     return f"""<!doctype html>
@@ -242,7 +249,7 @@ def report(folder):
 <h1>{title}</h1>
 <p>{escape(cfg["channel"].title())} {escape(data["browser"])} · {gpu}</p>
 <p class="badge">{quality}</p>
-<p>One instance pass in 2NN3D compared with optimized scene renders in Three.js
+<p>{workload}
 {escape(versions["three"])} and Babylon.js {escape(versions["@babylonjs/core"])}.
 All three use the same geometry and camera paths. {shaders}
 The streaming baseline uses its original shader. Results apply to these workloads and this device.</p>

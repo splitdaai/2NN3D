@@ -13,6 +13,7 @@ const run = (cmd, args, input) => execFileSync(cmd, args, { input, maxBuffer:32<
 // Keep the original comparison reproducible. Also measure both JS engines with
 // the same constant-white shader selected by the optimized C renderer.
 const args = process.argv.slice(2);
+const full = args.includes('--full-scene');
 const textured = args.includes('--textured');
 if (textured && !args.includes('--orbit')) throw Error('--textured requires --orbit.');
 if (['--original','--shared-white','--textured'].filter(mode => args.includes(mode)).length > 1)
@@ -41,6 +42,8 @@ int main(int argc, char **argv) {
     puts(GLSL_INSTANCE_FACE_VERT);
     putchar(0);
     puts(GLSL_INSTANCE_FACE_FRAG);
+    putchar(0);
+    puts(GLSL_SHADOW_TEST);
     return 0;
 }`);
 if (textured) {
@@ -48,10 +51,11 @@ if (textured) {
     if (pixels.length !== GRIT_SIZE * GRIT_SIZE * 4) throw Error('Invalid terrain tile');
     writeFileSync('build/grit.rgba', pixels);
 }
-const [vertex, fragment, faceVertex, faceFragment] = run('build/shaders', []).toString().split('\0');
+const [vertex, fragment, faceVertex, faceFragment, shadowTest] = run('build/shaders', []).toString().split('\0');
 writeFileSync('build/shaders.mjs', 'export const vertex=' + JSON.stringify(vertex) +
     ',fragment=' + JSON.stringify(fragment) +
     ',faceVertex=' + JSON.stringify(shared ? faceVertex : null) +
+    ',shadowTest=' + JSON.stringify(full ? shadowTest : null) +
     ',faceFragment=' + JSON.stringify(shared ? faceFragment : null) + ';\n');
 
 // Only link the renderer under test. The benchmark owns the browser event loop and context.
@@ -67,6 +71,7 @@ function compile(source, stream) {
             'glsl', 'mesh_gpu', 'texture', 'shader', ...(stream ? [] : ['render_parts', 'render_faces'])]
             .map(n => gfx + '/' + n + '.c'),
         ...['mesh','mat','scatter','vec','scene','light','appearance'].map(n => core + '/' + n + '.c'),
+        ...[core+'/meshlets.c', gfx+'/light_tiles.c', gfx+'/render_forward.c'].filter(existsSync),
         '-sMIN_WEBGL_VERSION=2', '-sMAX_WEBGL_VERSION=2', '-sMODULARIZE', '-sEXPORT_ES6',
         '-sENVIRONMENT=web', '-sFILESYSTEM=0', '-sINITIAL_HEAP=524288', '-sALLOW_MEMORY_GROWTH',
         '-sEXPORTED_RUNTIME_METHODS=GL,HEAPF32,HEAPU32',
@@ -77,14 +82,14 @@ function compile(source, stream) {
 }
 
 // An optional local Git revision supplies the unmodified engine for the streaming control.
-const ref = args.find(arg => !['--shared-white','--original','--orbit','--separate','--shared-indices','--textured'].includes(arg));
+const ref = args.find(arg => !['--full-scene','--shared-white','--original','--orbit','--separate','--shared-indices','--textured'].includes(arg));
 let baseline = null;
 if (ref) {
     baseline = run('git', ['rev-parse','--verify','--end-of-options', ref+'^{commit}']).toString().trim();
     const dir = mkdtempSync('build/base-');
     try {
         run('tar', ['-x', '-C', dir], run('git', ['-C', root, 'archive', baseline,
-            'include', 'src/core', 'src/gfx', 'third_party/stb_image.h']));
+            'include', 'src', 'third_party/stb_image.h']));
         compile(dir, true);
     } finally {
         rmSync(dir, {recursive:true});
@@ -93,7 +98,7 @@ if (ref) {
     compile(root, true);
 }
 compile(root, false);
-const manifest = { baseline, rigid:separate ? 'separate' : 'grouped',
+const manifest = { baseline, ...(full && {pipeline:'full-scene-v1'}), rigid:separate ? 'separate' : 'grouped',
     faceIndices:sameIndices ? 'shared' : 'renderer',
     shader:textured ? 'shared-grit' : shared ? 'shared-white' : 'white-vs-solid',
     versions: JSON.parse(readFileSync('package.json')).dependencies,
@@ -103,7 +108,7 @@ for (const name of ['nn3d','stream','three','babylon','runner']) {
     const entry = name === 'stream'
         ? {entryPoints:['nn3d.mjs'], alias:{'benchmark-wasm':'./build/stream.mjs'}}
         : {entryPoints:[name+'.mjs'], alias:{'benchmark-wasm':'./build/engine.mjs'}};
-    const define = {BENCH_SEPARATE:JSON.stringify(separate), BENCH_TEXTURED:JSON.stringify(textured),
+    const define = {BENCH_FULL_SCENE:JSON.stringify(full), BENCH_SEPARATE:JSON.stringify(separate), BENCH_TEXTURED:JSON.stringify(textured),
         BENCH_SHARED_INDICES:JSON.stringify(sameIndices)};
     await build({...entry, define, outfile: output, format:'esm', target:'es2022',
         bundle:true, minify:true, legalComments:'eof'});

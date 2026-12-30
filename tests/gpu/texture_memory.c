@@ -1,4 +1,4 @@
-/* Compare the two PNG loaders through rendered pixels on GL and WebGL. */
+/* Compare PNG and compressed uploads through rendered pixels on GL and WebGL. */
 
 #include <assert.h>
 #include <stdio.h>
@@ -11,6 +11,7 @@
 enum {
     GPU_MEMORY_MAX_BYTES = 128,
     GPU_MEMORY_SIDE_PX = 2,
+    GPU_MEMORY_KTX_SIDE = 8,
     GPU_MEMORY_SAMPLE_ROWS = 22,
     GPU_MEMORY_CENTER = GPU_WIDTH * (GPU_HEIGHT / 2) + GPU_WIDTH / 2,
     GPU_MEMORY_DISTANCE_M = 3,
@@ -33,12 +34,22 @@ static gpu_status_t gpu_memory_reject(const char *label, const uint8_t *bytes, s
 /* Check the matching PNG uploads on a borrowed live game. Return GPU_ERR_ASSET on load failure. */
 static gpu_status_t gpu_memory_check_png(game_t *game);
 
+/* Compare compressed pixels on supported hardware. Check the fallback on all devices. */
+static gpu_status_t gpu_memory_check_ktx(game_t *game);
+
+/* Compare one expected upload with the original RGBA rows, allowing absent BC3 support. */
+static gpu_status_t gpu_memory_check_rows(game_t *game, const char *path, bool compressed);
+
+/* Build the lossless red-over-blue reference. The caller owns a successful upload. */
+static texture_status_t gpu_memory_rows(texture_t *out);
+
 /* Read the PNG at a borrowed path into caller storage. Return GPU_ERR_FILE on I/O failure. */
 static gpu_status_t gpu_memory_read(uint8_t bytes[GPU_MEMORY_MAX_BYTES], size_t *out_size,
                                      const char *path);
 
 /* Compare borrowed textures on one quad. Propagate setup, drawing or comparison failure. */
-static gpu_status_t gpu_memory_compare(game_t *game, texture_t file, texture_t memory);
+static gpu_status_t gpu_memory_compare(game_t *game, texture_t file, texture_t memory,
+                                       int32_t side);
 
 /* Render the borrowed quad with the given texture. Return GPU_ERR_SCENE or a drawing error. */
 static gpu_status_t gpu_memory_draw(game_t *game, gpu_frame_t *out, gpu_quad_t *quad,
@@ -58,7 +69,8 @@ gpu_status_t gpu_check_texture_memory(game_t *game)
                                            sizeof(GPU_MEMORY_OVERSIZED), TEXTURE_ERR_LIMIT);
     if (decode != GPU_OK || limit != GPU_OK)
         return GPU_ERR_PICTURE;
-    return gpu_memory_check_png(game);
+    gpu_status_t status = gpu_memory_check_png(game);
+    return status == GPU_OK ? gpu_memory_check_ktx(game) : status;
 }
 
 static gpu_status_t gpu_memory_reject(const char *label, const uint8_t *bytes, size_t size,
@@ -91,7 +103,7 @@ static gpu_status_t gpu_memory_check_png(game_t *game)
     texture_status_t memory_status = texture_load_2d_memory(&memory, bytes, size, TEXTURE_SRGB);
     result = GPU_ERR_ASSET;
     if (file_status == TEXTURE_OK && memory_status == TEXTURE_OK)
-        result = gpu_memory_compare(game, file, memory);
+        result = gpu_memory_compare(game, file, memory, GPU_MEMORY_SIDE_PX);
     uint32_t old_name = memory.id;
     texture_deinit(&memory);
     texture_deinit(&file);
@@ -101,6 +113,64 @@ static gpu_status_t gpu_memory_check_png(game_t *game)
     printf("%s memory PNG matches rendered file PNG and releases its texture (%d)\n",
            result == GPU_OK ? "PASS" : "FAIL", result);
     return result;
+}
+
+static gpu_status_t gpu_memory_check_ktx(game_t *game)
+{
+    assert(game);
+    char path[PATH_BYTES] = {0};
+    char fallback[PATH_BYTES] = {0};
+    if (gpu_asset_path(path, sizeof(path), "assets/rows.ktx2") != GPU_OK ||
+        gpu_asset_path(fallback, sizeof(fallback), "assets/memory.png") != GPU_OK)
+        return GPU_ERR_ASSET;
+    texture_t texture = texture_empty();
+    texture_status_t loaded = texture_load_ktx2(&texture, path, fallback, TEXTURE_LINEAR);
+    bool original = loaded == TEXTURE_OK && texture.width_px == GPU_MEMORY_SIDE_PX;
+    texture_deinit(&texture);
+    if (!original || !render_device_is_ok())
+        return GPU_ERR_ASSET;
+
+    char plain[PATH_BYTES] = {0};
+    if (gpu_asset_path(plain, sizeof(plain), "assets/plain.ktx2") != GPU_OK)
+        return GPU_ERR_ASSET;
+    gpu_status_t result = gpu_memory_check_rows(game, plain, false);
+    return result == GPU_OK ? gpu_memory_check_rows(game, path, true) : result;
+}
+
+static gpu_status_t gpu_memory_check_rows(game_t *game, const char *path, bool compressed)
+{
+    assert(game && path);
+    texture_t texture = texture_empty();
+    texture_status_t loaded = texture_load_ktx2(&texture, path, NULL, TEXTURE_SRGB);
+    if (compressed && loaded == TEXTURE_ERR_UNSUPPORTED) {
+        printf("PASS KTX2 fallback, skipping unsupported BC3 sRGB pixels\n");
+        return !texture_is_live(texture) && render_device_is_ok() ? GPU_OK : GPU_ERR_RENDER;
+    }
+    texture_t reference = texture_empty();
+    gpu_status_t result = GPU_ERR_ASSET;
+    if (loaded == TEXTURE_OK && gpu_memory_rows(&reference) == TEXTURE_OK)
+        result = gpu_memory_compare(game, reference, texture, GPU_MEMORY_KTX_SIDE);
+    texture_deinit(&reference);
+    texture_deinit(&texture);
+    printf("%s KTX2 %s rows match RGBA reference (%d)\n",
+           result == GPU_OK ? "PASS" : "FAIL", compressed ? "BC3" : "zlib", result);
+    return render_device_is_ok() ? result : GPU_ERR_RENDER;
+}
+
+static texture_status_t gpu_memory_rows(texture_t *out)
+{
+    assert(out);
+    enum { PIXELS = GPU_MEMORY_KTX_SIDE * GPU_MEMORY_KTX_SIDE, HALF = PIXELS / 2 };
+    uint8_t pixels[PIXELS][TEXTURE_CHANNELS] = {0};
+    for (size_t i = 0; i < PIXELS; i++) {
+        pixels[i][i < HALF ? GPU_MEMORY_BLUE : GPU_MEMORY_RED] = UINT8_MAX;
+        pixels[i][TEXTURE_CHANNELS - 1] = UINT8_MAX;
+    }
+    texture_rgba8_t image = {
+        .pixels = pixels[0], .bytes = sizeof(pixels),
+        .height_px = GPU_MEMORY_KTX_SIDE, .width_px = GPU_MEMORY_KTX_SIDE
+    };
+    return texture_upload_rgba(out, image, TEXTURE_SRGB);
 }
 
 static gpu_status_t gpu_memory_read(uint8_t bytes[GPU_MEMORY_MAX_BYTES], size_t *out_size,
@@ -120,10 +190,11 @@ static gpu_status_t gpu_memory_read(uint8_t bytes[GPU_MEMORY_MAX_BYTES], size_t 
     return GPU_OK;
 }
 
-static gpu_status_t gpu_memory_compare(game_t *game, texture_t file, texture_t memory)
+static gpu_status_t gpu_memory_compare(game_t *game, texture_t file, texture_t memory,
+                                       int32_t side)
 {
     assert(game);
-    if (file.width_px != GPU_MEMORY_SIDE_PX || file.height_px != GPU_MEMORY_SIDE_PX ||
+    if (file.width_px != side || file.height_px != side ||
         memory.width_px != file.width_px || memory.height_px != file.height_px)
         return GPU_ERR_ASSET;
     gpu_quad_t *quad = calloc(1, sizeof(*quad));

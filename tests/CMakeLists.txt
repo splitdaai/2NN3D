@@ -1,5 +1,6 @@
 # Headless tests need no window, GPU or SDL. The core suite takes a scratch directory.
 
+nn3d_require_image_formats("Engine fixtures" PNM PNG)
 if(EMSCRIPTEN)
     # Check the default stack in every Node and browser test in this directory tree.
     add_link_options(-sSTACK_OVERFLOW_CHECK=2)
@@ -15,6 +16,19 @@ else()
 endif()
 
 if(NOT EMSCRIPTEN)
+    nn3d_require_image_formats("The native asset compilation test" TGA)
+    # Exercise a restricted build alongside the normal decoder in the headless suite.
+    add_executable(nn3d_image_formats_test image_formats.c ../third_party/stb_image.c)
+    set_source_files_properties(../third_party/stb_image.c PROPERTIES COMPILE_OPTIONS -w)
+    nn3d_select_image_formats(nn3d_image_formats_test "BMP;PNM")
+    target_include_directories(nn3d_image_formats_test PRIVATE ../third_party)
+    target_compile_options(nn3d_image_formats_test PRIVATE ${NN3D_WARNINGS})
+    target_link_libraries(nn3d_image_formats_test PRIVATE m)
+    add_test(NAME nn3d_image_formats_test COMMAND nn3d_image_formats_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/../examples/rover/assets/textures/rover.bmp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu/assets/white.ppm"
+        "${CMAKE_CURRENT_SOURCE_DIR}/gpu/assets/memory.png")
+
     add_executable(nn3d_compiled_test compiled.c)
     target_link_libraries(nn3d_compiled_test PRIVATE nn3d_core)
     target_compile_options(nn3d_compiled_test PRIVATE ${NN3D_WARNINGS})
@@ -46,11 +60,14 @@ add_executable(nn3d_core_test
     test_mixer.c
     test_replay.c
     test_perf.c
+    test_gpu_schedule.c
     test_quality.c
     test_hud.c
     test_menu.c
     test_shadow.c
     ../src/gfx/render_shadow_tiles.c
+    test_render_graph.c
+    ../src/gfx/render_graph.c
     test_render_samples.c
     test_planar.c
     ../src/gfx/render_planar.c
@@ -58,11 +75,13 @@ add_executable(nn3d_core_test
     test_appearance.c
     test_daylight.c
     test_light.c
+    ../src/gfx/light_tiles.c
     test_indirect.c
     test_frame.c
     test_interpolation.c
     test_scene.c
     test_queue.c
+    test_depth.c
     test_scatter.c
     test_timestep.c
     test_input.c
@@ -85,7 +104,9 @@ add_executable(nn3d_core_test
     test_mesh.c
     test_world.c
     test_gltf.c
+    test_morph.c
     test_asset_pack.c
+    test_ktx.c
 )
 target_compile_definitions(nn3d_core_test PRIVATE NN3D_TEST_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(nn3d_core_test PRIVATE nn3d_core)
@@ -116,6 +137,12 @@ target_compile_options(nn3d_dogeos_test PRIVATE ${NN3D_WARNINGS})
 add_test(NAME nn3d_dogeos_test COMMAND nn3d_dogeos_test)
 
 if(EMSCRIPTEN)
+    # Keep the reference arithmetic scalar even when mat.c uses SIMD.
+    add_executable(nn3d_matrix_test wasm_matrix.c)
+    target_link_libraries(nn3d_matrix_test PRIVATE nn3d_core)
+    target_compile_options(nn3d_matrix_test PRIVATE ${NN3D_WARNINGS} -ffp-contract=off -mno-simd128)
+    add_test(NAME nn3d_matrix_test COMMAND nn3d_matrix_test)
+
     add_executable(nn3d_dogeos_web_test test_dogeos_web.c)
     target_link_libraries(nn3d_dogeos_web_test PRIVATE nn3d_dogeos_web)
     target_compile_options(nn3d_dogeos_web_test PRIVATE ${NN3D_WARNINGS})

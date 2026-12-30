@@ -23,6 +23,14 @@ typedef struct {
     bool pending;
 } mesh_stream_frame_t;
 
+/* Estimate a future main view by translating the camera at constant world velocity.
+ * Seconds in [0, 1]. The upload allowance includes all visible and speculative work. */
+typedef struct {
+    vec3_t velocity_mps;
+    float horizon_s;
+    size_t upload_bytes;
+} mesh_lookahead_t;
+
 /* Create a stream on the context thread. Copies sources into slots 0..count-1.
  * Each stream has a single worker and at most one outstanding decode. Paths and
  * keys including terminators must fit PATH_BYTES and ASSET_PACK_KEY_BYTES.
@@ -43,6 +51,14 @@ const mesh_cache_t *mesh_stream_cache(const mesh_stream_t *stream);
  * to demand. Inputs are borrowed for this call only. */
 mesh_stream_frame_t mesh_stream_step(mesh_stream_t *stream, const renderer_t *renderer,
                                       const scene_t *scene, size_t upload_bytes);
+
+/* Call instead of mesh_stream_step after drawing the borrowed pass. Only when all
+ * serviceable requests are satisfied, predict one additional page within the same
+ * budgets. Changed demand can cancel a hint. Zero motion or a displacement beyond
+ * the far plane distance disables prediction for that step.
+ * Invalid pass, nonfinite velocity or invalid horizon gives MESH_ERR_ARG. */
+mesh_stream_frame_t mesh_stream_step_ahead(mesh_stream_t *stream, const renderer_t *renderer,
+                                           const render_pass_t *pass, mesh_lookahead_t motion);
 
 /* Stop the worker, discard pending work and release resident meshes on the original
  * context thread. May wait for an active native file read. Safe on NULL. */

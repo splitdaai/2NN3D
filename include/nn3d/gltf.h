@@ -30,8 +30,24 @@ typedef struct {
     size_t meshes; /* One CPU mesh per triangle primitive. */
     size_t materials;
     size_t images;
-    size_t clips;
+    size_t clips; /* Joint transform clips. */
+    size_t morph_targets;
+    size_t morph_clips; /* Weight clips, indexed separately from joint clips. */
 } gltf_info_t;
+
+enum { GLTF_MORPH_TARGETS = 8 };
+
+/* A weight per target in file order. Signed weights may extrapolate past one. */
+typedef struct {
+    size_t count;
+    float weights[GLTF_MORPH_TARGETS];
+} gltf_morph_pose_t;
+
+typedef struct {
+    size_t clip; /* NN_NONE selects the node's default pose. */
+    double time_s;
+    bool loop;
+} gltf_morph_cursor_t;
 
 typedef enum {
     GLTF_MAP_BASE_COLOR,
@@ -80,6 +96,7 @@ typedef struct {
  * paths can reach outside the document's directory.
  * Accepts static scenes or one skin with a single skinned mesh. Joint TRS channels
  * support STEP and LINEAR. Rotations accept float or normalized byte and short keys.
+ * Morphs accept one unskinned primitive on one node with STEP or LINEAR weight clips.
  * Unsupported animation layouts fail with GLTF_ERR_UNSUPPORTED.
  * Both constructors set *out to NULL on failure. Release a success with gltf_asset_destroy. */
 gltf_status_t gltf_asset_create(gltf_asset_t **out, const char *path);
@@ -103,6 +120,22 @@ anim_skeleton_t gltf_asset_skeleton(const gltf_asset_t *asset);
 
 /* Borrow one validated clip. Returns NULL for a missing asset or unknown index. */
 const anim_clip_t *gltf_asset_clip(const gltf_asset_t *asset, size_t index);
+
+/* Sample float weight keys. Clamp to the end poses or wrap at the last key.
+ * Returns GLTF_ERR_ARG for a missing morph, invalid time, null output or unknown clip. */
+gltf_status_t gltf_morph_sample(const gltf_asset_t *asset, gltf_morph_pose_t *out,
+                                gltf_morph_cursor_t cursor);
+
+/* Mix two finite poses with equal target counts. Either input can also be the output.
+ * Returns GLTF_ERR_ARG for null pointers, invalid poses or a mix outside [0,1]. */
+gltf_status_t gltf_morph_blend(gltf_morph_pose_t *out, const gltf_morph_pose_t *a,
+                               const gltf_morph_pose_t *b, float mix);
+
+/* Write primitive zero's posed vertices into separate caller storage using the original
+ * indices. Capacity counts vertices. Discard scratch on any failure, including a
+ * degenerate flat triangle, a nonfinite result or a tangent allocation failure. */
+gltf_status_t gltf_morph_deform(const gltf_asset_t *asset, mesh_vertex_t *out, size_t capacity,
+                                const gltf_morph_pose_t *pose);
 
 /* Releases all CPU meshes, images, transforms and clips. Accepts NULL. */
 void gltf_asset_destroy(gltf_asset_t *asset);

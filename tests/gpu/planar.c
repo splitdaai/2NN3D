@@ -293,11 +293,13 @@ static bool planar_sky(planar_test_t *test)
     test->pass.sky = NULL;
     test->pass.reflection_probe = &cube;
     bool dark = planar_sample(test, 1, seen + 2) && test->frame->pixels[edge][0] < 3;
+    bool filtered = skybox_prepare_lighting(&cube) == SKYBOX_OK &&
+                    planar_sample(test, 1, seen + 3) && planar_sample(test, 1, seen + 3);
     test->pass.reflection_probe = NULL;
     test->pass.env.sky_intensity = 0;
     test->pass.env.reflection_strength = 0;
     skybox_deinit(&cube);
-    return bright && dark;
+    return bright && dark && filtered;
 }
 
 static bool planar_occlusion(planar_test_t *test)

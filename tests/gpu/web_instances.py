@@ -17,32 +17,44 @@ class Handler(SimpleHTTPRequestHandler):
 COMPARE = """async () => {
     const {default: create} = await import('./formation.mjs');
     const {attachInstanceDevice} = await import('./web_instances.mjs');
-    async function open(webgpu) {
+    async function open(webgpu, split) {
         const canvas = document.createElement('canvas');
         const engine = await create({canvas});
         const device = await attachInstanceDevice(engine, canvas, {webgpu});
         if (device.backend !== (webgpu ? 'webgpu' : 'webgl2'))
             throw Error(device.fallback || 'Wrong backend');
         if (!engine._formation_check()) throw Error('Invalid data reached a draw');
-        const total = engine._formation_init();
+        const total = engine._formation_init(+split);
         if (!total) throw Error('Upload failed');
         return {canvas, engine, device, total};
     }
-    const gl = await open(false);
-    const gpu = await open(true);
+    const gl = await open(false, false);
+    const gpu = await open(true, false);
+    const splitGL = await open(false, true);
+    const splitGPU = await open(true, true);
+    const viewers = [gl, gpu, splitGL, splitGPU];
     const copy = document.createElement('canvas');
     const ctx = copy.getContext('2d', {willReadFrequently:true});
-    function pixels({canvas,engine}, width, pan, leader) {
+    function pixels({canvas,engine}, width, pan, leader, order = 0) {
         if (canvas.width !== width) {
             canvas.width = width;
             canvas.height = width * 9 / 16;
         }
-        if (!engine._formation_leader(+leader) || !engine._formation_draw(pan))
+        if (!engine._formation_leader(+leader) || !engine._formation_draw(pan, order))
             throw Error('Submission failed');
         copy.width = width;
         copy.height = canvas.height;
         ctx.drawImage(canvas, 0, 0);
         return new Uint32Array(ctx.getImageData(0,0,width,canvas.height).data.buffer);
+    }
+    function compare(ref, result, label) {
+        const changed = ref.reduce((sum,v,i) => sum + (v !== result[i]), 0);
+        if (changed) throw Error(changed + ' pixels differ for ' + label);
+    }
+    async function checkIDs(device, index, expected) {
+        const actual = await device.selection(index);
+        if (actual.length !== expected.length || actual.some((v,i) => v !== expected[i]))
+            throw Error('Incorrect GPU selection or unstable order in batch ' + index);
     }
     const counts = [];
     try {
@@ -59,28 +71,43 @@ COMPARE = """async () => {
             const expected = [];
             for (let i = 0; i < gpu.total; ++i)
                 if (gpu.engine._formation_visible(i)) expected.push(i);
-            const actual = await gpu.device.selection();
-            if (actual.length !== expected.length || actual.some((v,i) => v !== expected[i]))
-                throw Error('Incorrect GPU selection or unstable order at ' + pan);
+            compare(ref, result, 'WebGPU at ' + pan);
+            compare(ref, pixels(splitGL, width, pan, leader), 'split WebGL at ' + pan);
+            compare(ref, pixels(splitGPU, width, pan, leader), 'split WebGPU at ' + pan);
+            await checkIDs(gpu.device, 0, expected);
+            const half = gpu.total / 2;
+            await checkIDs(splitGPU.device, 0, expected.filter(id => id < half));
+            await checkIDs(splitGPU.device, 1, expected.filter(id => id >= half).map(id => id-half));
             if (pan === 138) {
-                if (actual.length || ref.some(v => v !== ref[0])) throw Error('Expected empty view');
-            } else if (actual.length === 0 || actual.length === gpu.total || new Set(ref).size < 5) {
+                if (expected.length || ref.some(v => v !== ref[0])) throw Error('Expected empty view');
+            } else if (expected.length === 0 || expected.length === gpu.total || new Set(ref).size < 5) {
                 throw Error('Trivial draw or no culling');
             }
-            const changed = ref.reduce((sum,v,i) => sum + (v !== result[i]), 0);
-            if (changed) throw Error(changed + ' pixels differ at pan ' + pan);
             if (!counts.length) initial = result;
             if (counts.length === 1 && !initial.some((v,i) => result[i] !== v))
                 throw Error('Partial update left the leader visible');
             if (counts.length === 7 && initial.some((v,i) => result[i] !== v))
                 throw Error('Unstable replay');
-            counts.push(actual.length);
+            counts.push(expected.length);
         }
+        // The centre hull must win at equal depth when its batch is drawn last.
+        const covered = pixels(gl, 960, 0, false);
+        for (const viewer of [splitGL, splitGPU]) {
+            compare(covered, pixels(viewer, 960, 0, true, 1), 'reverse order');
+            compare(covered, pixels(viewer, 960, 0, true, 2), 'repeated batch');
+            compare(initial, pixels(viewer, 960, 0, true), 'restored order');
+        }
+        // Recycled Wasm pointers must not revive a bundle with destroyed GPU buffers.
+        splitGPU.engine._formation_deinit();
+        const released = await splitGPU.device.selection().then(() => false, () => true);
+        if (!released || splitGPU.engine._formation_init(1) !== gpu.total)
+            throw Error('Stale visibility or failed reinitialization');
+        compare(initial, pixels(splitGPU, 960, 0, true), 'recreated batches');
         return {counts, total:gpu.total};
     } finally {
-        for (const {engine, device} of [gl, gpu]) {
+        for (const {engine, device} of viewers) {
             engine._formation_deinit();
-            if (engine._formation_draw(0)) throw Error('Draw after release succeeded');
+            if (engine._formation_draw(0, 0)) throw Error('Draw after release succeeded');
             device.close();
         }
     }

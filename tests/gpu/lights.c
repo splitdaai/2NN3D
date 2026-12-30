@@ -80,6 +80,12 @@ static bool lights_check_adjacent(game_t *game, scene_t *scene, size_t plane, re
 /* Compare clustered and linear draws while moving an emitter in the same borrowed list. */
 static bool lights_check_clusters(game_t *game, render_pass_t pass);
 
+/* Compare the last slot against a one-light reference through both overflow paths. */
+static bool lights_check_forward(game_t *game, render_pass_t pass);
+
+/* Follow a narrow cone across opposite screen tiles, comparing the entire framebuffer. */
+static bool lights_check_tiles(game_t *game, render_pass_t pass);
+
 /* A scaled parent with a rotated child must not waste the entire light budget. */
 static bool lights_check_scaled(game_t *game, scene_t *scene, size_t plane, render_pass_t pass);
 
@@ -131,6 +137,8 @@ static gpu_status_t lights_check_scene(game_t *game, scene_t *scene)
     if (!lights_check_pair(game, pass))
         return GPU_ERR_PICTURE;
     if (!lights_check_clusters(game, pass))
+        return GPU_ERR_PICTURE;
+    if (!lights_check_forward(game, pass) || !lights_check_tiles(game, pass))
         return GPU_ERR_PICTURE;
     if (!lights_check_scaled(game, scene, plane, pass))
         return GPU_ERR_PICTURE;
@@ -381,6 +389,60 @@ static bool lights_check_clusters(game_t *game, render_pass_t pass)
     return true;
 }
 
+static bool lights_check_forward(game_t *game, render_pass_t pass)
+{
+    assert(game && !pass.local_lights.count);
+    static light_t lamps[LIGHT_CLUSTER_MAX + 1];
+    light_t red = lights_make_point(vec_make(1, 0, 0), 1);
+    light_t dark = lights_make_point(vec_zero(), 0);
+    for (size_t i = 0; i <= LIGHT_CLUSTER_MAX; ++i)
+        lamps[i] = dark;
+    pass.local_lights = (light_list_t){.lights = &red, .count = 1};
+    if (!lights_draw(game, &game->baseline, &pass) ||
+        !game->baseline.pixels[LIGHTS_CENTER_PIXEL][0])
+        return false;
+    pass.clustered_lights = true;
+    pass.local_lights.lights = lamps;
+    /* The fifteenth overlapping lamp fills a cluster, the sixteenth forces a full scan. */
+    static const size_t sizes[] = {LIGHTS_PER_DRAW + 1, 15, 16, LIGHT_CLUSTER_MAX};
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
+        pass.local_lights.count = sizes[i];
+        lamps[sizes[i] - 1] = red;
+        if (!lights_draw(game, &game->candidate, &pass) || game->renderer.light_clusters.queries ||
+            memcmp(&game->candidate, &game->baseline, sizeof(game->candidate)))
+            return false;
+        lamps[sizes[i] - 1] = dark;
+    }
+    pass.local_lights.count = LIGHT_CLUSTER_MAX + 1;
+    lamps[0] = red;
+    return lights_draw(game, &game->candidate, &pass) && game->renderer.light_clusters.queries &&
+           memcmp(&game->candidate, &game->baseline, sizeof(game->candidate)) == 0;
+}
+
+static bool lights_check_tiles(game_t *game, render_pass_t pass)
+{
+    assert(game && !pass.local_lights.count);
+    static light_t lamps[LIGHT_CLUSTER_MAX];
+    for (size_t i = 0; i < LIGHT_CLUSTER_MAX; ++i)
+        lamps[i] = (light_t){.position = {0, 0, -200}, .range_m = 1};
+    light_t *spot = &lamps[LIGHT_CLUSTER_MAX - 1];
+    *spot = (light_t){.type = LIGHT_SPOT, .color = {1, 1, 0}, .intensity = 0.05f, .range_m = 0.4f,
+                      .direction = {0, 0, -1}, .inner_rad = 0.3f, .outer_rad = 0.6f};
+    for (size_t i = 0; i < 2; ++i) {
+        spot->position = i ? vec_make(2, 1, -1.8f) : vec_make(-2, -1, -1.8f);
+        pass.local_lights = (light_list_t){.lights = spot, .count = 1};
+        pass.clustered_lights = false;
+        if (!lights_draw(game, &game->baseline, &pass))
+            return false;
+        pass.local_lights = (light_list_t){.lights = lamps, .count = LIGHT_CLUSTER_MAX};
+        pass.clustered_lights = true;
+        if (!lights_draw(game, &game->candidate, &pass) ||
+            memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
+            return false;
+    }
+    return game->candidate.pixels[LIGHTS_CENTER_PIXEL + 45 * GPU_WIDTH + 90][0] != 0;
+}
+
 static bool lights_check_scaled(game_t *game, scene_t *scene, size_t plane, render_pass_t pass)
 {
     assert(game && scene && plane < scene->count);
@@ -469,7 +531,11 @@ static bool lights_check_metal(game_t *game, scene_t *scene, size_t plane, rende
     printf("Metal point and spot RGB %d %d %d, edge %d %d\n", lights_read(game, 0, 0),
            lights_read(game, 0, 1), lights_read(game, 0, 2), lights_read(game, LIGHTS_CONE, 0),
            lights_read(game, LIGHTS_CONE, 1));
-    return lights_check_response(game, &pair[1]);
+    if (!lights_check_response(game, &pair[1]))
+        return false;
+    pass.clustered_lights = true;
+    return lights_draw(game, &game->baseline, &pass) &&
+           memcmp(&game->candidate, &game->baseline, sizeof(game->candidate)) == 0;
 }
 
 static bool lights_check_sample(const game_t *game, const light_t *spot, int offset)

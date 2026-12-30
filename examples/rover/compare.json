@@ -6,6 +6,7 @@
   "settings": {
     "filtered_shadows": false,
     "lean_lod": false,
+    "meshlets": false,
     "show_queue": false,
     "simulation_hz": 60
   },

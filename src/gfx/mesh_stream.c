@@ -17,6 +17,17 @@ struct mesh_stream {
     bool canceled;
 };
 
+/* The optional view is borrowed just for this step. */
+typedef struct {
+    const scene_t *scene;
+    const draw_view_t *future;
+    size_t upload_bytes;
+} mesh_step_t;
+
+/* Apply demand before optional predictions. Reject missing stream, renderer or scene. */
+static mesh_stream_frame_t mesh_stream_service(mesh_stream_t *stream, const renderer_t *renderer,
+                                               mesh_step_t step);
+
 /* Copy descriptors, including both strings, so jobs never borrow a scene or asset path. */
 static mesh_status_t mesh_stream_copy(mesh_page_t *pages, const mesh_source_t *sources,
                                       size_t count);
@@ -80,19 +91,34 @@ const mesh_cache_t *mesh_stream_cache(const mesh_stream_t *stream)
 mesh_stream_frame_t mesh_stream_step(mesh_stream_t *stream, const renderer_t *renderer,
                                       const scene_t *scene, size_t upload_bytes)
 {
-    mesh_stream_frame_t frame = {.status = MESH_ERR_ARG};
-    if (!stream || !renderer || !scene || scene->count > SCENE_MAX_NODES)
-        return frame;
-    frame.status = mesh_stream_collect(stream, renderer, scene);
-    if (frame.status != MESH_OK)
-        return frame;
-    frame.evicted_bytes = mesh_stream_retire(stream);
-    if (stream->active != SIZE_MAX)
-        mesh_stream_complete(stream, upload_bytes, &frame);
-    if (stream->active == SIZE_MAX && upload_bytes)
-        mesh_stream_dispatch(stream, upload_bytes);
-    frame.pending = stream->active != SIZE_MAX;
-    return frame;
+    mesh_step_t step = {.scene = scene, .upload_bytes = upload_bytes};
+    return mesh_stream_service(stream, renderer, step);
+}
+
+mesh_stream_frame_t mesh_stream_step_ahead(mesh_stream_t *stream, const renderer_t *renderer,
+                                           const render_pass_t *pass, mesh_lookahead_t motion)
+{
+    mesh_stream_frame_t invalid = {.status = MESH_ERR_ARG};
+    vec3_t velocity = motion.velocity_mps;
+    if (!stream || !renderer || !pass || !pass->scene || !pass->camera ||
+        pass->scene->count > SCENE_MAX_NODES || pass->width_px <= 0 || pass->height_px <= 0 ||
+        !isfinite(velocity.x) || !isfinite(velocity.y) || !isfinite(velocity.z) ||
+        !isfinite(motion.horizon_s) || motion.horizon_s < 0 || motion.horizon_s > 1)
+        return invalid;
+    vec3_t offset = vec_scale(velocity, -motion.horizon_s);
+    double displacement = hypot(hypot(offset.x, offset.y), offset.z);
+    if (displacement == 0 || displacement > pass->camera->cfg.lens.far_m)
+        return mesh_stream_step(stream, renderer, pass->scene, motion.upload_bytes);
+    draw_view_t future = {.height_px = pass->height_px};
+    float aspect = (float)pass->width_px / (float)pass->height_px;
+    if (camera_view(pass->camera, pass->scene, &future.view) != CAMERA_OK ||
+        camera_projection(pass->camera, &future.projection, aspect) != CAMERA_OK)
+        return invalid;
+    future.view = mat_mul(future.view, mat_translate(offset));
+    mesh_step_t step = {
+        .scene = pass->scene, .future = &future, .upload_bytes = motion.upload_bytes
+    };
+    return mesh_stream_service(stream, renderer, step);
 }
 
 void mesh_stream_destroy(mesh_stream_t *stream)
@@ -108,6 +134,26 @@ void mesh_stream_destroy(mesh_stream_t *stream)
     free(stream->cache.slots);
     free(stream->pages);
     free(stream);
+}
+
+static mesh_stream_frame_t mesh_stream_service(mesh_stream_t *stream, const renderer_t *renderer,
+                                               mesh_step_t step)
+{
+    mesh_stream_frame_t frame = {.status = MESH_ERR_ARG};
+    if (!stream || !renderer || !step.scene || step.scene->count > SCENE_MAX_NODES)
+        return frame;
+    frame.status = mesh_stream_collect(stream, renderer, step.scene);
+    if (frame.status != MESH_OK)
+        return frame;
+    if (step.future)
+        mesh_page_predict(stream->pages, &stream->cache, step.scene, step.future);
+    frame.evicted_bytes = mesh_stream_retire(stream);
+    if (stream->active != SIZE_MAX)
+        mesh_stream_complete(stream, step.upload_bytes, &frame);
+    if (stream->active == SIZE_MAX && step.upload_bytes)
+        mesh_stream_dispatch(stream, step.upload_bytes);
+    frame.pending = stream->active != SIZE_MAX;
+    return frame;
 }
 
 static mesh_status_t mesh_stream_copy(mesh_page_t *pages, const mesh_source_t *sources,
@@ -159,6 +205,7 @@ static size_t mesh_stream_retire(mesh_stream_t *stream)
     for (size_t i = 0; i < cache->count; ++i) {
         mesh_page_t *page = &stream->pages[i];
         if (!page->wanted) {
+            page->predicted = false;
             page->failed = false;
             if (stream->active == i && !stream->canceled) {
                 stream->canceled = true;
