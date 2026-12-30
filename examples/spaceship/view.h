@@ -10,8 +10,7 @@ typedef struct {
     scene_t display;
     camera_t camera;
     float previous_speed_mps;
-    bool consumed_look;
-    quat_t look_start;
+    flight_look_t look;
 } spaceship_view_t;
 
 /* Bind the chase camera to a fresh scene before placing the course. */
@@ -25,7 +24,7 @@ bool spaceship_view_snap(spaceship_view_t *view, const spaceship_course_t *cours
 bool spaceship_view_step(spaceship_view_t *view, spaceship_course_t *course,
                          spaceship_pilot_t *pilot, flight_t *controller);
 
-/* Optional pending look is borrowed only during presentation. */
+/* Borrow the flight controller during presentation to show look between steps. */
 typedef struct {
     const flight_t *controller;
     float alpha;

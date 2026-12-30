@@ -78,6 +78,12 @@ typedef struct {
     const draw_occluder_t *occluder; /* Optional. Never provide one for a clipped view. */
 } draw_view_t;
 
+/* Copy a zero-based triangle from the CPU mesh used for this upload. Supply the original
+ * index order. The CPU arrays may be released on return. Bind out->node with scene_capture_ref
+ * after placing the mesh. Bad storage, ranges or selected positions leave out unchanged. */
+draw_status_t draw_capture_occluder(draw_occluder_t *out, mesh_t mesh, const mesh_cpu_t *cpu,
+                                    size_t triangle);
+
 /* Exact major radius of a projected sphere in a perspective view with square pixels.
  * centre is in view space, looking down -Z. Returns infinity across the eye plane. */
 float draw_radius_px(vec3_t centre, float radius_m, float focal_px);

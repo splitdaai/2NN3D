@@ -38,6 +38,31 @@ static bool draw_inside(mat4_t mvp, float radius, draw_plane_t plane);
 /* Require strict separation in depth and strict containment on every edge. */
 static bool draw_hidden(mat4_t mvp, float radius, const draw_plane_t *edges, double depth);
 
+draw_status_t draw_capture_occluder(draw_occluder_t *out, mesh_t mesh, const mesh_cpu_t *cpu,
+                                    size_t triangle)
+{
+    if (!out || !mesh_is_live(mesh) || mesh.index_count <= 0 ||
+        mesh.index_count % MESH_TRIANGLE_CORNERS != 0 || !cpu || !cpu->vertices || !cpu->indices ||
+        cpu->vertex_count > SIZE_MAX / sizeof(*cpu->vertices) ||
+        cpu->index_count > SIZE_MAX / sizeof(*cpu->indices) ||
+        cpu->index_count > (size_t)mesh.index_count ||
+        cpu->index_count % MESH_TRIANGLE_CORNERS != 0 ||
+        triangle >= cpu->index_count / MESH_TRIANGLE_CORNERS)
+        return DRAW_ERR_ARG;
+    draw_occluder_t face = {.node = NN_REF_NONE, .vao = mesh.vao};
+    for (size_t i = 0; i < MESH_TRIANGLE_CORNERS; ++i) {
+        uint32_t index = cpu->indices[triangle * MESH_TRIANGLE_CORNERS + i];
+        if (index >= cpu->vertex_count)
+            return DRAW_ERR_ARG;
+        const mesh_vertex_t *v = &cpu->vertices[index];
+        if (!isfinite(v->px) || !isfinite(v->py) || !isfinite(v->pz))
+            return DRAW_ERR_ARG;
+        face.triangle[i] = vec_make(v->px, v->py, v->pz);
+    }
+    *out = face;
+    return DRAW_OK;
+}
+
 void draw_occlude(draw_queue_t *queue, const scene_t *scene, const draw_view_t *view, mat4_t clip)
 {
     assert(queue && scene && view && view->occluder);

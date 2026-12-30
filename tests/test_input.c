@@ -185,10 +185,15 @@ static void test_input_interrupt(void)
                !in.mouse_held[0] && !in.mouse_pressed[0] && in.cursor_x == 33 &&
                in.delta_x == 0 && in.scroll_y == 0, "lost physical input is neutral");
     input_end_frame(&in);
+    input_set_suspended(&in, true);
+    test_check(!in.interrupted && in.suspended, "a second pause does not interrupt again");
     input_set_suspended(&in, false);
     input_feed_key(&in, INPUT_KEY_W, true);
     test_check(in.interrupted && input_axis(&in, INPUT_TEST_MOVE) == 1, "fresh input on return");
     input_end_frame(&in);
+    input_set_suspended(&in, false);
+    test_check(!in.interrupted && input_axis(&in, INPUT_TEST_MOVE) == 1,
+               "duplicate resume preserves held keys");
     input_script_enable(&in, true);
     test_check(!in.interrupted && input_axis(&in, INPUT_TEST_MOVE) == INPUT_TEST_SCRIPT,
                "interruption flag expires and replay survives");

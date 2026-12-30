@@ -12,7 +12,7 @@ typedef enum {
     CROWD_ERR_GL
 } crowd_status_t;
 
-/* An ordered loop of frame-major skin palettes from anim_build_palette.
+/* An ordered loop of frame-major skin palettes, as written by anim_bake_loop.
  * matrix_count must be a nonzero multiple of mesh.joint_count. */
 typedef struct {
     mesh_t mesh;

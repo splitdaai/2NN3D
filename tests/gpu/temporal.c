@@ -25,6 +25,15 @@ static bool temporal_reset(game_t *game, render_pass_t pass);
 /* Check scene and output sizes, switching back to the ordinary depth attachment. */
 static bool temporal_resize(game_t *game, render_pass_t pass);
 
+/* Exercise scene and output resolution with and without adaptive timing. */
+static gpu_status_t temporal_scales(game_t *game, render_pass_t pass);
+
+/* Keep the horizon and ray directions fixed at half scene resolution. */
+static bool temporal_daylight(game_t *game, render_pass_t pass);
+
+/* Discard allocation and pause timings before they can influence the next tier. */
+static bool temporal_adaptive(renderer_t *renderer, render_pass_t pass);
+
 gpu_status_t gpu_check_temporal(game_t *game)
 {
     if (!game)
@@ -51,10 +60,8 @@ gpu_status_t gpu_check_temporal(game_t *game)
         fprintf(stderr, "FAIL temporal silhouette coverage\n");
         status = GPU_ERR_PICTURE;
     }
-    if (status == GPU_OK && !temporal_resize(game, pass)) {
-        fprintf(stderr, "FAIL temporal resize\n");
-        status = GPU_ERR_PICTURE;
-    }
+    if (status == GPU_OK)
+        status = temporal_scales(game, pass);
     if (status == GPU_OK)
         puts("PASS temporal blend, rejection, reset and dynamic scene scale");
     mesh_deinit(&quad->mesh);
@@ -184,4 +191,84 @@ static bool temporal_resize(game_t *game, render_pass_t pass)
     return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
            renderer->scene_target.width_px == 160 && renderer->scene_target.height_px == 90 &&
            game->candidate.pixels[pass.width_px * pass.height_px - 1][0] >= 180;
+}
+
+static gpu_status_t temporal_scales(game_t *game, render_pass_t pass)
+{
+    if (!temporal_resize(game, pass)) {
+        fprintf(stderr, "FAIL temporal resize\n");
+        return GPU_ERR_PICTURE;
+    }
+    if (!temporal_daylight(game, pass)) {
+        fprintf(stderr, "FAIL reduced daylight scene\n");
+        return GPU_ERR_PICTURE;
+    }
+    if (!temporal_adaptive(&game->renderer, pass)) {
+        fprintf(stderr, "FAIL adaptive draw sampling\n");
+        return GPU_ERR_RENDER;
+    }
+    return GPU_OK;
+}
+
+static bool temporal_daylight(game_t *game, render_pass_t pass)
+{
+    /* Look above the quad. The projected zenith is brighter over the centre
+     * than the side, so the probes exercise both axes of the sky ray. */
+    const daylight_t day = {.direction = {0, 1, 0}, .colors = {.zenith = {1, 0, 0}}};
+    pass.temporal = false;
+    pass.daylight = &day;
+    pass.env.sky_intensity = 1;
+    if (gpu_read_pass(&game->renderer, &game->baseline, &pass) != GPU_OK)
+        return false;
+    pass.scene_percent = 50;
+    if (gpu_read_pass(&game->renderer, &game->candidate, &pass) != GPU_OK)
+        return false;
+    size_t centre = CENTRE + GPU_WIDTH * (GPU_HEIGHT / 4);
+    size_t side = centre + GPU_WIDTH / 4;
+    int bright = game->baseline.pixels[centre][0];
+    int dim = game->baseline.pixels[side][0];
+    return bright > dim + 10 &&
+           abs(bright - game->candidate.pixels[centre][0]) <= TOLERANCE &&
+           abs(dim - game->candidate.pixels[side][0]) <= TOLERANCE;
+}
+
+static bool temporal_adaptive(renderer_t *renderer, render_pass_t pass)
+{
+    quality_cfg_t cfg = {
+        .level = QUALITY_BALANCED, .budget_ns = 16000000,
+        .fallback_budget_ns = UINT64_MAX, .cadence_miss_percent = 75,
+        .overload_percent = 75, .recovery_percent = 70,
+        .scene_percent = {[QUALITY_LOW] = 50, [QUALITY_BALANCED] = 75, [QUALITY_HIGH] = 100}
+    };
+    quality_t policy;
+    if (quality_init(&policy, cfg) != QUALITY_OK)
+        return false;
+    quality_sample(&policy, 1);
+    if (render_draw_adaptive(renderer, &pass, &policy, false) != RENDER_OK ||
+        renderer->scene_target.width_px != 240 || renderer->scene_target.height_px != 135 ||
+        policy.work_count || policy.previous_draw_ns ||
+        (renderer->timer.pending && !renderer->timer.discard_pending))
+        return false;
+    if (render_draw_adaptive(renderer, &pass, &policy, false) != RENDER_OK ||
+        !policy.previous_draw_ns || policy.level != QUALITY_BALANCED || policy.cadence_count)
+        return false;
+    /* Seed a nonzero interval. UINT64_MAX prevents the long-gap rule from discarding it. */
+    policy.previous_draw_ns = 1;
+    if (render_draw_adaptive(renderer, &pass, &policy, false) != RENDER_OK ||
+        policy.cadence_count != 1)
+        return false;
+    quality_sample(&policy, 1);
+    if (render_draw_adaptive(renderer, &pass, &policy, true) != RENDER_OK ||
+        policy.work_count || policy.previous_draw_ns || renderer->stats.gpu_supported)
+        return false;
+    pass.measure_stages = true;
+    quality_sample(&policy, 1);
+    if (render_draw_adaptive(renderer, &pass, &policy, false) != RENDER_OK ||
+        !renderer->stats.stages_requested || policy.work_count || policy.previous_draw_ns)
+        return false;
+    pass.measure_stages = false;
+    pass.reset_history = true;
+    quality_sample(&policy, 1);
+    return render_draw_adaptive(renderer, &pass, &policy, false) == RENDER_OK &&
+           !renderer->temporal.used && !policy.previous_draw_ns && !policy.work_count;
 }

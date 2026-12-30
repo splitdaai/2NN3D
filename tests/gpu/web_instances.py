@@ -113,7 +113,7 @@ def check(browser, url):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("viewer", type=Path, help="Built example directory")
+    parser.add_argument("viewer", type=Path, help="Built GPU test directory")
     parser.add_argument("--channel", default="chrome")
     args = parser.parse_args()
     if not (args.viewer / "formation.mjs").exists():

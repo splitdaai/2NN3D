@@ -1,16 +1,5 @@
 set(route "${CMAKE_CURRENT_SOURCE_DIR}/assets/route.txt")
 
-# The planner reuses flight simulation without adding jobs to the playable package.
-add_executable(spaceship_trajectories trajectories.c pilot.c route.c)
-target_link_libraries(spaceship_trajectories PRIVATE nn3d_jobs)
-target_compile_options(spaceship_trajectories PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
-if(EMSCRIPTEN)
-    target_link_options(spaceship_trajectories PRIVATE -sNODERAWFS=1 -sSTACK_OVERFLOW_CHECK=2)
-endif()
-if(NOT NN3D_BUILD_TESTS)
-    set_target_properties(spaceship_trajectories PROPERTIES EXCLUDE_FROM_ALL TRUE)
-endif()
-
 # Use the same pilot, route loader and wind response in native and Node checks.
 if(NN3D_BUILD_TESTS)
     add_executable(spaceship_pilot_test tests/test_pilot.c pilot.c view.c wind.c)
@@ -31,9 +20,6 @@ if(NN3D_BUILD_TESTS)
         target_link_options(spaceship_course_test PRIVATE -sNODERAWFS=1)
         target_link_options(spaceship_session_test PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
     endif()
-    add_test(NAME spaceship_trajectories_test COMMAND spaceship_trajectories "${route}")
-    set_tests_properties(spaceship_trajectories_test PROPERTIES
-        PASS_REGULAR_EXPRESSION "Best launch turn 0[.]00, first gate 1[.]")
     add_test(NAME spaceship_session_test COMMAND spaceship_session_test "${route}")
     add_test(NAME spaceship_pilot_test COMMAND spaceship_pilot_test)
     add_test(NAME spaceship_course_test COMMAND spaceship_course_test
@@ -93,29 +79,4 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     target_compile_options(spaceship_audio_test PRIVATE ${NN3D_WARNINGS})
     add_test(NAME spaceship_audio_test COMMAND spaceship_audio_test "${cue}")
     set_tests_properties(spaceship_audio_test PROPERTIES ENVIRONMENT "SDL_AUDIO_DRIVER=dummy")
-endif()
-
-# Standalone browser viewer for the optional WebGPU instance backend.
-if(EMSCRIPTEN AND NN3D_WITH_INSTANCES)
-    set(meshes "${CMAKE_CURRENT_SOURCE_DIR}/assets/meshes")
-    add_executable(formation EXCLUDE_FROM_ALL formation.c)
-    target_link_libraries(formation PRIVATE nn3d_web_instances)
-    target_compile_options(formation PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
-    set_target_properties(formation PROPERTIES SUFFIX ".mjs")
-    set(formation_files "${CMAKE_CURRENT_SOURCE_DIR}/formation.html"
-        "${PROJECT_SOURCE_DIR}/src/gfx/web_instances.mjs"
-        "${PROJECT_SOURCE_DIR}/src/gfx/web_instances.wgsl")
-    set_property(TARGET formation APPEND PROPERTY LINK_DEPENDS "${meshes}/hull.obj" ${formation_files})
-    set(formation_exports "_formation_init,_formation_draw,_formation_leader")
-    if(NN3D_BUILD_TESTS)
-        target_sources(formation PRIVATE "${PROJECT_SOURCE_DIR}/tests/gpu/web_instances.c")
-        string(APPEND formation_exports ",_formation_check,_formation_visible")
-    endif()
-    target_link_options(formation PRIVATE
-        --no-entry -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web
-        "-sEXPORTED_FUNCTIONS=${formation_exports},_formation_deinit"
-        "--preload-file=${meshes}/hull.obj@/hull.obj")
-    add_custom_command(TARGET formation POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${formation_files}
-                "$<TARGET_FILE_DIR:formation>" VERBATIM)
 endif()

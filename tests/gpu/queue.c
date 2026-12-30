@@ -16,6 +16,9 @@ enum {
     GPU_QUEUE_LOWER_LEFT = GPU_QUEUE_CENTRE - 35 * GPU_WIDTH - 30,
     GPU_QUEUE_WALL_DARK = GPU_QUEUE_CENTRE + 58,
     GPU_QUEUE_WALL_LIT = GPU_QUEUE_CENTRE + 91,
+    GPU_QUEUE_WALL_UPPER = GPU_QUEUE_CENTRE + 14 * GPU_WIDTH + 48,
+    GPU_QUEUE_WALL_SHIFTED = GPU_QUEUE_CENTRE + 21 * GPU_WIDTH + 10,
+    GPU_QUEUE_LAMP = GPU_QUEUE_CENTRE + 20 * GPU_WIDTH - 103,
     GPU_QUEUE_MIRROR_EDGE = GPU_QUEUE_CENTRE + 9 * GPU_WIDTH,
     GPU_QUEUE_MIRROR_BASE = GPU_QUEUE_CENTRE - 13 * GPU_WIDTH,
     GPU_QUEUE_RECEIVER_GAP_X = 264,
@@ -38,12 +41,16 @@ typedef struct {
 static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene,
                                 gpu_queue_pair_t pair);
 
-/* Upload the whole front-facing quad, or only its second triangle. */
+/* Upload a quad or its single-joint upper half. The caller owns the resulting mesh. */
 static bool gpu_queue_quad(mesh_t *out, bool upper);
 
 /* Draw the two halves at the same transform, restoring the queue fixtures afterwards. */
 static bool gpu_queue_split(game_t *game, render_pass_t pass, scene_t *scene,
                             const size_t *nodes);
+
+/* Pose the second triangle, then mask the first and restore its original material. */
+static bool gpu_queue_states(game_t *game, render_pass_t pass, scene_t *scene,
+                             const size_t *nodes);
 
 /* Compare one quad and two separate triangles in both camera and cascade views. */
 static bool gpu_queue_parts(game_t *game, render_pass_t pass, scene_t *scene,
@@ -148,6 +155,12 @@ static bool gpu_queue_quad(mesh_t *out, bool upper)
     uint32_t indices[] = {0, 1, 2, 0, 2, 3};
     mesh_cpu_t cpu = {.vertices = vertices, .indices = upper ? indices + 3 : indices,
                       .vertex_count = 4, .index_count = upper ? 3 : 6};
+    if (upper) {
+        anim_weights_t weights[4] = {0};
+        for (size_t i = 0; i < cpu.vertex_count; ++i)
+            weights[i].weights[0] = 1;
+        return mesh_upload_skin(out, &cpu, weights, 1) == MESH_OK;
+    }
     return mesh_upload(out, &cpu) == MESH_OK;
 }
 
@@ -244,12 +257,62 @@ static bool gpu_queue_split(game_t *game, render_pass_t pass, scene_t *scene,
     ok = ok && split == whole + 1 + SHADOW_MIN_CASCADES &&
          !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) &&
          gpu_queue_frame(renderer, pass, &game->candidate) &&
-         renderer->stats.draw_calls + 2 * SHADOW_MIN_CASCADES == split;
+         renderer->stats.draw_calls + 2 * SHADOW_MIN_CASCADES == split &&
+         !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+    /* Three distinct textures keep the lower half, upper half and wall in that order. */
+    const uint8_t clear[] = {255, 255, 255, 0};
+    texture_rgba8_t image = {
+        .pixels = clear, .bytes = sizeof(clear), .width_px = 1, .height_px = 1
+    };
+    texture_t texture = {0};
+    ok = ok && texture_upload_rgba(&texture, image, TEXTURE_SRGB) == TEXTURE_OK &&
+         scene_set_drawable(scene, a, lower, texture) == SCENE_OK &&
+         scene_set_drawable(scene, b, upper, other) == SCENE_OK &&
+         gpu_queue_states(game, pass, scene, nodes);
     bool restored = scene_set_drawable(scene, a, quad, game->white) == SCENE_OK &&
                     scene_set_drawable(scene, b, quad, other) == SCENE_OK &&
                     scene_set_visible(scene, nodes[2], false) == SCENE_OK;
+    texture_deinit(&texture);
     mesh_deinit(&upper);
     return ok && restored;
+}
+
+static bool gpu_queue_states(game_t *game, render_pass_t pass, scene_t *scene,
+                             const size_t *nodes)
+{
+    assert(game && scene && nodes && nodes[1] < scene->count);
+    /* Moving the top half two metres left extends only its bound to the red lamp.
+     * On the green wall its shadow must leave the original triangle and follow it. */
+    static const light_t lamp = {
+        .position = {-2.5f, 0.5f, -3.5f}, .color = {1, 0, 0}, .intensity = 1, .range_m = 0.75f
+    };
+    mat4_t pose = mat_translate(vec_make(-2, 0, 0));
+    render_skin_t skin = {.matrices = &pose, .count = 1};
+    pass.skins = &skin;
+    pass.skin_count = 1;
+    pass.env.sun_color = vec_make(0, 1, 0);
+    pass.local_lights = (light_list_t){.lights = &lamp, .count = 1};
+    gpu_frame_t *frame = &game->candidate;
+    if (scene_capture_ref(scene, &skin.node, nodes[1]) != SCENE_OK ||
+        !gpu_queue_frame(&game->renderer, pass, frame) ||
+        frame->pixels[GPU_QUEUE_LAMP][0] < 100 ||
+        frame->pixels[GPU_QUEUE_WALL_UPPER][1] < 100 ||
+        frame->pixels[GPU_QUEUE_WALL_SHIFTED][1] != 0 ||
+        frame->pixels[GPU_QUEUE_WALL_DARK][1] != 0)
+        return false;
+
+    /* The lower triangle now discards every fragment. The opaque upper triangle
+     * returns to its bind pose and must cast a shadow without testing alpha. */
+    pass.skins = NULL;
+    pass.skin_count = 0;
+    scene_material_t mask = {.tint = {1, 1, 1}, .blend = SCENE_CUTOUT, .cutoff = 0.5f};
+    scene_material_t original = scene->nodes[nodes[0]].material;
+    bool ok = scene_set_material(scene, nodes[0], mask) == SCENE_OK &&
+              gpu_queue_frame(&game->renderer, pass, frame) &&
+              frame->pixels[GPU_QUEUE_WALL_UPPER][1] == 0 &&
+              frame->pixels[GPU_QUEUE_WALL_SHIFTED][1] > 100 &&
+              frame->pixels[GPU_QUEUE_WALL_DARK][1] > 100;
+    return scene_set_material(scene, nodes[0], original) == SCENE_OK && ok;
 }
 
 static bool gpu_queue_parts(game_t *game, render_pass_t pass, scene_t *scene,
@@ -282,8 +345,7 @@ static bool gpu_queue_parts(game_t *game, render_pass_t pass, scene_t *scene,
         return false;
     printf("Shared model shadow and light %u %u, both tiles reused\n",
            (unsigned)dark, (unsigned)lit);
-    return dark == 0 && lit > 100 &&
-           !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+    return dark == 0 && lit > 100;
 }
 
 static bool gpu_queue_foliage(game_t *game, render_pass_t pass, scene_t *scene,

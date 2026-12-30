@@ -31,11 +31,17 @@ Projection aspect and detail selection still use the display size. Tone mapping,
 post-processing and HUD output retain their requested dimensions. Reducing scene
 resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
 
-For adaptive rendering, set `measure_gpu` and feed `quality_sample_frame` the measured
-CPU draw time, the cadence and the renderer's GPU sample with its freshness and support
-flags. Choose the next frame's percentage from the returned tier. Skip allocation
-frames and call `quality_interrupt` across pauses and resizes.
-[Spaceship](../../examples/spaceship/README.md#optional-rendering-modes) shows the complete loop.
+For adaptive rendering, initialize a `quality_t` with `quality_init` and call
+`render_draw_adaptive(renderer, &pass, &quality, paused)` once per frame. Set the budget
+in nanoseconds and choose the scene percentage for each tier in `quality_cfg_t.scene_percent`.
+A zero entry retains the pass percentage, so a game can instead select effects by
+`quality.level` before each draw. Each view owns its policy.
+
+A nonzero budget enables whole-draw timing. Leave the GPU timer free. The renderer
+measures CPU submission, tracks the interval between draws and uses fresh GPU results
+when available. The policy applies its decision to the next frame. Pauses, stage
+profiling, cuts, failures and scene target replacements interrupt sampling, including
+outstanding queries. If drawing stops entirely, call `quality_interrupt` before resuming.
 
 Enable `temporal` independently for four-phase subpixel sampling. Keep `samples` at zero
 because the resolve needs single-sample depth. FXAA can still follow it. The resolve
@@ -264,4 +270,4 @@ compacts visible IDs on the GPU. The GPU writes the instance count for `drawInde
 Only the diagnostic `device.selection()` reads the IDs back. The raster pass uses WebGL's
 bottom-up orientation to match subpixel rounding. This costs one additional full-size
 colour texture and a fullscreen pass that copies rows in reverse order without filtering.
-See the [formation viewer](../../examples/spaceship/README.md#formation-viewer).
+See the [browser comparison](../../tests/README.md#webgpu-instance-comparison).

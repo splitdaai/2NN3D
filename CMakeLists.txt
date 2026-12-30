@@ -26,9 +26,9 @@ option(NN3D_BUILD_FUZZERS "Build native Clang libFuzzer targets with ASan and UB
 option(NN3D_WERROR "Treat engine warnings as errors" ${NN3D_TOP_LEVEL})
 option(NN3D_WITH_GLTF "Build glTF and world loading" ON)
 option(NN3D_WITH_INSTANCES "Build instanced drawing and its shader variants" ON)
-set(NN3D_WEB_TARGET "" CACHE STRING "Single web game configured by tools/compile_game.py")
-if(NN3D_WEB_TARGET AND (NOT EMSCRIPTEN OR NOT NN3D_WEB_TARGET MATCHES "^[a-zA-Z0-9_-]+$"))
-    message(FATAL_ERROR "Use a single game directory name with Emscripten")
+set(NN3D_WEB_TARGET "" CACHE STRING "Game directory or example name for tools/compile_game.py")
+if(NN3D_WEB_TARGET AND (NOT EMSCRIPTEN OR NN3D_HEADLESS))
+    message(FATAL_ERROR "A web game requires a windowed Emscripten build")
 endif()
 if(NOT NN3D_WITH_GLTF AND NN3D_BUILD_FUZZERS)
     message(FATAL_ERROR "The glTF and world fuzzers require NN3D_WITH_GLTF")
@@ -292,13 +292,9 @@ function(nn3d_web_assets target)
 endfunction()
 
 # Examples own their headless checks even when the windowed targets are disabled.
-if(NN3D_BUILD_EXAMPLES)
-    if(NN3D_WEB_TARGET)
-        add_subdirectory(examples/${NN3D_WEB_TARGET})
-    else()
-        add_subdirectory(examples/spaceship)
-        add_subdirectory(examples/rover)
-    endif()
+if(NN3D_BUILD_EXAMPLES AND NOT NN3D_WEB_TARGET)
+    add_subdirectory(examples/spaceship)
+    add_subdirectory(examples/rover)
 endif()
 
 if(NN3D_HEADLESS)
@@ -393,6 +389,16 @@ if(NOT EMSCRIPTEN)
     target_compile_definitions(nn3d_main PRIVATE
         NN3D_TARGET="${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}"
         NN3D_BUILD="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unspecified>")
+endif()
+
+# A standalone game can check for nn3d_main before fetching its own copy of the engine.
+if(NN3D_WEB_TARGET)
+    if(NN3D_WEB_TARGET MATCHES "^[a-zA-Z0-9_-]+$" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/${NN3D_WEB_TARGET}/CMakeLists.txt")
+        add_subdirectory("examples/${NN3D_WEB_TARGET}")
+    else()
+        add_subdirectory("${NN3D_WEB_TARGET}" game)
+    endif()
 endif()
 
 if(NN3D_BUILD_TESTS)

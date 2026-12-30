@@ -19,6 +19,9 @@ enum {
 _Static_assert(sizeof(uint32_t) * CHAR_BIT == QUALITY_SLOW_WINDOW,
                "Slow history must hold exactly one work window");
 
+/* Zero keeps the default. Explicit scales range from half to full size. */
+static bool quality_is_scale_valid(uint8_t percent);
+
 /* Clear work evidence and give the renderer time to settle after a tier change. */
 static void quality_change(quality_t *quality, quality_level_t level);
 
@@ -58,7 +61,7 @@ static bool quality_cadence_missed(quality_t *quality, uint64_t cadence_ns);
 
 int32_t quality_scene_pixels(int32_t pixels, uint8_t percent)
 {
-    if (pixels <= 0 || (percent && (percent < QUALITY_MIN_PERCENT || percent > QUALITY_PERCENT)))
+    if (pixels <= 0 || !quality_is_scale_valid(percent))
         return 0;
     if (!percent)
         return pixels;
@@ -77,6 +80,10 @@ quality_status_t quality_init(quality_t *quality, quality_cfg_t cfg)
                                    !cfg.cadence_miss_percent ||
                                    cfg.cadence_miss_percent > QUALITY_PERCENT))
         return QUALITY_ERR_ARG;
+    for (size_t i = 0; i <= QUALITY_HIGH; ++i) {
+        if (!quality_is_scale_valid(cfg.scene_percent[i]))
+            return QUALITY_ERR_ARG;
+    }
     *quality = (quality_t){.cfg = cfg, .budget_ns = cfg.budget_ns, .level = cfg.level};
     return QUALITY_OK;
 }
@@ -90,6 +97,7 @@ void quality_interrupt(quality_t *quality)
     quality->cadence_count = 0;
     quality->cadence_misses = 0;
     quality->cadence_ready = false;
+    quality->previous_draw_ns = 0;
 }
 
 quality_level_t quality_sample(quality_t *quality, uint64_t elapsed_ns)
@@ -115,6 +123,11 @@ quality_level_t quality_sample_frame(quality_t *quality, quality_frame_t frame)
     if (!quality->cfg.fallback_budget_ns || quality->budget_ns == quality->cfg.fallback_budget_ns)
         return quality_sample(quality, work_ns);
     return quality_sample_cadence(quality, frame.cadence_ns, work_ns);
+}
+
+static bool quality_is_scale_valid(uint8_t percent)
+{
+    return !percent || (percent >= QUALITY_MIN_PERCENT && percent <= QUALITY_PERCENT);
 }
 
 static void quality_change(quality_t *quality, quality_level_t level)

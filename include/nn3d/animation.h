@@ -79,6 +79,16 @@ typedef struct {
     size_t capacity;
 } anim_palette_t;
 
+/* One pose of scratch space in local and model, plus the complete skin output.
+ * Supply three separate arrays. Capacities count joints and matrices, not bytes. */
+typedef struct {
+    anim_local_t *local;
+    mat4_t *model;
+    size_t joint_capacity;
+    mat4_t *skin;
+    size_t matrix_capacity;
+} anim_bake_t;
+
 typedef struct {
     const anim_clip_t *clip;
     double time_s;
@@ -147,6 +157,11 @@ anim_status_t anim_transition_step(anim_transition_t *fade, anim_local_t *out,
  * Supply distinct arrays with capacity for at least skeleton.count joints. */
 anim_status_t anim_build_palette(anim_skeleton_t skeleton, anim_palette_t out,
                                  const anim_local_t *pose);
+
+/* Bake an initialized, positive-duration clip into frame-major skin matrices.
+ * Sample evenly from zero, excluding the repeated endpoint. Each sample stores
+ * skeleton.count matrices in joint order, including the root's motion. */
+anim_status_t anim_bake_loop(const anim_clip_t *clip, size_t samples, anim_bake_t out);
 
 /* Import helper. Rejects out-of-range indices, negative or nonfinite weights, and
  * zero totals. Normalizes all four weights atomically. */

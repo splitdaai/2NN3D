@@ -24,6 +24,8 @@ typedef struct {
     unsigned cadence_miss_percent; /* Share of a cadence window that triggers fallback. */
     unsigned overload_percent; /* Minimum share of recent work samples that exceed budget. */
     unsigned recovery_percent; /* Work must stay below this share of budget to recover. */
+    /* Optional scene resolution by tier. Zero keeps the percentage supplied by the pass. */
+    uint8_t scene_percent[QUALITY_HIGH + 1];
 } quality_cfg_t;
 
 /* Map one output dimension to scene pixels, rounded up. Zero percent selects
@@ -42,6 +44,7 @@ typedef struct {
     size_t cadence_count;
     size_t cadence_misses;
     bool cadence_ready;
+    uint64_t previous_draw_ns; /* Zero before the first measured draw after a break. */
 } quality_t;
 
 typedef struct {
@@ -54,8 +57,8 @@ typedef struct {
 
 /* Reset to cfg.level. Adaptive overload and recovery percentages must be in [1, 100].
  * A nonzero fallback must exceed the initial budget and have a miss percentage in [1, 100].
- * Once chosen it stays active. Invalid arguments return QUALITY_ERR_ARG and leave storage
- * unchanged. */
+ * Once chosen it stays active. Each scene percentage must be zero or in [50, 100].
+ * Invalid arguments return QUALITY_ERR_ARG and leave storage unchanged. */
 quality_status_t quality_init(quality_t *quality, quality_cfg_t cfg);
 
 /* Forget timing evidence across a pause or discontinuity. Keep the current tier and budget.

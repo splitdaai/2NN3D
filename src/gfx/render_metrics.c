@@ -6,6 +6,7 @@
 #include <emscripten/html5_webgl.h>
 #endif
 
+#include "nn3d/host.h"
 #include "render_metrics.h"
 #include "render_units.h"
 
@@ -80,6 +81,47 @@ void render_count_instances(renderer_t *renderer, mesh_t mesh, size_t count)
     assert(renderer && count);
     render_count_draw(renderer, mesh, count);
     renderer->stats.instances_drawn += count;
+}
+
+render_status_t render_draw_adaptive(renderer_t *renderer, const render_pass_t *pass,
+                                     quality_t *quality, bool paused)
+{
+    if (!renderer || !pass || !quality || quality->level < QUALITY_LOW ||
+        quality->level > QUALITY_HIGH)
+        return RENDER_ERR_ARG;
+    uint8_t scale = quality->cfg.scene_percent[quality->level];
+    if (!quality->budget_ns && !scale)
+        return render_draw(renderer, pass);
+    render_pass_t view = *pass;
+    if (scale)
+        view.scene_percent = scale;
+    if (!quality->budget_ns)
+        return render_draw(renderer, &view);
+
+    uint32_t target = renderer->scene_target.framebuffer;
+    uint64_t previous = quality->previous_draw_ns;
+    if (!previous && renderer->timer.pending)
+        renderer->timer.discard_pending = true;
+    view.measure_gpu = !paused && !view.reset_history && !view.measure_stages;
+    uint64_t start = view.measure_gpu ? host_ticks_ns() : 0;
+    render_status_t status = render_draw(renderer, &view);
+    /* A replacement is allocated before the old target is released. Its query
+     * can complete on a later frame, after the resize itself has been skipped. */
+    if (status != RENDER_OK || !view.measure_gpu || target != renderer->scene_target.framebuffer) {
+        quality_interrupt(quality);
+        if (renderer->timer.pending)
+            renderer->timer.discard_pending = true;
+        return status;
+    }
+    const perf_render_t *stats = &renderer->stats;
+    quality_frame_t frame = {
+        .cadence_ns = previous ? start - previous : 0, .cpu_ns = host_ticks_ns() - start,
+        .gpu_ns = stats->gpu_ns, .gpu_fresh = stats->gpu_fresh,
+        .gpu_supported = stats->gpu_supported
+    };
+    quality_sample_frame(quality, frame);
+    quality->previous_draw_ns = start;
+    return RENDER_OK;
 }
 
 bool render_timer_begin(renderer_t *renderer)

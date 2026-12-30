@@ -56,6 +56,9 @@ static size_t planar_live(render_target_t target);
 /* Move one white cubemap from sky to probe. The reflected background must turn black. */
 static bool planar_sky(planar_test_t *test);
 
+/* A mirror may occlude objects in the main view but must never hide its own reflection. */
+static bool planar_occlusion(planar_test_t *test);
+
 gpu_status_t gpu_check_planar(game_t *game)
 {
     planar_test_t *test = calloc(1, sizeof(*test));
@@ -63,8 +66,8 @@ gpu_status_t gpu_check_planar(game_t *game)
         return GPU_ERR_ALLOC;
     gpu_status_t status = GPU_ERR_RENDER;
     if (render_init(&test->renderer) == RENDER_OK && planar_setup(test, game))
-        status = planar_images(test) && planar_resize(test) && planar_lighting(test) ?
-                 GPU_OK : GPU_ERR_PICTURE;
+        status = planar_images(test) && planar_resize(test) && planar_lighting(test) &&
+                 planar_occlusion(test) ? GPU_OK : GPU_ERR_PICTURE;
     render_target_t target = test->renderer.planar.target;
     render_deinit(&test->renderer);
     mesh_deinit(&test->quad.mesh);
@@ -295,4 +298,29 @@ static bool planar_sky(planar_test_t *test)
     test->pass.env.reflection_strength = 0;
     skybox_deinit(&cube);
     return bright && dark;
+}
+
+static bool planar_occlusion(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    size_t eye = test->quad.camera.node.slot;
+    /* Fit the reflected card inside the first triangle. Keep its world Z at -3 with a
+     * small local depth term so the projection's cancellation guard accepts the face. */
+    mat4_t mirror = mat_from_trs(vec_make(-0.5f, 0.25f, -2.25f), vec_make(0, 0, 0),
+                                  vec_make(1, 1, 0.25f));
+    mat4_t card = mat_from_trs(vec_make(0, 0, 0.76f), vec_make(0, MAT_PI, 0),
+                                vec_make(0.08f, 0.08f, 0.08f));
+    if (scene_set_local(scene, eye, mat_identity()) != SCENE_OK ||
+        scene_set_local(scene, test->quad.surface, mirror) != SCENE_OK ||
+        scene_set_local(scene, test->card, card) != SCENE_OK ||
+        scene_set_material(scene, test->card, PLANAR_RED) != SCENE_OK)
+        return false;
+    draw_occluder_t face = {
+        .node = test->surface.node, .vao = test->quad.mesh.vao,
+        .triangle = {{-2, -1, -3}, {2, -1, -3}, {2, 1, -3}}
+    };
+    test->pass.occluder = &face;
+    bool reflected = planar_sample(test, 0, test->renderer.planar.captures + 1);
+    test->pass.occluder = NULL;
+    return reflected;
 }

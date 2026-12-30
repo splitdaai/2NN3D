@@ -145,6 +145,7 @@ jobs:
         run: |
           source ./emsdk/emsdk_env.sh
           python3 examples/rover/tools/test_assets.py --web
+          python3 -B tools/test_compile_game.py --web
       - name: Run the Node suite and require core, replay and sign-in results
         run: |
           ctest --test-dir build-web --verbose --timeout 60 --no-tests=error --output-junit results.xml

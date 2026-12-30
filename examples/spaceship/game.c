@@ -46,12 +46,10 @@ enum {
 };
 
 /* Adapt only the scene resolution. Retain the full display for output and HUD. */
-static const uint8_t FLIGHT_SCALE[] = {
-    [QUALITY_LOW] = 75, [QUALITY_BALANCED] = 88, [QUALITY_HIGH] = 100
-};
 static const quality_cfg_t FLIGHT_BUDGET = {
     .level = QUALITY_HIGH, .budget_ns = 6944444,
-    .overload_percent = 75, .recovery_percent = 70
+    .overload_percent = 75, .recovery_percent = 70,
+    .scene_percent = {[QUALITY_LOW] = 75, [QUALITY_BALANCED] = 88, [QUALITY_HIGH] = 100}
 };
 static const float FLIGHT_CUT_S = 0.25f;
 static const double FLIGHT_NS_TO_S = 1e-9;
@@ -102,7 +100,6 @@ struct game {
     reload_t edits;
 #endif
     quality_t resolution;
-    uint64_t previous_draw_ns;
     bool temporal;
     bool reset_history;
     bool filtered;
@@ -126,9 +123,6 @@ static bool flight_options(game_t *game, int argc, char **argv);
 
 /* Apply one display mode or self-test scenario after stripping common options. */
 static bool flight_mode(game_t *game, const char *mode);
-
-/* Keep the first actual hull triangle only in the optional occlusion demo. */
-static bool flight_occluder(game_t *game);
 
 #ifndef __EMSCRIPTEN__
 /* Register the fixed-step pilot and the same scene and HUD as interactive flight. */
@@ -181,9 +175,6 @@ static void flight_update_title(game_t *game);
 
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
-
-/* Select the next scene scale using fresh GPU and CPU work samples. */
-static bool flight_render(game_t *game, render_pass_t *pass);
 
 /* Overlay the flight instruments after the optional grayscale pass. */
 static bool flight_hud(game_t *game, hud_view_t view);
@@ -482,23 +473,8 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
         return false;
 #endif
     return (!game->monochrome || flight_grayscale(&game->grayscale)) &&
-           spaceship_course_init(&game->course) &&
-           (!game->occlusion || flight_occluder(game)) && flight_scene(game, saved);
-}
-
-static bool flight_occluder(game_t *game)
-{
-    assert(game);
-    mesh_cpu_t hull = {0};
-    if (!spaceship_course_body(&hull))
-        return false;
-    game->face.vao = game->course.hull.vao;
-    for (size_t i = 0; i < MESH_TRIANGLE_CORNERS; ++i) {
-        mesh_vertex_t v = hull.vertices[hull.indices[i]];
-        game->face.triangle[i] = vec_make(v.px, v.py, v.pz);
-    }
-    mesh_cpu_deinit(&hull);
-    return true;
+           spaceship_course_init(&game->course, game->occlusion ? &game->face : NULL) &&
+           flight_scene(game, saved);
 }
 
 #ifndef __EMSCRIPTEN__
@@ -687,7 +663,11 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     pass.env.shadow.filtered = game->filtered;
     hud_view_t hud = {width_px, height_px, window_display_scale(game->window)};
-    if (!flight_render(game, &pass) || !flight_hud(game, hud))
+    pass.temporal = game->temporal;
+    pass.reset_history = game->reset_history;
+    game->reset_history = false;
+    if (render_draw_adaptive(&game->renderer, &pass, &game->resolution, false) != RENDER_OK ||
+        !flight_hud(game, hud))
         return false;
 #ifdef SPACESHIP_TESTS
     if (game->scenario == SCENARIO_FLIGHT &&
@@ -696,41 +676,6 @@ static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
         return false;
     }
 #endif
-    return true;
-}
-
-static bool flight_render(game_t *game, render_pass_t *pass)
-{
-    assert(game && pass);
-    quality_t *policy = &game->resolution;
-    pass->temporal = game->temporal;
-    pass->reset_history = game->reset_history;
-    game->reset_history = false;
-    if (!policy->budget_ns)
-        return render_draw(&game->renderer, pass) == RENDER_OK;
-    const render_target_t *target = &game->renderer.scene_target;
-    uint8_t scale = FLIGHT_SCALE[policy->level];
-    bool changed = quality_scene_pixels(pass->width_px, scale) != target->width_px ||
-                   quality_scene_pixels(pass->height_px, scale) != target->height_px;
-    if (pass->reset_history || changed) {
-        quality_interrupt(policy);
-        game->previous_draw_ns = 0;
-    }
-    pass->scene_percent = scale;
-    pass->measure_gpu = true;
-    uint64_t start = host_ticks_ns();
-    if (render_draw(&game->renderer, pass) != RENDER_OK)
-        return false;
-    const perf_render_t *stats = &game->renderer.stats;
-    if (game->previous_draw_ns) {
-        quality_frame_t frame = {
-            .cadence_ns = start - game->previous_draw_ns, .cpu_ns = host_ticks_ns() - start,
-            .gpu_ns = stats->gpu_ns, .gpu_fresh = stats->gpu_fresh,
-            .gpu_supported = stats->gpu_supported
-        };
-        quality_sample_frame(policy, frame);
-    }
-    game->previous_draw_ns = start;
     return true;
 }
 

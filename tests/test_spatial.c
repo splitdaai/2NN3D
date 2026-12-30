@@ -18,14 +18,14 @@ static bool test_spatial_queries(void);
 /* Compare every suffix against a direct scan, including odd leaf counts and empty slots. */
 static bool test_spatial_order(size_t count);
 
-/* Populate two moving spheres, a box and a trigger before padding the broad phase. */
-static bool test_spatial_setup(test_space_t *space, size_t count, bool fixed);
+/* Populate two spheres, a box and a trigger before padding the broad phase. */
+static bool test_spatial_setup(test_space_t *space, size_t count, bool fixed_box);
 
 /* Compare ordered event payloads and final poses without comparing struct padding. */
 static bool test_spatial_equal(const test_space_t *a, const test_space_t *b);
 
 /* A correction of either participant can create an overlap later this same pass. */
-static bool test_spatial_contacts(test_space_t *full, test_space_t *small, bool fixed);
+static bool test_spatial_contacts(test_space_t *full, test_space_t *small, bool fixed_box);
 
 /* Beyond the index capacity the last body must still collide and separate. */
 static bool test_spatial_overflow(test_space_t *space);
@@ -40,8 +40,10 @@ void test_spatial_run(void)
     test_space_t *spaces = calloc(2, sizeof(*spaces));
     if (!test_check(spaces != NULL, "allocate spatial differential scenarios"))
         return;
-    test_check(test_spatial_contacts(spaces, spaces + 1, true), "refit first participant");
-    test_check(test_spatial_contacts(spaces, spaces + 1, false), "refit second participant");
+    test_check(test_spatial_contacts(spaces, spaces + 1, true),
+               "refresh the first body's query after separation");
+    test_check(test_spatial_contacts(spaces, spaces + 1, false),
+               "refit the second body before another query reaches it");
     if (PHYSICS_MAX_BODIES > (size_t)TEST_INDEX_LIMIT && SCENE_MAX_NODES > (size_t)TEST_INDEX_LIMIT)
         test_check(test_spatial_overflow(spaces), "direct scan includes the first unindexed body");
     free(spaces);
@@ -104,19 +106,24 @@ static bool test_spatial_order(size_t count)
            spatial_next(&index, invalid, 0) == NN_NONE;
 }
 
-static bool test_spatial_setup(test_space_t *space, size_t count, bool fixed)
+static bool test_spatial_setup(test_space_t *space, size_t count, bool fixed_box)
 {
     scene_t *scene = &space->scene;
     if (scene_init(scene) != SCENE_OK || physics_init(&space->world, scene) != PHYSICS_OK)
         return false;
     space->world.gravity_mps2 = vec_zero();
-    const float centres[] = {0, 0.4f, fixed ? -1.2f : 1.6f, -0.8f};
+    /* Slot 0 hits 1 then reaches 2, or 0 pushes 2 into the path of 1's query.
+     * Both bodies in the second contact move, so missing a pass changes the final poses. */
+    const float fixed_box_m[] = {0, 0.4f, -1.2f, -0.8f};
+    const float fixed_sphere_m[] = {0, 1.6f, 0.4f, -0.8f};
+    const float *centres = fixed_box ? fixed_box_m : fixed_sphere_m;
+    size_t fixed_slot = fixed_box ? 1 : 0;
     for (size_t i = 0; i < count; ++i) {
         float x = i < TEST_NEAR ? centres[i] : (float)i * 10;
         physics_desc_t desc = {
             .shape = i == 1 ? PHYSICS_SHAPE_AABB : PHYSICS_SHAPE_SPHERE,
             .radius_m = 0.5f, .half_m = {0.5f, 0.5f, 0.5f},
-            .inverse_mass = i == (fixed ? 0 : 1) ? 1 : 0, .trigger = i == 3
+            .inverse_mass = i < 3 && i != fixed_slot ? 1 : 0, .trigger = i == 3
         };
         size_t slot = NN_NONE;
         if (!test_add_root(scene, &desc.node, vec_make(x, 0, 0)) ||
@@ -148,14 +155,15 @@ static bool test_spatial_equal(const test_space_t *a, const test_space_t *b)
     return true;
 }
 
-static bool test_spatial_contacts(test_space_t *full, test_space_t *small, bool fixed)
+static bool test_spatial_contacts(test_space_t *full, test_space_t *small, bool fixed_box)
 {
     size_t count = PHYSICS_MAX_BODIES;
     if (count > TEST_INDEX_LIMIT)
         count = TEST_INDEX_LIMIT;
     if (count > SCENE_MAX_NODES)
         count = SCENE_MAX_NODES;
-    if (!test_spatial_setup(full, count, fixed) || !test_spatial_setup(small, TEST_NEAR, fixed))
+    if (!test_spatial_setup(full, count, fixed_box) ||
+        !test_spatial_setup(small, TEST_NEAR, fixed_box))
         return false;
     size_t tests = 0;
     for (size_t i = 0; i < 3; ++i) {

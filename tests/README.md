@@ -71,6 +71,9 @@ at its new position. It doubles the geometry depth at fixed projected size to ch
 history rejection, samples partial coverage on a subpixel edge, and verifies fresh
 frames after a cut, camera replacement, failed draw and resize. A 75% scene passes
 through FXAA and post-processing at full output size. A 50% scene returns to MSAA.
+Two sky probes check daylight ray directions at full and half resolution. Adaptive
+draws verify that target replacement, pauses, stage profiling and cuts clear timing
+evidence, including a pending GPU query from the resize.
 
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
@@ -299,6 +302,11 @@ ctest --test-dir build-spatial -R '^nn3d_core_test$' --output-on-failure
 
 ## Fixed-step replay
 
+`nn3d_jobs_test` compares nine independent flight paths against serial gate crossing times,
+then compares physics worlds against serial replay hashes and event order at every tick.
+It also checks shared scene rejection, bounded batches, failure order, reentrancy and
+worker shutdown. Run with `-DNN3D_JOB_THREADS=OFF` to check the serial fallback.
+
 `nn3d_compare_runs_test` checks the [comparison tool](../docs/run-comparison.md) on synthetic
 records without a display. The native `rover_duplicate_actions_test` rejects duplicate IDs
 before opening a window. The GPU test `rover_compare_test` records the actual pair.
@@ -369,10 +377,6 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The pilot, course, windsock and network session checks run headless, including under Node in a WebAssembly
   build. They use the game's flight controls, [route](../examples/spaceship/assets/route.txt)
   and wind response.
-- The launch planner evaluates nine steering choices and checks the fastest first split
-  on the shipped route. The engine's `nn3d_jobs_test` compares independent physics worlds
-  with serial replay hashes and event order on every tick. It also checks rejection
-  of shared scenes, bounded batches, failed callbacks, reentrancy and worker shutdown.
 - The native audio check plays the camera cue through SDL's dummy driver.
 - The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
@@ -503,3 +507,24 @@ It checks that restoration fires no bound action, exercises failed writes, faile
 readback and denied storage, and verifies that malformed, reserved, duplicate,
 newer and oversized preferences survive a camera change, including when a second
 tab writes an incompatible value during play.
+
+## WebGPU instance comparison
+
+Build the optional test with Emscripten and run it with Python Playwright and a
+WebGPU-capable Chrome. The test loads the [hull mesh](../examples/spaceship/assets/meshes/hull.obj)
+directly. Neither example needs to be built.
+
+```sh
+emcmake cmake -S . -B build-web -DNN3D_BUILD_TESTS=ON -DNN3D_BUILD_EXAMPLES=OFF
+cmake --build build-web --target formation
+python3 -B tests/gpu/web_instances.py build-web/tests/gpu
+```
+
+The test compares every RGBA pixel and the ordered visible instance IDs for 18 views,
+including a resize, a coplanar leader and an empty view. It also denies the adapter request
+to verify WebGL 2 fallback. If rasterization differs across drivers, inspect the differing
+pixels before comparing speed.
+
+For manual inspection, serve the same directory on localhost and open
+`formation.html` for WebGL 2 or `formation.html?webgpu` to request WebGPU.
+Pan the camera and toggle the leader to expose the instance below it.

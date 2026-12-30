@@ -199,8 +199,12 @@ from the simulation and rebuilding interpolated poses and their descendants. The
 To place distant objects, keep absolute metres in double-precision `scene_point_t`
 values. `scene_to_local` subtracts the origin before converting to a float vector.
 `scene_to_absolute` converts back. Call `scene_rebase` between steps to move the origin,
-shift all roots and previous positions together, and rebuild world matrices. Preserve
-absolute positions for distant objects that may lose precision in local floats. Keep
+shift all roots and previous positions together, and rebuild world matrices.
+For a moving target, `scene_center_xz` returns its local coordinates and snaps the
+horizontal origin to the nearest grid point when the target is more than a cell away
+on either axis. It preserves the vertical origin.
+
+Preserve absolute positions for distant objects that may lose precision in local floats. Keep
 other systems such as lights and collision geometry in the same local frame. A fixed
 heightfield expects its terrain node at the origin, so use a separate display graph
 if simulation terrain cannot move.
@@ -334,9 +338,11 @@ Use [crowd.h](include/nn3d/crowd.h) for many copies of one opaque skinned mesh
 playing the same loop at different phases. The [Rover flags](examples/rover/pennant.c)
 show the upload and playback lifecycle.
 
-1. Sample a full loop at evenly spaced times, excluding the repeated endpoint.
-   Write the skin matrices from `anim_build_palette` in frame order with one matrix
-   per joint. With the graphics context current, call `crowd_create` on a null handle.
+1. Call `anim_bake_loop(clip, samples, out)` once for a positive-duration clip with
+   the mesh's joint order. Supply one local pose and one model matrix per joint as
+   scratch space. The engine writes `samples * clip->skeleton.count` skin matrices
+   to `out.skin` at even intervals, excluding the repeated endpoint. Pass this array
+   and its matrix count to `crowd_create` on a null handle with the graphics context current.
    The RGBA32F texture uses four texels per joint and one row per sample, or 64 bytes
    per joint per frame. Both dimensions must fit the device texture limit.
    The CPU array can be released immediately.
@@ -413,10 +419,11 @@ fall back to direct scans. `world.report.pair_tests` counts actual solid pair
 tests. The scratch array uses 48 bytes per configured slot, capped at 12 KiB.
 Trigger events and isolated player replay still use their original scans.
 
-For a large opaque surface, set `render_pass_t.occluder` to a
-[draw_occluder_t](include/nn3d/draw_queue.h) with the current scene reference,
-immutable VAO and three local vertices of one actual triangle in index order.
-Refresh the face if you replace its mesh. The main view skips a rigid colour
+For a large opaque surface, call [draw_capture_occluder](include/nn3d/draw_queue.h)
+after uploading its mesh. Pass the same CPU mesh and a zero-based triangle index.
+The function copies that face so you can release the CPU arrays. Set its `node`
+with `scene_capture_ref` after placement and pass the face to `render_pass_t.occluder`.
+Capture it again if you replace the mesh. The main view skips a rigid colour
 draw only when its entire bound projects inside and behind that face. A clipped
 face disables the test. Shadow casters and main-view detail requests stay intact.
 Reflected views skip the occlusion test. A fully hidden mirror can skip capture

@@ -16,6 +16,9 @@ static const float ANIM_EPS = 1e-5f;
 /* Check distinct palette outputs including parent propagation. */
 static void test_anim_bind(anim_skeleton_t skeleton);
 
+/* Check the frame stride, parent motion, inverse bind and open end of the loop. */
+static void test_anim_bake(anim_skeleton_t skeleton);
+
 /* Test clamp, loop, STEP, LINEAR and extraction through wrap. */
 static void test_anim_clip(anim_skeleton_t skeleton);
 
@@ -87,6 +90,7 @@ void test_animation_run(void)
                     "skeleton init"))
         return;
     test_anim_bind(skeleton);
+    test_anim_bake(skeleton);
     test_anim_clip(skeleton);
     test_anim_scaled_bind();
     test_anim_fixed(skeleton);
@@ -113,6 +117,44 @@ static void test_anim_bind(anim_skeleton_t skeleton)
     test_check(anim_build_palette(skeleton, alias, pose) == ANIM_ERR_ARG, "aliased palette");
     target.capacity = 1;
     test_check(anim_build_palette(skeleton, target, pose) == ANIM_ERR_LIMIT, "short palette");
+}
+
+static void test_anim_bake(anim_skeleton_t skeleton)
+{
+    enum { FRAMES = 4, MATRICES = FRAMES * ANIM_TEST_JOINTS };
+    float times[] = {0, 2};
+    anim_value_t move[] = {{.vector = {0, 0, 0}}, {.vector = {8, 0, 0}}};
+    anim_value_t rise[] = {{.vector = {0, 1, 0}}, {.vector = {0, 5, 0}}};
+    anim_channel_t channels[] = {
+        {0, ANIM_TRANSLATION, ANIM_LINEAR, times, move, 2},
+        {1, ANIM_TRANSLATION, ANIM_LINEAR, times, rise, 2}
+    };
+    anim_clip_t clip = {0};
+    anim_local_t local[ANIM_TEST_JOINTS];
+    mat4_t model[ANIM_TEST_JOINTS], skin[MATRICES] = {0};
+    anim_bake_t out = {local, model, ANIM_TEST_JOINTS, skin, MATRICES};
+    if (!test_check(anim_clip_init(&clip, skeleton, channels, 2) == ANIM_OK &&
+                    anim_bake_loop(&clip, FRAMES, out) == ANIM_OK, "bake moving pair"))
+        return;
+    for (size_t i = 0; i < FRAMES; ++i) {
+        const mat4_t *frame = skin + i * ANIM_TEST_JOINTS;
+        float x = 2 * (float)i;
+        test_check(test_near_vec(mat_translation(frame[0]), vec_make(x, 0, 0)) &&
+                   test_near_vec(mat_translation(frame[1]), vec_make(x, (float)i, 0)),
+                   "baked parent and child skin matrices");
+    }
+    out.matrix_capacity--;
+    skin[0] = mat_translate(vec_make(-1, 0, 0));
+    test_check(anim_bake_loop(&clip, FRAMES, out) == ANIM_ERR_LIMIT &&
+               mat_translation(skin[0]).x == -1, "short bake leaves matrices untouched");
+    out.matrix_capacity = SIZE_MAX;
+    test_check(anim_bake_loop(&clip, SIZE_MAX, out) == ANIM_ERR_LIMIT, "bake size overflow");
+    out.joint_capacity--;
+    test_check(anim_bake_loop(&clip, 1, out) == ANIM_ERR_LIMIT, "short bake scratch");
+    out.joint_capacity++;
+    test_check(anim_bake_loop(&clip, 0, out) == ANIM_ERR_ARG, "empty bake");
+    test_check(anim_clip_init(&clip, skeleton, NULL, 0) == ANIM_OK &&
+               anim_bake_loop(&clip, 1, out) == ANIM_ERR_ARG, "zero-duration loop");
 }
 
 static void test_anim_clip(anim_skeleton_t skeleton)

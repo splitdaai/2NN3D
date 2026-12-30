@@ -13,6 +13,13 @@ angles and banking follows the look rate through the frame's remaining steps. Ea
 reports the line it covered for course checks. Set `bounded` to rebound inside a
 `physics_volume_t`. Copy `flight_t` to save a checkpoint.
 
+To show look input between steps, keep a zeroed `flight_look_t` with the display state.
+Before each positive step, replace it with `flight_snapshot_look` of the controller.
+After scene interpolation, call `flight_present_look` on the displayed angles with the
+same alpha. Use those angles for both the model and camera. Interpolation starts from
+the preview when the step consumes the look, so the view stays continuous. Clear the
+snapshot when snapping to a new pose.
+
 For a course of checkpoints, read [gates](../../include/nn3d/gate.h) from text with
 `gate_read_file`. Each line gives a center and the direction to fly through it:
 

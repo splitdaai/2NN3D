@@ -6,6 +6,9 @@
 
 #include "nn3d/scene.h"
 
+/* Compute a relative position in double precision before any narrowing. */
+static scene_point_t scene_difference(scene_point_t point, scene_point_t origin);
+
 /* Reject nonfinite coordinates and overflow before conversion to local floats. */
 static bool scene_narrow(vec3_t *out, scene_point_t value);
 
@@ -22,11 +25,7 @@ scene_status_t scene_to_local(const scene_t *scene, vec3_t *out, scene_point_t a
 {
     if (!scene || !out)
         return SCENE_ERR_ARG;
-    scene_point_t local = {
-        absolute.x - scene->origin.x,
-        absolute.y - scene->origin.y,
-        absolute.z - scene->origin.z
-    };
+    scene_point_t local = scene_difference(absolute, scene->origin);
     return scene_narrow(out, local) ? SCENE_OK : SCENE_ERR_ARG;
 }
 
@@ -49,11 +48,7 @@ scene_status_t scene_rebase(scene_t *scene, scene_point_t origin)
 {
     if (!scene)
         return SCENE_ERR_ARG;
-    scene_point_t delta = {
-        scene->origin.x - origin.x,
-        scene->origin.y - origin.y,
-        scene->origin.z - origin.z
-    };
+    scene_point_t delta = scene_difference(scene->origin, origin);
     if (!isfinite(delta.x) || !isfinite(delta.y) || !isfinite(delta.z))
         return SCENE_ERR_ARG;
     /* Validate every root before committing any edits, without a graph-sized scratch copy. */
@@ -69,6 +64,31 @@ scene_status_t scene_rebase(scene_t *scene, scene_point_t origin)
     scene->origin = origin;
     scene_update(scene);
     return SCENE_OK;
+}
+
+scene_status_t scene_center_xz(scene_t *scene, vec3_t *out, scene_point_t absolute,
+                               double cell_m)
+{
+    if (!scene || !out || !isfinite(cell_m) || cell_m <= 0)
+        return SCENE_ERR_ARG;
+    scene_point_t origin = scene->origin;
+    scene_point_t offset = scene_difference(absolute, origin);
+    bool move = fabs(offset.x) > cell_m || fabs(offset.z) > cell_m;
+    if (move) {
+        origin.x = round(absolute.x / cell_m) * cell_m;
+        origin.z = round(absolute.z / cell_m) * cell_m;
+        offset = scene_difference(absolute, origin);
+    }
+    vec3_t local;
+    if (!scene_narrow(&local, offset) || (move && scene_rebase(scene, origin) != SCENE_OK))
+        return SCENE_ERR_ARG;
+    *out = local;
+    return SCENE_OK;
+}
+
+static scene_point_t scene_difference(scene_point_t point, scene_point_t origin)
+{
+    return (scene_point_t){point.x - origin.x, point.y - origin.y, point.z - origin.z};
 }
 
 static bool scene_narrow(vec3_t *out, scene_point_t value)

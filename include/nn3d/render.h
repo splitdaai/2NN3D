@@ -14,6 +14,7 @@
 #include "nn3d/perf.h"
 #include "nn3d/physics.h"
 #include "nn3d/planar.h"
+#include "nn3d/quality.h"
 #include "nn3d/render_samples.h"
 #include "nn3d/scatter.h"
 #include "nn3d/shader.h"
@@ -610,6 +611,13 @@ void render_post_deinit(render_post_t *post);
  * only. The destination depth buffer retains its previous contents. Depth testing and
  * back-face culling are enabled on return after the fullscreen draw. */
 render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass);
+
+/* Draw at the current tier's scene percentage, then update the initialized policy for
+ * the next frame. A zeroed policy draws unchanged. A budget enables CPU and GPU timing. Pauses,
+ * stage profiling, cuts, scene target replacements and failures interrupt sampling.
+ * Pass one policy per view. Returns render_draw errors or RENDER_ERR_ARG on NULL. */
+render_status_t render_draw_adaptive(renderer_t *renderer, const render_pass_t *pass,
+                                     quality_t *quality, bool paused);
 
 /* Finest (lowest) level requested for this reference across the views collected by the
  * last render_draw, before residency fallback. SCENE_MAX_LODS means no request, including
