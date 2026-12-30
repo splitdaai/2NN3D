@@ -64,18 +64,6 @@ on a nearby grid point. The ship, tail, gates and chase camera then draw in the
 same local coordinate frame. During ordinary flight the camera update alone can
 reuse every static gate transform.
 
-## Compare launch trajectories
-
-The headless planner uses the same flight controller and route. Each of nine steering
-choices gets up to two seconds at 120 Hz to cross the first gate. The planner compares
-their split times in input order. It requests two [background workers](../../src/platform/README.md#independent-jobs)
-and also runs with serial dispatch. The playable game does not link the planner.
-
-```sh
-cmake --build build --target spaceship_trajectories
-./build/examples/spaceship/spaceship_trajectories examples/spaceship/assets/route.txt
-```
-
 ## Compact web release
 
 From the project root, activate Emscripten and keep a native C compiler, CMake and
@@ -164,25 +152,3 @@ an interactive run to judge input latency and display interpolation.
 The [spec](inspect.json) sets per-tick limits on scene draws, triangles, binds,
 streamed bytes and HUD work. See the [report guide](../../docs/run-comparison.md#inspect-a-replay)
 for the timing breakdown and what the image check covers.
-
-## Formation viewer
-
-With the Emscripten configuration above, build the optional instance viewer and run
-its standalone browser check. The check requires Python Playwright, Chrome, WebGPU
-and `NN3D_BUILD_TESTS` enabled. The normal game remains on WebGL 2.
-
-```sh
-cmake --build build-web --target formation
-python3 -B tests/gpu/web_instances.py build-web/examples/spaceship
-python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web/examples/spaceship
-```
-
-Open the [WebGL 2 viewer](http://127.0.0.1:8000/formation.html) or request
-[WebGPU](http://127.0.0.1:8000/formation.html?webgpu). The page reports the active
-backend. Pan the camera and toggle the orange leader to expose the ship directly
-underneath. The viewer uses the same hull mesh, camera and instance data on both paths.
-
-The browser check compares every RGBA pixel, including after a resize and with an empty
-view. It reads back GPU-selected IDs in order and compares them to the CPU sphere test.
-It also denies the adapter request to exercise the fallback. A different driver may
-round edge pixels differently. Inspect any mismatch before judging performance.

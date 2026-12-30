@@ -80,6 +80,28 @@ bool flight_preview_look(const flight_t *flight, vec3_t *angles)
     return true;
 }
 
+flight_look_t flight_snapshot_look(const flight_t *flight)
+{
+    if (!flight)
+        return (flight_look_t){0};
+    const physics_kinematic_t *motion = &flight->state.motion;
+    vec3_t angles = {motion->pitch_rad, motion->yaw_rad, flight->state.roll_rad};
+    if (!flight_preview_look(flight, &angles))
+        return (flight_look_t){0};
+    return (flight_look_t){.start = quat_from_euler(angles), .active = true};
+}
+
+bool flight_present_look(const flight_t *flight, vec3_t *angles, flight_look_t look, float alpha)
+{
+    if (!flight || !angles || !(alpha >= 0 && alpha <= 1))
+        return false;
+    /* Start at the previewed look so the consuming step cannot pull the view back.
+     * Continue interpolating the turn and bank, then apply any newer input. */
+    if (look.active)
+        *angles = quat_euler(quat_nlerp(look.start, flight_rotation(&flight->state), alpha));
+    return flight_preview_look(flight, angles) || look.active;
+}
+
 flight_command_t flight_read(const flight_t *flight, const input_t *input, float frame_s)
 {
     flight_command_t command = {0};

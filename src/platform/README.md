@@ -17,8 +17,8 @@ shared memory, isolation headers or worker scripts.
 `jobs_run(pool, batch, &first_failed)` takes one synchronous batch. Each lane processes
 every Nth item, where N is one plus the worker count. The pool allocates nothing
 during dispatch. Give each index its own output and read the results in input order
-after the call. For example, the [flight planner](../../examples/spaceship/trajectories.c)
-shares a read-only route and records one split per candidate. Keep rendering, device input,
+after the call. The [job tests](../../tests/test_jobs.c) share a read-only course
+and record one split per flight. Keep rendering, device input,
 shared random state and graph lifetime changes on the owner thread. A failed item does
 not cancel the rest. On `JOBS_ERR_TASK`, the returned index is the earliest failure
 in input order. A second submission to a busy pool returns `JOBS_ERR_BUSY`.

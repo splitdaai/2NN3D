@@ -25,6 +25,9 @@ static bool course_load_route(spaceship_route_t *route);
 /* Load the CPU geometry of a source or compiled mesh. */
 static bool course_load_mesh(mesh_cpu_t *mesh, const char *relative);
 
+/* Load the first hull part from its source or compiled asset. */
+static bool course_body(mesh_cpu_t *body);
+
 /* Upload the borrowed body and any winglets. Keep partial GPU resources with course. */
 static bool course_upload_hull(spaceship_course_t *course, const mesh_cpu_t *body);
 
@@ -37,7 +40,7 @@ static bool course_add_gate(scene_t *scene, const spaceship_course_t *course, ga
 /* Create one visible root node with the supplied local transform and material. */
 static bool course_add_mesh(scene_t *scene, size_t *node, const course_mesh_t *part);
 
-bool spaceship_course_init(spaceship_course_t *course)
+bool spaceship_course_init(spaceship_course_t *course, draw_occluder_t *face)
 {
     static const uint8_t rgba[TEXTURE_CHANNELS] = {UINT8_MAX, UINT8_MAX, UINT8_MAX, UINT8_MAX};
     assert(course);
@@ -48,7 +51,8 @@ bool spaceship_course_init(spaceship_course_t *course)
         return false;
     mesh_cpu_t body = {0};
     mesh_cpu_t rail = {0};
-    bool uploaded = spaceship_course_body(&body) && course_upload_hull(course, &body) &&
+    bool uploaded = course_body(&body) && course_upload_hull(course, &body) &&
+                    (!face || draw_capture_occluder(face, course->hull, &body, 0) == DRAW_OK) &&
                     course_load_mesh(&rail, "assets/meshes/rail.obj") &&
                     mesh_upload(&course->rail, &rail) == MESH_OK &&
                     course_build_gate(course, &rail);
@@ -57,7 +61,7 @@ bool spaceship_course_init(spaceship_course_t *course)
     return uploaded;
 }
 
-bool spaceship_course_body(mesh_cpu_t *body)
+static bool course_body(mesh_cpu_t *body)
 {
     assert(body);
 #ifdef NN3D_COMPILED_ASSETS

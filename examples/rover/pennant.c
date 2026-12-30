@@ -228,14 +228,12 @@ pennant_status_t pennant_add_line(pennant_t *flag, const scene_t *scene, const t
         return PENNANT_ERR_ASSET;
     mat4_t atlas[PENNANT_SAMPLES * PENNANT_JOINTS], model[PENNANT_JOINTS];
     anim_local_t local[PENNANT_JOINTS];
-    anim_pose_t pose = {.items = local, .count = PENNANT_JOINTS};
-    for (size_t i = 0; i < PENNANT_SAMPLES; ++i) {
-        float t = clip->duration_s * (float)i / (float)PENNANT_SAMPLES;
-        anim_palette_t out = {model, atlas + i * PENNANT_JOINTS, PENNANT_JOINTS};
-        if (anim_sample(clip, pose, t, true) != ANIM_OK ||
-            anim_build_palette(clip->skeleton, out, local) != ANIM_OK)
-            return PENNANT_ERR_POSE;
-    }
+    anim_bake_t out = {
+        .local = local, .model = model, .joint_capacity = PENNANT_JOINTS,
+        .skin = atlas, .matrix_capacity = PENNANT_SAMPLES * PENNANT_JOINTS
+    };
+    if (anim_bake_loop(clip, PENNANT_SAMPLES, out) != ANIM_OK)
+        return PENNANT_ERR_POSE;
     crowd_actor_t line[PENNANT_LINE] = {0};
     for (size_t i = 0; i < PENNANT_LINE; ++i) {
         vec3_t p = flag->base;
@@ -246,7 +244,7 @@ pennant_status_t pennant_add_line(pennant_t *flag, const scene_t *scene, const t
         line[i].phase = (float)(i * PENNANT_SAMPLES) / (float)PENNANT_LINE;
     }
     crowd_desc_t desc = {.mesh = node->mesh, .albedo = node->texture,
-                         .matrices = atlas, .matrix_count = PENNANT_SAMPLES * PENNANT_JOINTS};
+                         .matrices = atlas, .matrix_count = out.matrix_capacity};
     crowd_t *group = NULL;
     if (crowd_create(&group, desc) != CROWD_OK ||
         crowd_set_actors(group, line, PENNANT_LINE) != CROWD_OK) {

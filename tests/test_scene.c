@@ -20,8 +20,14 @@ static void test_scene_changed(void);
 /* Reparent and fill holes after deleting a dirty leaf. Compare with a full refresh. */
 static void test_scene_changed_links(void);
 
+/* Compare the displayed child with exhaustive interpolation of the same graph. */
+static bool test_scene_view_matches(const scene_t *scene, scene_t *view, size_t child);
+
 /* Reuse matrices only when neither interpolation nor an ancestor changes them. */
 static void test_scene_changed_view(void);
+
+/* Stay put on the cell boundary and shift both horizontal axes only on a crossing. */
+static void test_scene_center(void);
 
 /* Keep fixed-step endpoints, affine manual roots, descendants and identities aligned. */
 static void test_scene_rebase(void);
@@ -73,6 +79,7 @@ void test_scene_run(void)
     test_scene_changed();
     test_scene_changed_links();
     test_scene_changed_view();
+    test_scene_center();
     test_scene_rebase();
     test_scene_rebase_errors();
     test_scene_reload();
@@ -472,11 +479,17 @@ static void test_scene_changed_links(void)
                     scene_add(&scene, &leaf, child) == SCENE_OK, "editable hierarchy"))
         return;
     scene_update(&scene);
-    scene_set_position(&scene, a, vec_make(5, 0, 0));
     if (!test_check(scene_set_parent(&scene, child, b) == SCENE_OK &&
-                    scene_remove(&scene, a) == SCENE_OK &&
                     scene_update_changed(&scene) == 2 &&
-                    mat_translation(scene.nodes[leaf].world).x == 2, "hole after reparenting"))
+                    mat_translation(scene.nodes[leaf].world).x == 2 &&
+                    scene_set_position(&scene, b, vec_make(3, 0, 0)) == SCENE_OK &&
+                    scene_update_changed(&scene) == 3 &&
+                    mat_translation(scene.nodes[leaf].world).x == 3,
+                    "a clean subtree follows its new parent"))
+        return;
+    scene_set_position(&scene, a, vec_make(5, 0, 0));
+    if (!test_check(scene_remove(&scene, a) == SCENE_OK && scene_update_changed(&scene) == 0,
+                    "a removed root drops out of the pending work"))
         return;
     size_t replacement = NN_NONE;
     if (!test_check(test_add_root(&scene, &replacement, vec_up()) && replacement == a &&
@@ -491,11 +504,19 @@ static void test_scene_changed_links(void)
                "tracked world matches exhaustive traversal");
 }
 
+static bool test_scene_view_matches(const scene_t *scene, scene_t *view, size_t child)
+{
+    static scene_t full;
+    return scene_interpolate_changed(scene, view, 0.25f) == SCENE_OK &&
+           scene_interpolate(scene, &full, 0.25f) == SCENE_OK &&
+           !memcmp(&view->nodes[child].world, &full.nodes[child].world, sizeof(mat4_t)) &&
+           scene_update_changed(view) == 0;
+}
+
 static void test_scene_changed_view(void)
 {
     static scene_t scene;
     static scene_t view;
-    static scene_t full;
     size_t root = NN_NONE;
     size_t child = NN_NONE;
     if (!test_check(scene_init(&scene) == SCENE_OK &&
@@ -509,11 +530,19 @@ static void test_scene_changed_view(void)
     for (size_t i = 0; i < 2; ++i) {
         if (i)
             scene_update_changed(&scene);
-        test_check(scene_interpolate_changed(&scene, &view, 0.25f) == SCENE_OK &&
-                   scene_interpolate(&scene, &full, 0.25f) == SCENE_OK &&
-                   !memcmp(&view.nodes[child].world, &full.nodes[child].world, sizeof(mat4_t)) &&
-                   scene_update_changed(&view) == 0, "pending or clean inherited interpolation");
+        test_check(test_scene_view_matches(&scene, &view, child),
+                   "pending or clean inherited interpolation");
     }
+    scene_snapshot(&scene);
+    test_check(scene_set_rotation(&scene, root, quat_identity()) == SCENE_OK &&
+               scene_update_changed(&scene) == 2 &&
+               test_scene_view_matches(&scene, &view, child),
+               "rotation alone changes both the simulation and interpolated subtree");
+    scene_snapshot(&scene);
+    test_check(scene_set_scale(&scene, root, vec_make(1, 3, 1)) == SCENE_OK &&
+               scene_update_changed(&scene) == 2 &&
+               test_scene_view_matches(&scene, &view, child),
+               "scale alone changes the interpolated subtree");
     nn_ref_t decoration = NN_REF_NONE;
     if (!test_check(scene_present_root(&view, &decoration, vec_zero()) == SCENE_OK &&
                     scene_set_position(&view, decoration.slot, vec_up()) == SCENE_OK,
@@ -521,6 +550,30 @@ static void test_scene_changed_view(void)
         return;
     test_check(scene_update_changed(&view) == 1 &&
                mat_translation(view.nodes[decoration.slot].world).y == 1, "move decoration");
+}
+
+static void test_scene_center(void)
+{
+    static scene_t scene;
+    const scene_point_t start = {8, 17, 0};
+    vec3_t local = {0};
+    size_t root = NN_NONE;
+    if (!test_check(scene_init(&scene) == SCENE_OK && scene_rebase(&scene, start) == SCENE_OK &&
+                    test_add_root(&scene, &root, vec_up()), "horizontal grid"))
+        return;
+    scene_point_t point = {16, 20, -8};
+    test_check(scene_center_xz(&scene, &local, point, 8) == SCENE_OK &&
+               vec_near(local, vec_make(8, 3, -8), 0) && scene_update_changed(&scene) == 1,
+               "boundary leaves the origin and pending transforms alone");
+    point = (scene_point_t){14, 20, -12.25};
+    test_check(scene_center_xz(&scene, &local, point, 8) == SCENE_OK &&
+               vec_near(local, vec_make(-2, 3, 3.75f), 0) && scene.origin.y == 17 &&
+               vec_near(mat_translation(scene.nodes[root].world), vec_make(-8, 1, 16), 0),
+               "crossing Z snaps both horizontal axes and preserves altitude");
+    point.x = 1e12 + 0.125;
+    test_check(scene_center_xz(&scene, &local, point, 8) == SCENE_OK &&
+               scene.origin.x == 1e12 && local.x == 0.125f,
+               "crossing X computes a sub-metre offset before narrowing");
 }
 
 static void test_scene_rebase(void)
@@ -579,6 +632,15 @@ static void test_scene_rebase_errors(void)
     test_check(scene_to_local(&scene, &out, (scene_point_t){.y = DBL_MAX}) == SCENE_ERR_ARG &&
                scene_to_local(&scene, &out, (scene_point_t){.z = NAN}) == SCENE_ERR_ARG &&
                out.y == 1 && out.z == 0, "invalid absolute input preserves output");
+    scene_point_t here = {0};
+    scene_point_t target = {.x = -FLT_MAX};
+    scene_point_t above = {8, DBL_MAX, 0};
+    test_check(scene_center_xz(&scene, &out, here, 0) == SCENE_ERR_ARG &&
+               scene_center_xz(&scene, &out, here, INFINITY) == SCENE_ERR_ARG &&
+               scene_center_xz(&scene, &out, target, 1) == SCENE_ERR_ARG &&
+               scene_center_xz(&scene, &out, above, 1) == SCENE_ERR_ARG &&
+               vec_near(out, vec_up(), 0) && !memcmp(&scene, &before, sizeof(scene)),
+               "invalid cell, rebase overflow and invalid height preserve output and scene");
     scene_set_local(&scene, last, (mat4_t){0});
     before = scene;
     test_check(scene_rebase(&scene, (scene_point_t){.y = 1}) == SCENE_ERR_ARG &&

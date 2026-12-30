@@ -260,6 +260,13 @@ scene_status_t scene_to_absolute(const scene_t *scene, scene_point_t *out, vec3_
  * External world-space data, including terrain, must use the same coordinate frame. */
 scene_status_t scene_rebase(scene_t *scene, scene_point_t origin);
 
+/* Convert an absolute point to local coordinates. Beyond one cell from the origin
+ * along X or Z, first rebase both horizontal axes to the nearest grid point. Keep
+ * the vertical origin. A nonpositive or nonfinite cell size, invalid coordinates
+ * or a failed rebase returns SCENE_ERR_ARG without changing the scene or output. */
+scene_status_t scene_center_xz(scene_t *scene, vec3_t *out, scene_point_t absolute,
+                               double cell_m);
+
 /* Saves live local transforms immediately before a fixed step. */
 scene_status_t scene_snapshot(scene_t *scene);
 

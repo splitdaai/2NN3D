@@ -159,6 +159,8 @@ static bool test_preview(void)
         !spaceship_view_present(&view, &course, &pilot, frame) ||
         scene_world_position(&view.display, &eye, view.camera.node.slot) != SCENE_OK ||
         fabsf(atan2f(eye.x, eye.z) + 0.2f) > 0.0001f ||
+        scene_euler(&view.display, &angles, course.ship) != SCENE_OK ||
+        fabsf(angles.y + 0.2f) > 0.0001f ||
         scene_euler(&view.scene, &angles, course.ship) != SCENE_OK || angles.y != 0 ||
         pilot.state.motion.yaw_rad != 0 || !flight.pending)
         return false;
@@ -170,6 +172,8 @@ static bool test_preview(void)
            spaceship_view_present(&view, &course, &pilot, frame) &&
            scene_world_position(&view.display, &next, view.camera.node.slot) == SCENE_OK &&
            vec_near(eye, next, 0.0001f) && !flight.pending &&
+           scene_euler(&view.display, &angles, course.ship) == SCENE_OK &&
+           fabsf(angles.y + 0.2f) < 0.0001f &&
            pilot.state.motion.yaw_rad == reference.state.motion.yaw_rad;
 }
 

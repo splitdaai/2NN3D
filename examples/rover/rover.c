@@ -182,9 +182,6 @@ static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass);
 /* Draw with the chosen scene quality. The drawable and HUD keep their native sizes. */
 static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass);
 
-/* Submit a completed measured scene to the controller and apply any pacing change. */
-static void rover_update_quality(rover_t *rover, uint64_t start_ns);
-
 /* Limit expensive effects for the current quality while retaining the requested settings. */
 static void rover_limit_quality(render_pass_t *pass, quality_level_t level);
 
@@ -599,11 +596,14 @@ static rover_status_t rover_apply_turf(rover_t *rover, render_pass_t *pass)
 static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
 {
     assert(rover && pass);
-    bool measure = rover->quality.budget_ns != 0 && !pass->measure_stages && !rover->pause.open;
-    rover_limit_quality(pass, rover->quality.level);
-    pass->measure_gpu = measure;
-    uint64_t start = measure ? host_ticks_ns() : 0;
-    render_status_t status = render_draw(&rover->renderer, pass);
+    static const char *const names[] = {
+        [QUALITY_HIGH] = "high", [QUALITY_BALANCED] = "balanced", [QUALITY_LOW] = "low"
+    };
+    uint64_t budget = rover->quality.budget_ns;
+    quality_level_t level = rover->quality.level;
+    rover_limit_quality(pass, level);
+    render_status_t status = render_draw_adaptive(&rover->renderer, pass, &rover->quality,
+                                                  rover->pause.open);
     if (status != RENDER_OK)
         return rover_report(ROVER_ERR_DRAW, "draw", (int)status);
     if (ROVER_STREAM_ENABLED && rover->pages) {
@@ -612,39 +612,13 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
         if (frame.status != MESH_OK)
             fprintf(stderr, "rover: using fallback for missing detail (%d)\n", (int)frame.status);
     }
-    if (measure)
-        rover_update_quality(rover, start);
-    else if (rover->quality_prev_ns) {
-        rover->quality_prev_ns = 0;
-        quality_interrupt(&rover->quality);
-    }
-    return ROVER_OK;
-}
-
-static void rover_update_quality(rover_t *rover, uint64_t start_ns)
-{
-    assert(rover && rover->quality.budget_ns);
-    static const char *const names[] = {
-        [QUALITY_HIGH] = "high", [QUALITY_BALANCED] = "balanced", [QUALITY_LOW] = "low"
-    };
-    const perf_render_t *stats = &rover->renderer.stats;
-    quality_frame_t frame = {
-        .cadence_ns = rover->quality_prev_ns ? start_ns - rover->quality_prev_ns : 0,
-        .cpu_ns = host_ticks_ns() - start_ns,
-        .gpu_ns = stats->gpu_ns,
-        .gpu_supported = stats->gpu_supported,
-        .gpu_fresh = stats->gpu_fresh
-    };
-    rover->quality_prev_ns = start_ns;
-    uint64_t budget = rover->quality.budget_ns;
-    quality_level_t level = rover->quality.level;
-    quality_level_t next = quality_sample_frame(&rover->quality, frame);
     if (rover->quality.budget_ns != budget) {
         window_set_frame_budget(rover->window, rover->quality.budget_ns);
         fprintf(stderr, "rover: adaptive target 60 Hz\n");
     }
-    if (next != level)
-        fprintf(stderr, "rover: adaptive quality %s\n", names[next]);
+    if (rover->quality.level != level)
+        fprintf(stderr, "rover: adaptive quality %s\n", names[rover->quality.level]);
+    return ROVER_OK;
 }
 
 static void rover_limit_quality(render_pass_t *pass, quality_level_t level)

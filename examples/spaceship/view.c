@@ -1,6 +1,4 @@
 /* Fixed-step scene poses and frame-by-frame chase view, shared by play and headless checks. */
-#include <math.h>
-
 #include "view.h"
 
 static const camera_flight_cfg_t FLIGHT_CAMERA = {
@@ -8,9 +6,6 @@ static const camera_flight_cfg_t FLIGHT_CAMERA = {
     .wide_arm = {.distance_m = 13, .height_m = 3.8f},
     .speed_s = 0.02f, .lead_m = 4, .look_height_m = 0.8f, .floor_m = 2
 };
-
-/* Place the view in a nearby cell while leaving pilot and route coordinates absolute. */
-static bool view_center(scene_t *scene, vec3_t *local, vec3_t position);
 
 /* Write the current hull and three connected bands in their local spaces. */
 static bool view_pose(scene_t *scene, const spaceship_course_t *course,
@@ -33,7 +28,7 @@ bool spaceship_view_snap(spaceship_view_t *view, const spaceship_course_t *cours
                          const spaceship_pilot_t *pilot)
 {
     view->previous_speed_mps = pilot->state.motion.speed_mps;
-    view->consumed_look = false;
+    view->look = (flight_look_t){0};
     if (!view_pose(&view->scene, course, &pilot->state))
         return false;
     scene_update_changed(&view->scene);
@@ -44,13 +39,7 @@ bool spaceship_view_step(spaceship_view_t *view, spaceship_course_t *course,
                          spaceship_pilot_t *pilot, flight_t *controller)
 {
     view->previous_speed_mps = pilot->state.motion.speed_mps;
-    /* Start rotation interpolation at the already previewed look, so consuming the
-     * drag cannot pull the camera back for a tick. Never edit a simulation endpoint. */
-    const physics_kinematic_t *motion = &pilot->state.motion;
-    vec3_t angles = {motion->pitch_rad, motion->yaw_rad, pilot->state.roll_rad};
-    view->consumed_look = flight_preview_look(controller, &angles);
-    if (view->consumed_look)
-        view->look_start = quat_from_euler(angles);
+    view->look = flight_snapshot_look(controller);
     return scene_snapshot(&view->scene) == SCENE_OK &&
            spaceship_tick(pilot, controller, &course->route.course, SHIP_CLOCK.step_s) &&
            spaceship_wind(&course->wind, &pilot->state, SHIP_CLOCK.step_s) &&
@@ -71,12 +60,7 @@ bool spaceship_view_present(spaceship_view_t *view, const spaceship_course_t *co
         scene_world_position(display, &target.position_m, course->ship) != SCENE_OK ||
         scene_euler(display, &target.euler_rad, course->ship) != SCENE_OK)
         return false;
-    if (view->consumed_look) {
-        quat_t end = flight_rotation(&pilot->state);
-        target.euler_rad = quat_euler(quat_nlerp(view->look_start, end, alpha));
-    }
-    bool preview = flight_preview_look(frame.controller, &target.euler_rad);
-    if (preview || view->consumed_look) {
+    if (flight_present_look(frame.controller, &target.euler_rad, view->look, alpha)) {
         quat_t pose = quat_from_euler(target.euler_rad);
         if (scene_set_rotation_immediate(display, course->ship, pose) != SCENE_OK)
             return false;
@@ -87,29 +71,16 @@ bool spaceship_view_present(spaceship_view_t *view, const spaceship_course_t *co
     return true;
 }
 
-static bool view_center(scene_t *scene, vec3_t *local, vec3_t position)
-{
-    static const double cell_m = 1024;
-    scene_point_t ship = {position.x, position.y, position.z};
-    if (scene_to_local(scene, local, ship) != SCENE_OK)
-        return false;
-    if (fabs(local->x) <= cell_m && fabs(local->z) <= cell_m)
-        return true;
-    /* Snap on a fixed grid only at crossings. Preserve the camera's vertical floor. */
-    scene_point_t origin = {
-        .x = round(ship.x / cell_m) * cell_m, .z = round(ship.z / cell_m) * cell_m
-    };
-    return scene_rebase(scene, origin) == SCENE_OK &&
-           scene_to_local(scene, local, ship) == SCENE_OK;
-}
-
 static bool view_pose(scene_t *scene, const spaceship_course_t *course,
                       const flight_state_t *state)
 {
     static const vec3_t anchor = {0, 0.1f, 1.25f};
     static const float cube_half = 0.5f;
+    static const double cell_m = 1024;
+    vec3_t position = state->motion.position;
+    scene_point_t ship = {position.x, position.y, position.z};
     vec3_t local;
-    if (!view_center(scene, &local, state->motion.position) ||
+    if (scene_center_xz(scene, &local, ship, cell_m) != SCENE_OK ||
         scene_set_position(scene, course->ship, local) != SCENE_OK ||
         scene_set_rotation(scene, course->ship, flight_rotation(state)) != SCENE_OK)
         return false;

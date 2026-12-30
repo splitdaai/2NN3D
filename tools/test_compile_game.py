@@ -56,7 +56,7 @@ def verify(reader, test, folder):
     build = folder / "build"
     build.mkdir()
     (build / "assets").symlink_to(assets, target_is_directory=True)
-    for bad in (game, assets, build):
+    for bad in (game, assets, build, folder):
         try:
             output_paths(game, bad, ["kept"])
         except ValueError:
@@ -68,6 +68,40 @@ def verify(reader, test, folder):
     assert (build / "output").read_bytes() == b"compiled"
 
 
+def verify_external(folder):
+    """Build a game outside the checkout with an executable distinct from its directory."""
+    game = folder / "External Game"
+    build = folder / "Web Output"
+    (game / "assets").mkdir(parents=True)
+    (game / "assets" / "level.txt").write_bytes(b"level one")
+    (game / "assets" / "unused.txt").write_bytes(b"unused")
+    (game / "release.json").write_text(json.dumps({
+        "target": "pilot", "modules": [], "assets": {"level.txt": "copy"}
+    }))
+    (game / "CMakeLists.txt").write_text("""\
+if(NOT TARGET nn3d_main)
+    message(FATAL_ERROR "Game would fetch a second engine")
+endif()
+add_executable(pilot game.c)
+nn3d_web_assets(pilot level.txt)
+""")
+    (game / "game.c").write_text("""\
+#ifndef NN3D_COMPILED_ASSETS
+#error Expected a release profile
+#endif
+int main(void) { return 0; }
+""")
+    run([sys.executable, "-B", ROOT / "tools" / "compile_game.py", game.name,
+         "--build", build.name], cwd=folder, check=True)
+    assert (build / "web/game/pilot.data").read_bytes() == b"level one"
+    sizes = json.loads((build / "sizes.json").read_text())
+    assert sizes["game"] == "pilot" and sizes["assets"] == {"level.txt": 9}
+    assert set(sizes["files"]) == {"pilot.html", "pilot.js", "pilot.wasm", "pilot.data"}
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
-        verify(sys.argv[1], sys.argv[2], Path(tmp))
+        if sys.argv[1:] == ["--web"]:
+            verify_external(Path(tmp))
+        else:
+            verify(sys.argv[1], sys.argv[2], Path(tmp))

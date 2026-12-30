@@ -55,3 +55,24 @@ else()
     set_tests_properties(nn3d_gpu_test PROPERTIES LABELS gpu
         WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
 endif()
+
+# Exercise GPU selection and the WebGL 2 fallback on the same mesh and views.
+if(EMSCRIPTEN)
+    set(hull "${PROJECT_SOURCE_DIR}/examples/spaceship/assets/meshes/hull.obj")
+    add_executable(formation EXCLUDE_FROM_ALL formation.c web_instances.c)
+    target_link_libraries(formation PRIVATE nn3d_web_instances)
+    target_compile_options(formation PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+    set_target_properties(formation PROPERTIES SUFFIX ".mjs")
+    set(formation_files "${CMAKE_CURRENT_SOURCE_DIR}/formation.html"
+        "${PROJECT_SOURCE_DIR}/src/gfx/web_instances.mjs"
+        "${PROJECT_SOURCE_DIR}/src/gfx/web_instances.wgsl")
+    set_property(TARGET formation APPEND PROPERTY LINK_DEPENDS "${hull}" ${formation_files})
+    set(formation_exports "_formation_init,_formation_draw,_formation_leader,_formation_deinit")
+    target_link_options(formation PRIVATE
+        --no-entry -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web
+        "-sEXPORTED_FUNCTIONS=${formation_exports},_formation_check,_formation_visible"
+        "--preload-file=${hull}@/hull.obj")
+    add_custom_command(TARGET formation POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${formation_files}
+                "$<TARGET_FILE_DIR:formation>" VERBATIM)
+endif()

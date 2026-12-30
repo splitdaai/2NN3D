@@ -489,6 +489,12 @@ static void test_quality_invalid_config(void)
     test_check(quality_init(&quality, bad) == QUALITY_ERR_ARG, "missing cadence percentage");
     bad.cadence_miss_percent = TEST_INVALID_PERCENT;
     test_check(quality_init(&quality, bad) == QUALITY_ERR_ARG, "excess cadence percentage");
+    bad = test_fallback_budget;
+    bad.scene_percent[QUALITY_LOW] = 49;
+    test_check(quality_init(&quality, bad) == QUALITY_ERR_ARG, "invalid future low scene scale");
+    bad.scene_percent[QUALITY_LOW] = 50;
+    bad.scene_percent[QUALITY_HIGH] = 101;
+    test_check(quality_init(&quality, bad) == QUALITY_ERR_ARG, "invalid starting scene scale");
     test_check(quality.budget_ns == TEST_TARGET_NS && quality.cfg.cadence_miss_percent == 75,
                "a rejected config leaves the policy unchanged");
 }

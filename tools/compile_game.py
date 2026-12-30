@@ -15,8 +15,11 @@ MODULES = ("gltf", "instances")
 
 def profile(directory):
     config = json.loads((directory / "release.json").read_text())
-    if set(config) != {"modules", "assets"} or not isinstance(config["modules"], list):
+    if set(config) - {"target"} != {"modules", "assets"} or not isinstance(config["modules"], list):
         raise ValueError("expected modules and assets")
+    target = config.get("target", directory.name)
+    if not isinstance(target, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", target):
+        raise ValueError("specify a valid executable target in release.json")
     if any(m not in MODULES for m in config["modules"]):
         raise ValueError("unknown module")
     if not config["assets"] or not isinstance(config["assets"], dict):
@@ -45,8 +48,9 @@ def host_reader(build):
 def output_paths(directory, build, names):
     """Resolve the complete write set before touching sources or starting a build."""
     build = build.resolve()
-    if directory.resolve() in (build, *build.parents):
-        raise ValueError("choose a separate build directory outside the game")
+    directory = directory.resolve()
+    if directory == build or directory in build.parents or build in directory.parents:
+        raise ValueError("choose separate game and build directories")
     for name in ("host", "web", "assets", "sizes.json", *("assets/" + n for n in names)):
         path = build
         for part in Path(name).parts:
@@ -67,13 +71,17 @@ def publish(path, data):
         temp.replace(path)
 
 
-def compile_game(target, build, reader):
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+", target):
-        raise ValueError("invalid game directory")
-    directory = ROOT / "examples" / target
+def compile_game(game, build, reader):
+    example = (re.fullmatch(r"[a-zA-Z0-9_-]+", str(game))
+               and (ROOT / "examples" / game / "CMakeLists.txt").is_file())
+    directory = ROOT / "examples" / game if example else Path(game).resolve()
+    if not (directory / "CMakeLists.txt").is_file():
+        raise ValueError(f"missing CMakeLists.txt in {directory}")
     config = profile(directory)
+    target = config.get("target", directory.name)
     build = output_paths(directory, build, config["assets"])
-    reader = reader or host_reader(build)
+    if reader is None and any(kind != "copy" for kind in config["assets"].values()):
+        reader = host_reader(build)
     stage = build / "assets"
     sizes = {}
     for name, kind in sorted(config["assets"].items()):
@@ -85,10 +93,10 @@ def compile_game(target, build, reader):
              for m in MODULES]
     run(["emcmake", "cmake", "-S", ROOT, "-B", web, "-DCMAKE_BUILD_TYPE=MinSizeRel",
          "-DCMAKE_C_FLAGS_MINSIZEREL=-Oz -flto -DNDEBUG", "-DNN3D_BUILD_TESTS=OFF",
-         "-DNN3D_WEB_TARGET=" + target, "-DNN3D_GAME_STAGE=" + str(stage),
+         f"-DNN3D_WEB_TARGET={game if example else directory}", f"-DNN3D_GAME_STAGE={stage}",
          "-DNN3D_GAME_ASSETS=" + ";".join(sizes), *flags], check=True)
     run(["cmake", "--build", web, "--target", target], check=True)
-    output = web / "examples" / target
+    output = web / "examples" / game if example else web / "game"
     files = {}
     for ext in ("html", "js", "wasm", "data"):
         file = output / f"{target}.{ext}"
@@ -103,7 +111,7 @@ def compile_game(target, build, reader):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("game", help="example directory containing release.json")
+    cli.add_argument("game", help="game directory containing release.json or an example name")
     cli.add_argument("--build", required=True, type=Path, help="dedicated output directory")
     cli.add_argument("--reader", type=Path, help="reuse a native nn3d_asset_source executable")
     args = cli.parse_args()

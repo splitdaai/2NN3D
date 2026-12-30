@@ -232,6 +232,32 @@ anim_status_t anim_build_palette(anim_skeleton_t skeleton, anim_palette_t out,
     return ANIM_OK;
 }
 
+anim_status_t anim_bake_loop(const anim_clip_t *clip, size_t samples, anim_bake_t out)
+{
+    if (!clip || !clip->skeleton.joints || !clip->skeleton.count || !clip->channels ||
+        !clip->count || !isfinite(clip->duration_s) || clip->duration_s <= 0 || !samples ||
+        !out.local || !out.model || !out.skin || out.model == out.skin)
+        return ANIM_ERR_ARG;
+    size_t joints = clip->skeleton.count;
+    if (joints > out.joint_capacity || samples > out.matrix_capacity / joints ||
+        samples > SIZE_MAX / sizeof(*out.skin) / joints)
+        return ANIM_ERR_LIMIT;
+    anim_pose_t pose = {.items = out.local, .count = joints};
+    for (size_t i = 0; i < samples; ++i) {
+        /* Match float key times without rounding the last sample onto the loop seam. */
+        double time = (double)clip->duration_s * (double)i / (double)samples;
+        float key = (float)time;
+        anim_status_t status = anim_sample(clip, pose, key < clip->duration_s ? key : time, true);
+        if (status != ANIM_OK)
+            return status;
+        anim_palette_t palette = {out.model, out.skin + i * joints, joints};
+        status = anim_build_palette(clip->skeleton, palette, out.local);
+        if (status != ANIM_OK)
+            return status;
+    }
+    return ANIM_OK;
+}
+
 anim_status_t anim_normalize_weights(anim_weights_t *vertex, size_t joint_count)
 {
     if (vertex == NULL || joint_count == 0)

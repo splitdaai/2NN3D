@@ -114,7 +114,6 @@ typedef struct {
     bool lean_lod;
     float render_alpha;
     quality_t quality;
-    uint64_t quality_prev_ns; /* Start of the previous measured scene. */
     bool show_impacts;
     nn_ref_t gate_node; /* The preview owns this root and its trigger while enabled. */
     nn_ref_t gate_body;
