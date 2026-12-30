@@ -58,7 +58,7 @@ endif()
 
 # Exercise GPU selection and the WebGL 2 fallback on the same mesh and views.
 if(EMSCRIPTEN)
-    set(hull "${PROJECT_SOURCE_DIR}/examples/spaceship/assets/meshes/hull.obj")
+    set(hull "${CMAKE_CURRENT_SOURCE_DIR}/../assets/formation/hull.obj")
     add_executable(formation EXCLUDE_FROM_ALL formation.c web_instances.c)
     target_link_libraries(formation PRIVATE nn3d_web_instances)
     target_compile_options(formation PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)

@@ -15,8 +15,7 @@ Both parts use white so the local and remote pilots retain their blue and magent
 To colour just the wings, change the tint passed to their `render_parts_append` call.
 
 [hull.obj](meshes/hull.obj) holds the same triangles in the same order as one mesh for
-desktop preview, the WebGPU formation viewer and the compact package. Keep it in sync
-when editing either part.
+desktop preview and the compact package. Keep it in sync when editing either part.
 
 [rail.obj](meshes/rail.obj) is a cube scaled to form the gate rails and windsock bands.
 At load time the course batches eight rails into one mesh shared by the six gates.

@@ -178,6 +178,14 @@ jobs:
           test -s build-web-full/examples/rover/rover.html
           test -s build-web-full/examples/rover/rover.data
 
+      - name: Build the WebGPU instance comparison
+        run: |
+          source ./emsdk/emsdk_env.sh
+          cmake --build build-web-full --target formation --parallel
+          for ext in mjs wasm data html; do
+            test -s "build-web-full/tests/gpu/formation.$ext"
+          done
+
       - name: Build the optional DogeOS game host
         run: |
           source ./emsdk/emsdk_env.sh
