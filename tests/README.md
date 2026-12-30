@@ -511,8 +511,9 @@ tab writes an incompatible value during play.
 ## WebGPU instance comparison
 
 Build the optional test with Emscripten and run it with Python Playwright and a
-WebGPU-capable Chrome. The test loads the [hull mesh](../examples/spaceship/assets/meshes/hull.obj)
-directly. Neither example needs to be built.
+WebGPU-capable Chrome. The test uses a [fixed hull fixture](assets/formation/README.md).
+The wasm CI job builds the comparison. Run the pixel and ID checks locally
+with the commands below. Neither example needs to be built.
 
 ```sh
 emcmake cmake -S . -B build-web -DNN3D_BUILD_TESTS=ON -DNN3D_BUILD_EXAMPLES=OFF
