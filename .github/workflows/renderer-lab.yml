@@ -1,0 +1,43 @@
+name: Renderer regression lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      control:
+        description: Full commit ID of a trusted ancestor with the resident adapter API
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renderer-lab
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: >-
+      vars.NN3D_RENDERER_LAB == 'enabled' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: renderer-lab
+    runs-on: [self-hosted, nn3d-renderer-lab]
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare two committed engine revisions on one dedicated GPU
+        working-directory: tests/benchmark
+        shell: bash
+        env:
+          CONTROL: ${{ inputs.control }}
+        run: |
+          set -eu
+          [[ "$CONTROL" =~ ^[a-f0-9]{40}$ && "$CONTROL" != "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$CONTROL" "$GITHUB_SHA"
+          test -f "$NN3D_ORBIT_PACK"
+          npm ci --ignore-scripts --no-audit --no-fund
+          python3 -B regression_run.py "$CONTROL" --candidate "$GITHUB_SHA" \
+            --channel chrome --orbit "$NN3D_ORBIT_PACK" --out "$RUNNER_TEMP/renderer-results"

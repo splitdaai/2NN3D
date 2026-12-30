@@ -4,6 +4,7 @@ The default benchmark drives the Steel Cybertruck for 640 frames through Copper
 Wash. Prepare the [local drive](ORBIT.md) from a trusted Orbit Rush checkout
 at `ORBIT_DIR`. The extractor executes the game scripts. Keep the game,
 pack and images local. The five synthetic controls can run without game code.
+To compare two committed 2NN3D builds, use the [resident regression check](REGRESSION.md).
 
 Run from this directory. Use an active Emscripten SDK, a host C compiler, Git, tar, Node
 and Python with Playwright and Pillow. The reference run used Emscripten 7.0.5, Node 24,
