@@ -107,6 +107,7 @@ at launch. The HUD then shows the active mode and the scene's pixel dimensions.
 | --- | --- | --- |
 | `--adaptive` | `?render=adaptive` | Adjust scene resolution to the measured rendering load. |
 | `--temporal` | `?render=temporal` | Accumulate subpixel samples at full resolution. |
+| `--motion-vectors` | `?render=motion-vectors` | Also follow moving opaque meshes at full resolution. |
 | `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
 
 Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).

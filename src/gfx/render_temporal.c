@@ -1,7 +1,9 @@
 /* Depth-aware temporal accumulation in linear light, before tone mapping or HUD. */
 #include <assert.h>
+#include <string.h>
 
 #include "render_metrics.h"
+#include "render_motion.h"
 #include "render_post.h"
 #include "render_temporal.h"
 #include "render_units.h"
@@ -32,6 +34,9 @@ static const char TEMPORAL_FRAGMENT[] =
     "uniform highp sampler2D u_scene;\n"
     "uniform highp sampler2D u_depth;\n"
     "uniform highp sampler2D u_past;\n"
+    "#ifdef OBJECT_MOTION\n"
+    "uniform highp usampler2D u_velocity;\n"
+    "#endif\n"
     "uniform mat4 u_transform;\n"
     "uniform vec4 u_clip;\n"
     "uniform bool u_reuse;\n"
@@ -54,14 +59,28 @@ static const char TEMPORAL_FRAGMENT[] =
     "    if (!(code > 0.0 && code < 1.0)) return;\n"
     "    f_color.a = code;\n"
     "    if (!u_reuse) return;\n"
-    "    vec2 ray = (v_uv * 2.0 - 1.0) / u_clip.xy;\n"
-    "    vec4 old = u_transform * vec4(ray * z, -z, 1.0);\n"
-    "    if (old.w <= 0.0 || any(greaterThan(abs(old.xyz), vec3(old.w)))) return;\n"
-    "    vec2 uv = old.xy / old.w * 0.5 + 0.5;\n"
+    "    vec2 uv;\n"
+    "    float expected;\n"
+    "#ifdef OBJECT_MOTION\n"
+    "    highp uvec4 motion = textureLod(u_velocity, v_uv, 0.0);\n"
+    "    if (motion.w == 1u) return;\n"
+    "    if (motion.w == 2u) {\n"
+    "        uv = v_uv + vec2(motion.xy) * (2.0 / 65535.0) - 1.0;\n"
+    "        if (any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1)))) return;\n"
+    "        expected = float(motion.z) / 65535.0;\n"
+    "    } else\n"
+    "#endif\n"
+    "    {\n"
+    "        vec2 ray = (v_uv * 2.0 - 1.0) / u_clip.xy;\n"
+    "        vec4 old = u_transform * vec4(ray * z, -z, 1.0);\n"
+    "        if (old.w <= 0.0 || any(greaterThan(abs(old.xyz), vec3(old.w)))) return;\n"
+    "        uv = old.xy / old.w * 0.5 + 0.5;\n"
+    "        expected = encode_depth(old.w);\n"
+    "    }\n"
     "    ivec2 size = textureSize(u_past, 0);\n"
     "    ivec2 pixel = min(ivec2(uv * vec2(size)), size - 1);\n"
     "    float saved = texelFetch(u_past, pixel, 0).a;\n"
-    "    if (saved == 0.0 || abs(saved - encode_depth(old.w)) > 0.0025) return;\n"
+    "    if (saved == 0.0 || abs(saved - expected) > 0.0025) return;\n"
     "    vec3 past = textureLod(u_past, uv, 0.0).rgb;\n"
     "    vec3 a = textureLod(u_scene, v_uv + vec2(step_uv.x, 0.0), 0.0).rgb;\n"
     "    vec3 b = textureLod(u_scene, v_uv - vec2(step_uv.x, 0.0), 0.0).rgb;\n"
@@ -75,21 +94,33 @@ static const char TEMPORAL_FRAGMENT[] =
     "    f_color.rgb = mix(current, bounded, weight);\n"
     "}\n";
 
-render_status_t render_temporal_init(render_temporal_t *state)
+/* Link a resolve variant once, caching all locations in its own context. */
+static render_status_t render_temporal_link(render_post_t *resolve,
+                                             render_temporal_inputs_t *inputs,
+                                             const char *fragment);
+
+/* Bind a temporal input or detach it after sampling, without retaining a scene target. */
+static void render_temporal_texture(renderer_t *renderer, int32_t sampler, GLint unit,
+                                     GLuint texture);
+
+render_status_t render_temporal_init(render_temporal_t *state, bool vectors)
 {
     assert(state);
-    if (render_post_is_live(&state->resolve))
-        return RENDER_OK;
-    render_status_t status = render_post_init(&state->resolve, TEMPORAL_FRAGMENT);
+    render_status_t status = render_temporal_link(&state->resolve, &state->inputs,
+                                                  TEMPORAL_FRAGMENT);
+    if (status != RENDER_OK || !vectors)
+        return status;
+    status = render_motion_init(state);
     if (status != RENDER_OK)
         return status;
-    shader_t shader = state->resolve.shader;
-    state->depth = shader_uniform(shader, "u_depth");
-    state->past = shader_uniform(shader, "u_past");
-    state->transform = shader_uniform(shader, "u_transform");
-    state->clip = shader_uniform(shader, "u_clip");
-    state->reuse = shader_uniform(shader, "u_reuse");
-    return RENDER_OK;
+    render_motion_t *motion = state->motion;
+    if (render_post_is_live(&motion->resolve))
+        return RENDER_OK;
+    static const char prefix[] = "#define OBJECT_MOTION\n";
+    char source[sizeof(prefix) - 1 + sizeof(TEMPORAL_FRAGMENT)] = {0};
+    memcpy(source, prefix, sizeof(prefix) - 1);
+    memcpy(source + sizeof(prefix) - 1, TEMPORAL_FRAGMENT, sizeof(TEMPORAL_FRAGMENT));
+    return render_temporal_link(&motion->resolve, &motion->inputs, source);
 }
 
 mat4_t render_temporal_project(renderer_t *renderer, const render_pass_t *pass, mat4_t view,
@@ -110,6 +141,13 @@ mat4_t render_temporal_project(renderer_t *renderer, const render_pass_t *pass, 
     state->width_px = scene->width_px;
     state->height_px = scene->height_px;
     state->reproject = mat_mul(state->previous, world);
+    if (pass->motion_vectors) {
+        render_motion_t *motion = state->motion;
+        motion->previous = state->previous;
+        const float *shift = TEMPORAL_OFFSETS[state->phase];
+        motion->offset_x = shift[0] * 0.5f / (float)scene->width_px;
+        motion->offset_y = shift[1] * 0.5f / (float)scene->height_px;
+    }
     state->previous = mat_mul(projection, view);
     state->projection = projection;
     if (!state->used) {
@@ -131,23 +169,57 @@ uint32_t render_temporal_draw(renderer_t *renderer, uint32_t source)
     GLuint previous = state->history[1 - next].color;
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, output->framebuffer);
     glViewport(0, 0, output->width_px, output->height_px);
-    render_bind_program(renderer, state->resolve.shader);
-    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_NORMAL);
-    render_bind_texture(renderer, GL_TEXTURE_2D, renderer->scene_target.depth);
-    glUniform1i(state->depth, RENDER_UNIT_NORMAL);
-    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_DETAIL);
-    render_bind_texture(renderer, GL_TEXTURE_2D, previous);
-    glUniform1i(state->past, RENDER_UNIT_DETAIL);
-    glUniform1i(state->reuse, state->used);
+    const render_motion_t *motion = state->motion;
+    bool vectors = motion && motion->active;
+    const render_post_t *program = vectors ? &motion->resolve : &state->resolve;
+    const render_temporal_inputs_t *inputs = vectors ? &motion->inputs : &state->inputs;
+    render_bind_program(renderer, program->shader);
+    render_temporal_texture(renderer, inputs->depth, RENDER_UNIT_NORMAL,
+                            renderer->scene_target.depth);
+    render_temporal_texture(renderer, inputs->past, RENDER_UNIT_DETAIL, previous);
+    if (vectors)
+        render_temporal_texture(renderer, inputs->velocity, RENDER_UNIT_PACKED,
+                                motion->target.color);
+    glUniform1i(inputs->reuse, state->used);
     const float *m = state->projection.m;
-    glUniform4f(state->clip, m[TEMPORAL_XX], m[TEMPORAL_YY], m[TEMPORAL_ZZ], m[TEMPORAL_WZ]);
-    glUniformMatrix4fv(state->transform, 1, GL_FALSE, state->reproject.m);
-    render_post_draw_triangle(renderer, &state->resolve, source);
-    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_NORMAL);
-    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_DETAIL);
-    render_bind_texture(renderer, GL_TEXTURE_2D, 0);
+    glUniform4f(inputs->clip, m[TEMPORAL_XX], m[TEMPORAL_YY], m[TEMPORAL_ZZ], m[TEMPORAL_WZ]);
+    glUniformMatrix4fv(inputs->transform, 1, GL_FALSE, state->reproject.m);
+    render_post_draw_triangle(renderer, program, source);
+    render_temporal_texture(renderer, inputs->depth, RENDER_UNIT_NORMAL, 0);
+    render_temporal_texture(renderer, inputs->past, RENDER_UNIT_DETAIL, 0);
+    if (vectors)
+        render_temporal_texture(renderer, inputs->velocity, RENDER_UNIT_PACKED, 0);
     state->valid = true;
     state->phase = (state->phase + 1) % TEMPORAL_PHASES;
     return output->color;
+}
+
+static render_status_t render_temporal_link(render_post_t *resolve,
+                                             render_temporal_inputs_t *inputs,
+                                             const char *fragment)
+{
+    assert(resolve && inputs && fragment);
+    if (render_post_is_live(resolve))
+        return RENDER_OK;
+    render_status_t status = render_post_init(resolve, fragment);
+    if (status != RENDER_OK)
+        return status;
+    shader_t shader = resolve->shader;
+    inputs->depth = shader_uniform(shader, "u_depth");
+    inputs->past = shader_uniform(shader, "u_past");
+    inputs->transform = shader_uniform(shader, "u_transform");
+    inputs->clip = shader_uniform(shader, "u_clip");
+    inputs->reuse = shader_uniform(shader, "u_reuse");
+    inputs->velocity = shader_uniform(shader, "u_velocity");
+    return RENDER_OK;
+}
+
+static void render_temporal_texture(renderer_t *renderer, int32_t sampler, GLint unit,
+                                     GLuint texture)
+{
+    assert(renderer && unit >= 0);
+    glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
+    render_bind_texture(renderer, GL_TEXTURE_2D, texture);
+    if (texture)
+        glUniform1i(sampler, unit);
 }

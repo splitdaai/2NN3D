@@ -13,6 +13,7 @@
 #include "render_temporal.h"
 #include "render_aa.h"
 #include "render_metrics.h"
+#include "render_motion.h"
 #include "render_post.h"
 #include "render_units.h"
 
@@ -301,6 +302,7 @@ void render_output_deinit(renderer_t *renderer)
     render_aa_deinit(renderer);
     for (size_t i = 0; i < RENDER_HISTORY_TARGETS; i++)
         render_target_deinit(renderer, &renderer->temporal.history[i]);
+    render_motion_deinit(renderer);
     render_post_deinit(&renderer->temporal.resolve);
     renderer->temporal = (render_temporal_t){0};
     render_target_deinit(renderer, &renderer->planar.target);
@@ -752,6 +754,8 @@ static render_status_t render_history_fit(renderer_t *renderer, const render_pas
 {
     assert(renderer && pass);
     render_temporal_t *state = &renderer->temporal;
+    if (!pass->motion_vectors && state->motion)
+        render_motion_release(renderer);
     if (!pass->temporal) {
         if (state->history[0].color) {
             for (size_t i = 0; i < RENDER_HISTORY_TARGETS; i++)
@@ -759,7 +763,9 @@ static render_status_t render_history_fit(renderer_t *renderer, const render_pas
         }
         return RENDER_OK;
     }
-    render_status_t status = render_temporal_init(state);
+    render_status_t status = render_temporal_init(state, pass->motion_vectors);
+    if (status == RENDER_OK && pass->motion_vectors)
+        status = render_motion_fit(renderer, pass->scene);
     bool floating = renderer->scene_target.floating;
     for (size_t i = 0; i < RENDER_HISTORY_TARGETS && status == RENDER_OK; ++i) {
         render_target_t *target = &state->history[i];

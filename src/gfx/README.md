@@ -47,8 +47,18 @@ Enable `temporal` independently for four-phase subpixel sampling. Keep `samples`
 because the resolve needs single-sample depth. FXAA can still follow it. The resolve
 reprojects the previous view in linear light before tone mapping. It rejects depth
 mismatches and out-of-view history, clamps colour against the current neighbourhood
-and borrows one pixel of neighbouring depth along silhouettes. It has no per-object
-motion vectors. Rapid motion at similar depths and translucent surfaces can leave trails.
+and borrows one pixel of neighbouring depth along silhouettes. By default it accounts
+only for camera movement.
+
+Set `pass.motion_vectors` together with `pass.temporal` to follow opaque rigid meshes
+through the history. A second pass uses the main scene depth to write screen-space
+displacement and prior depth for changed meshes. It uses the actual presentation poses,
+including interpolation and wind. Stationary meshes incur no additional draw. New slots,
+changed meshes and nodes returning after a gap reject old samples for the first frame.
+The pass uses one RGBA16UI texture (8 bytes per scene pixel), released on disable.
+Switching the mode restarts history. Skinned, cutout, blended and instanced draws retain
+camera-only reprojection. Transparent surfaces and disocclusion at similar depths can
+still leave trails. Use `--motion-vectors` in Spaceship to try it.
 
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable

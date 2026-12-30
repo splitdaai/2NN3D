@@ -1,4 +1,5 @@
 /* Measure linear history blending at a one-pixel edge and exercise lifetime changes. */
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,15 @@ enum {
     EDGE = CENTRE + GPU_HEIGHT / 6 - 1,
     TOLERANCE = 2
 };
+
+/* Follow an independently moving surface at a new depth. */
+static bool temporal_motion(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Reusing the same slot for a new node must reject matching history. */
+static bool temporal_replace(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Check storage lifetime across motion-only cuts, scale changes and mode switches. */
+static bool temporal_motion_lifetime(game_t *game, render_pass_t pass);
 
 /* A modest illumination change allows edge reuse but flat interiors clamp immediately. */
 static bool temporal_edge(game_t *game, gpu_quad_t *quad, render_pass_t pass);
@@ -48,6 +58,10 @@ gpu_status_t gpu_check_temporal(game_t *game)
         .scene = &quad->scene, .camera = &quad->camera, .force_rgba8 = true,
         .env = {.light_dir = {0, 0, -1}, .ambient = 0.2f, .exposure = 1, .tone = RENDER_TONE_NONE}
     };
+    if (status == GPU_OK && !temporal_motion(game, quad, pass)) {
+        fprintf(stderr, "FAIL rigid motion vectors or node replacement\n");
+        status = GPU_ERR_PICTURE;
+    }
     if (status == GPU_OK && !temporal_edge(game, quad, pass)) {
         fprintf(stderr, "FAIL temporal history blend or disocclusion\n");
         status = GPU_ERR_PICTURE;
@@ -67,6 +81,94 @@ gpu_status_t gpu_check_temporal(game_t *game)
     mesh_deinit(&quad->mesh);
     free(quad);
     return status;
+}
+
+static bool temporal_motion(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad);
+    renderer_t *renderer = &game->renderer;
+    pass.motion_vectors = true;
+    pass.temporal = false;
+    if (render_prepare(renderer, &pass) != RENDER_ERR_ARG ||
+        render_draw(renderer, &pass) != RENDER_ERR_ARG)
+        return false;
+    pass.temporal = true;
+    if (render_prepare(renderer, &pass) != RENDER_OK ||
+        gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK || renderer->temporal.used)
+        return false;
+    int original = game->baseline.pixels[EDGE][0];
+    uint64_t still = renderer->stats.draw_calls;
+    /* A six-pixel translation leaves the new edge over old sky. Doubling
+     * depth forces the resolve to use the prior object's depth as well. */
+    if (scene_set_scale(&quad->scene, quad->surface, vec_make(2, 2, 2)) != SCENE_OK ||
+        scene_set_position(&quad->scene, quad->surface, vec_make(0.4f, 0, 0)) != SCENE_OK)
+        return false;
+    scene_update(&quad->scene);
+    pass.env.ambient = 0.3f;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK ||
+        !renderer->temporal.used || renderer->stats.draw_calls != still + 1)
+        return false;
+    int current = game->candidate.pixels[CENTRE][0];
+    int edge = game->candidate.pixels[EDGE + 6][0];
+    if (!(original + TOLERANCE < edge && edge + TOLERANCE < current))
+        return false;
+    uint64_t moving_binds = renderer->stats.program_binds;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK ||
+        renderer->stats.draw_calls != still || renderer->stats.program_binds + 1 != moving_binds)
+        return false;
+    return temporal_replace(game, quad, pass) && temporal_motion_lifetime(game, pass);
+}
+
+static bool temporal_replace(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad);
+    scene_t *scene = &quad->scene;
+    size_t slot = quad->surface;
+    if (scene_remove(scene, slot) != SCENE_OK ||
+        scene_add(scene, &quad->surface, NN_NONE) != SCENE_OK || slot != quad->surface ||
+        scene_set_drawable(scene, slot, quad->mesh, game->white) != SCENE_OK ||
+        scene_set_position(scene, slot, vec_make(0.4f, 0, 0)) != SCENE_OK ||
+        scene_set_scale(scene, slot, vec_make(2, 2, 2)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    pass.env.ambient = 0.4f;
+    if (gpu_read_pass(&game->renderer, &game->candidate, &pass) != GPU_OK ||
+        !game->renderer.temporal.used)
+        return false;
+    int current = game->candidate.pixels[CENTRE][0];
+    if (abs(game->candidate.pixels[EDGE + 6][0] - current) > TOLERANCE)
+        return false;
+    if (scene_set_position(scene, slot, vec_zero()) != SCENE_OK ||
+        scene_set_scale(scene, slot, vec_make(1, 1, 1)) != SCENE_OK)
+        return false;
+    scene_update(scene);
+    return true;
+}
+
+static bool temporal_motion_lifetime(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.motion_vectors);
+    renderer_t *renderer = &game->renderer;
+    size_t live = renderer->target_objects;
+    pass.reset_history = true;
+    if (gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK || renderer->temporal.used)
+        return false;
+    pass.reset_history = false;
+    pass.scene_percent = 75;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || renderer->temporal.used ||
+        renderer->target_objects != live)
+        return false;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || !renderer->temporal.used)
+        return false;
+    pass.motion_vectors = false;
+    if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK || renderer->temporal.used ||
+        renderer->target_objects + 2 != live)
+        return false;
+    pass.motion_vectors = true;
+    pass.scene_percent = 0;
+    return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
+           !renderer->temporal.used && renderer->target_objects == live &&
+           !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
 }
 
 static bool temporal_edge(game_t *game, gpu_quad_t *quad, render_pass_t pass)

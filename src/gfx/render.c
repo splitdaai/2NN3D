@@ -17,6 +17,7 @@
 #include "render_instances.h"
 #include "render_material.h"
 #include "render_metrics.h"
+#include "render_motion.h"
 #include "render_planar.h"
 #include "render_post.h"
 #include "render_shadow.h"
@@ -373,7 +374,7 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
 {
     if (!renderer || !renderer->output.shader.program || !pass)
         return RENDER_ERR_ARG;
-    if (pass->temporal && pass->samples)
+    if ((pass->temporal && pass->samples) || (pass->motion_vectors && !pass->temporal))
         return RENDER_ERR_ARG;
 #ifdef NN3D_NO_INSTANCES
     if (pass->batch_count || pass->crowd_count)
@@ -381,7 +382,7 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
 #endif
     RENDER_TRY(render_prepare_view(renderer, pass, NULL));
     if (pass->temporal)
-        RENDER_TRY(render_temporal_init(&renderer->temporal));
+        RENDER_TRY(render_temporal_init(&renderer->temporal, pass->motion_vectors));
     if (pass->fxaa)
         RENDER_TRY(render_fxaa_prepare(renderer));
     if (pass->env.bloom_strength > 0 && renderer->float_supported && !pass->force_rgba8)
@@ -633,6 +634,8 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     }
 #endif
     render_scene(renderer, batch, view_proj, day);
+    if (!batch->capturing && pass->motion_vectors)
+        render_motion_draw(renderer, pass, view_proj);
     if (batch->capturing)
         glFrontFace(GL_CCW);
 }
@@ -953,7 +956,7 @@ static render_status_t render_validate(const render_pass_t *pass)
     if (pass->samples != 0 && pass->samples != RENDER_MSAA_2X &&
         pass->samples != RENDER_MSAA_4X)
         return RENDER_ERR_ARG;
-    if ((pass->samples && pass->temporal) ||
+    if ((pass->samples && pass->temporal) || (pass->motion_vectors && !pass->temporal) ||
         !quality_scene_pixels(pass->width_px, pass->scene_percent))
         return RENDER_ERR_ARG;
     if (!light_list_is_valid(pass->local_lights))
