@@ -6,7 +6,7 @@
 #include "nn3d/spatial.h"
 #include "test.h"
 
-enum { TEST_BOXES = 37, TEST_NEAR = 4 };
+enum { TEST_BOXES = 37, TEST_NEAR = 4, TEST_INDEX_LIMIT = 256 };
 typedef struct {
     scene_t scene;
     physics_world_t world;
@@ -27,6 +27,9 @@ static bool test_spatial_equal(const test_space_t *a, const test_space_t *b);
 /* A correction of either participant can create an overlap later this same pass. */
 static bool test_spatial_contacts(test_space_t *full, test_space_t *small, bool fixed);
 
+/* Beyond the index capacity the last body must still collide and separate. */
+static bool test_spatial_overflow(test_space_t *space);
+
 void test_spatial_run(void)
 {
     test_check(test_spatial_queries(), "a light and a swept segment query the same mesh bounds");
@@ -39,6 +42,8 @@ void test_spatial_run(void)
         return;
     test_check(test_spatial_contacts(spaces, spaces + 1, true), "refit first participant");
     test_check(test_spatial_contacts(spaces, spaces + 1, false), "refit second participant");
+    if (PHYSICS_MAX_BODIES > (size_t)TEST_INDEX_LIMIT && SCENE_MAX_NODES > (size_t)TEST_INDEX_LIMIT)
+        test_check(test_spatial_overflow(spaces), "direct scan includes the first unindexed body");
     free(spaces);
 }
 
@@ -146,8 +151,8 @@ static bool test_spatial_equal(const test_space_t *a, const test_space_t *b)
 static bool test_spatial_contacts(test_space_t *full, test_space_t *small, bool fixed)
 {
     size_t count = PHYSICS_MAX_BODIES;
-    if (count > 256)
-        count = 256;
+    if (count > TEST_INDEX_LIMIT)
+        count = TEST_INDEX_LIMIT;
     if (count > SCENE_MAX_NODES)
         count = SCENE_MAX_NODES;
     if (!test_spatial_setup(full, count, fixed) || !test_spatial_setup(small, TEST_NEAR, fixed))
@@ -162,4 +167,34 @@ static bool test_spatial_contacts(test_space_t *full, test_space_t *small, bool 
         tests += full->world.report.pair_tests;
     }
     return tests > 0;
+}
+
+static bool test_spatial_overflow(test_space_t *space)
+{
+    const size_t last = TEST_INDEX_LIMIT;
+    const float radius_m = 0.5f;
+    const float spacing_m = 2;
+    physics_world_t *world = &space->world;
+    scene_t *scene = &space->scene;
+    if (scene_init(scene) != SCENE_OK || physics_init(world, scene) != PHYSICS_OK)
+        return false;
+    world->gravity_mps2 = vec_zero();
+    /* Only the final sphere moves. It overlaps the first and misses every other sphere. */
+    for (size_t i = 0; i <= last; ++i) {
+        float x = i == last ? radius_m : -(float)i * spacing_m;
+        physics_desc_t desc = {
+            .shape = PHYSICS_SHAPE_SPHERE, .radius_m = radius_m, .inverse_mass = i == last ? 1 : 0
+        };
+        size_t slot = NN_NONE;
+        if (!test_add_root(scene, &desc.node, vec_make(x, 0, 0)) ||
+            physics_add(world, &slot, desc) != PHYSICS_OK || slot != i)
+            return false;
+    }
+    if (physics_step(world, NULL, 1) != PHYSICS_OK || world->report.count != 1)
+        return false;
+    const physics_event_t *hit = &world->report.events[0];
+    vec3_t after;
+    return !world->report.overflow && world->report.pair_tests >= last * (last + 1) / 2 &&
+           hit->kind == PHYSICS_CONTACT && hit->a.slot == 0 && hit->b.slot == last &&
+           scene_position(scene, &after, last) == SCENE_OK && after.x > radius_m;
 }

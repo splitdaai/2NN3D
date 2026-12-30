@@ -60,6 +60,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Test contact fallback beyond the 256-slot spatial index
+        run: |
+          cmake -S . -B build-spatial -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release \
+            -DNN3D_SCENE_MAX_NODES=257 -DNN3D_PHYSICS_MAX_BODIES=257 \
+            -DNN3D_PREDICTION_STATE_BYTES=320
+          cmake --build build-spatial --target nn3d_core_test nn3d_prediction_test --parallel
+          ctest --test-dir build-spatial --no-tests=error --output-on-failure \
+            -R '^nn3d_(core|prediction)_test$'
       - name: Build and test the headless configuration
         run: |
           cmake -S . -B build-headless -DNN3D_HEADLESS=ON

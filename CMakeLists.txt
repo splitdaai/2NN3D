@@ -40,6 +40,10 @@ endif()
 set(NN3D_SCENE_MAX_NODES 64 CACHE STRING "Scene node capacity")
 set(NN3D_PARTICLE_CAPACITY 16 CACHE STRING "Maximum particles per emitter")
 set(NN3D_PHYSICS_MAX_BODIES 32 CACHE STRING "Physics body capacity")
+set(NN3D_PREDICTION_STATE_BYTES 256 CACHE STRING "Local checkpoint bytes per prediction tick")
+if(NOT NN3D_PREDICTION_STATE_BYTES MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "NN3D_PREDICTION_STATE_BYTES must be a positive integer")
+endif()
 
 set(NN3D_WARNINGS -Wall -Wextra -Wconversion -Wshadow)
 if(NN3D_WERROR)
@@ -128,7 +132,8 @@ target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 target_compile_definitions(nn3d_core PUBLIC
     NN3D_PARTICLE_CAPACITY=${NN3D_PARTICLE_CAPACITY}
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
-    NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES})
+    NN3D_PHYSICS_MAX_BODIES=${NN3D_PHYSICS_MAX_BODIES}
+    NN3D_PREDICTION_STATE_BYTES=${NN3D_PREDICTION_STATE_BYTES})
 target_link_libraries(nn3d_core PUBLIC nn3d_stb m)
 if(NN3D_WITH_GLTF)
     add_library(nn3d_cgltf STATIC third_party/cgltf.c)

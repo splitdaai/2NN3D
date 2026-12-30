@@ -26,6 +26,9 @@ static const scene_detail_t TEST_QUEUE_LEVELS = {
 /* A triangle may remove only completely hidden colour draws from this view. */
 static void test_queue_occlusion(test_queue_fixture_t *fixture);
 
+/* Move only the eye, then hide and restore the face with both meshes stationary. */
+static void test_queue_occlusion_view(test_queue_fixture_t *fixture, draw_view_t view);
+
 /* Recollect after an edit and inspect the second mesh without losing its shadow. */
 static bool test_queue_mask(test_queue_fixture_t *fixture, draw_view_t view, bool expected);
 
@@ -961,6 +964,22 @@ static bool test_queue_mask(test_queue_fixture_t *fixture, draw_view_t view, boo
     return false;
 }
 
+static void test_queue_occlusion_view(test_queue_fixture_t *fixture, draw_view_t view)
+{
+    scene_t *scene = &fixture->scene;
+    test_check(test_queue_mask(fixture, view, false), "hidden colour still casts a shadow");
+    /* Parallax exposes the distant mesh while the whole face stays inside the frustum. */
+    view.view = mat_translate(vec_make(-1, 0, 0));
+    test_check(test_queue_mask(fixture, view, true), "camera motion reveals the target");
+    view.view = mat_identity();
+    test_check(test_queue_mask(fixture, view, false), "returning camera restores occlusion");
+    test_check(scene_set_visible(scene, 0, false) == SCENE_OK &&
+               test_queue_mask(fixture, view, true) && fixture->queue.count == 1,
+               "a hidden occluder neither masks nor casts");
+    test_check(scene_set_visible(scene, 0, true) == SCENE_OK &&
+               test_queue_mask(fixture, view, false), "showing the face restores occlusion");
+}
+
 static void test_queue_occlusion(test_queue_fixture_t *fixture)
 {
     scene_t *scene = &fixture->scene;
@@ -975,7 +994,7 @@ static void test_queue_occlusion(test_queue_fixture_t *fixture)
     view.shadows = true;
     view.width_px = view.height_px;
     view.occluder = &face;
-    test_check(test_queue_mask(fixture, view, false), "hidden colour still casts a shadow");
+    test_queue_occlusion_view(fixture, view);
     test_check(scene_set_position(scene, 1, vec_make(2, 0, -15)) == SCENE_OK &&
                test_queue_mask(fixture, view, true), "partly exposed bound remains visible");
     test_check(scene_set_position(scene, 1, vec_make(0, 0, -1)) == SCENE_OK &&
