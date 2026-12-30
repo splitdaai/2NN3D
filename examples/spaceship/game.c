@@ -465,9 +465,14 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
         return false;
     game->renderer_ready = true;
     render_pass_t features = {
-        .env = FLIGHT_LIGHT, .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0}
+        .env = FLIGHT_LIGHT,
+        .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0},
+        .temporal = game->temporal
     };
     if (render_prepare(&game->renderer, &features) != RENDER_OK)
+        return false;
+    if (game->self_test &&
+        render_post_is_live(&game->renderer.temporal.resolve) != game->temporal)
         return false;
 #ifndef __EMSCRIPTEN__
     if (game->preview && !flight_reload(game) && game->self_test)
