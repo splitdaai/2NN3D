@@ -129,6 +129,11 @@ Call `net_listen` to accept connections and `net_poll` to process events on the 
 
 When you include nn3d as a dependency, `NN3D_BUILD_EXAMPLES`, `NN3D_BUILD_TESTS`, and `NN3D_WERROR` default to `OFF`. Use `NN3D_SCENE_MAX_NODES` and `NN3D_PHYSICS_MAX_BODIES` to set the scene and physics capacities.
 
+A larger physics world adds trigger bits to each saved body. If a controller checkpoint
+outgrows the default 256 bytes, set `NN3D_PREDICTION_STATE_BYTES` to fit it and rebuild
+all consumers. This changes local history storage per tick and leaves wire commands unchanged.
+See the [257-body example](tests/README.md#spatial-queries).
+
 `nn3d_main` provides the entry point and calls `game_frame` once per frame on desktop and web. Define your game state and implement the four callbacks declared in [game.h](include/nn3d/game.h).
 
 ```c
@@ -413,8 +418,9 @@ For a large opaque surface, set `render_pass_t.occluder` to a
 immutable VAO and three local vertices of one actual triangle in index order.
 Refresh the face if you replace its mesh. The main view skips a rigid colour
 draw only when its entire bound projects inside and behind that face. A clipped
-face disables the test. Shadow casters, reflected views and detail requests are
-unchanged. Leave the pointer null to avoid the extra CPU work. See
+face disables the test. Shadow casters and main-view detail requests stay intact.
+Reflected views skip the occlusion test. A fully hidden mirror can skip capture
+and its own detail requests. Leave the pointer null to avoid the extra CPU work. See
 [Spaceship](examples/spaceship/README.md) for the opt-in hull example.
 
 ## Instanced ground cover

@@ -91,7 +91,7 @@ struct game {
     spaceship_course_t course;
     audio_sound_t *camera_cue;
     light_t *lamps;
-    size_t lamp_origin;
+    nn_ref_t lamp_origin;
     render_post_t grayscale;
     draw_occluder_t face;
     bool occlusion;
@@ -424,8 +424,11 @@ static bool flight_lamps(game_t *game)
     };
     assert(game && game->lamps);
     /* The route stays in simulation coordinates. Track any shift of the displayed roots. */
+    const scene_t *display = &game->view.display;
+    size_t origin = NN_NONE;
     vec3_t shift;
-    if (scene_world_position(&game->view.display, &shift, game->lamp_origin) != SCENE_OK)
+    if (scene_resolve_ref(display, &origin, game->lamp_origin) != SCENE_OK ||
+        scene_world_position(display, &shift, origin) != SCENE_OK)
         return false;
     for (size_t i = 0; i < SPACESHIP_GATE_COUNT; ++i) {
         vec3_t center = vec_add(game->course.route.records[i].center, shift);
@@ -554,7 +557,9 @@ static bool flight_scene(game_t *game, const windsock_t *saved)
     if (saved)
         game->course.wind = *saved;
     scene_t *scene = &game->view.scene;
-    return (!game->lamps || scene_add(scene, &game->lamp_origin, NN_NONE) == SCENE_OK) &&
+    size_t origin = NN_NONE;
+    return (!game->lamps || (scene_add(scene, &origin, NN_NONE) == SCENE_OK &&
+                             scene_capture_ref(scene, &game->lamp_origin, origin) == SCENE_OK)) &&
            (!game->occlusion ||
             scene_capture_ref(scene, &game->face.node, game->course.ship) == SCENE_OK) &&
            spaceship_view_snap(&game->view, &game->course, &game->pilot);

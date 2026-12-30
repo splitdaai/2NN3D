@@ -5,9 +5,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Local storage per prediction tick. All callers must use the same capacity. */
+#ifndef NN3D_PREDICTION_STATE_BYTES
+#define NN3D_PREDICTION_STATE_BYTES 256
+#endif
+
 enum {
     PREDICTION_WINDOW = 64,
-    PREDICTION_STATE_BYTES = 256,
+    PREDICTION_STATE_BYTES = NN3D_PREDICTION_STATE_BYTES,
     PREDICTION_USER_BYTES = 16,
     PREDICTION_AXIS_MAX = 32767,
     PREDICTION_PAIR_BYTES = 2,
