@@ -93,6 +93,7 @@ int main(int argc, char **argv)
     test_utf8_run();
     test_mixer_run();
     test_perf_run();
+    test_gpu_schedule_run();
     test_quality_run();
     test_hud_run();
     test_menu_run();
@@ -101,6 +102,7 @@ int main(int argc, char **argv)
     test_interpolation_run();
     test_scene_run();
     test_queue_run();
+    test_depth_run();
     test_scatter_run();
     test_timestep_run();
     test_input_run();
@@ -126,12 +128,15 @@ static void test_assets(const char *dir)
 {
     test_world_run(dir);
     test_gltf_run(dir);
+    test_morph_run();
     test_asset_pack_run(dir);
+    test_ktx_run();
 }
 
 static void test_rendering(void)
 {
     test_shadow_run();
+    test_render_graph_run();
     test_render_samples_run();
     test_planar_run();
     test_color_run();

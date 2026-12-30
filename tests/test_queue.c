@@ -6,7 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/mesh_stream_internal.h"
 #include "nn3d/draw_queue.h"
+#include "nn3d/inspector.h"
 #include "test.h"
 
 /* Keep test-only scene storage off the 64 KiB WebAssembly stack. */
@@ -46,6 +48,9 @@ static void test_queue_presets(test_queue_fixture_t *fixture);
 
 /* Load, miss and evict screen-error levels across two independent view histories. */
 static void test_queue_cache(test_queue_fixture_t *fixture);
+
+/* Compare a predicted view with the real draw without contaminating history. */
+static void test_queue_preview(test_queue_fixture_t *fixture);
 
 /* Complete the resident ladder, compare both view histories and evict its two levels. */
 static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,
@@ -131,6 +136,12 @@ static void test_queue_pose_levels(test_queue_fixture_t *fixture, size_t slot, d
 /* Tests the intersection of the colour and shadow lists. */
 static void test_queue_shadows(test_queue_fixture_t *fixture);
 
+/* Inspect a live child at reduced detail across a hidden sibling and a vacant slot. */
+static void test_queue_inspector(test_queue_fixture_t *fixture);
+
+/* Reuse the selected child's index. A stale generation starts a fresh inspection. */
+static void test_queue_reselect(test_queue_fixture_t *fixture, inspector_t *sample);
+
 void test_queue_run(void)
 {
     test_queue_fixture_t *fixture = calloc(1, sizeof(*fixture));
@@ -143,6 +154,7 @@ void test_queue_run(void)
     test_queue_detail(fixture);
     test_queue_presets(fixture);
     test_queue_cache(fixture);
+    test_queue_preview(fixture);
     test_queue_cache_bounds(fixture);
     /* At 4 m near depth and 3 m radial extent the perspective multiplier is 5/4. */
     test_queue_density(fixture, vec_make(1.2f, 1.6f, -5), 1, 31.25f);
@@ -153,6 +165,7 @@ void test_queue_run(void)
     test_queue_face();
     test_queue_occlusion(fixture);
     test_queue_pose(fixture);
+    test_queue_inspector(fixture);
     free(fixture);
 }
 
@@ -659,6 +672,45 @@ static void test_queue_cache(test_queue_fixture_t *fixture)
     test_queue_residents(fixture, &cache, view);
 }
 
+static void test_queue_preview(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    mesh_cache_t cache = {0};
+    mesh_slot_t slots[2] = {0};
+    scene_detail_t detail = {
+        .count = 2, .cache = &cache, .radius_m = 1, .max_error_px = 1, .max_distance_m = 12,
+        .levels = {{.slot = 0, .error_m = 0.05f}, {.slot = 1, .error_m = 0.1f}}
+    };
+    scene_t *scene = &fixture->scene;
+    draw_view_t view = test_queue_view();
+    if (!test_check(mesh_cache_init(&cache, slots, 2, 100) == MESH_OK &&
+                    test_queue_item(scene, 16, 1, SCENE_CUTOUT) &&
+                    scene_set_detail(scene, 0, &detail) == SCENE_OK, "preview setup"))
+        return;
+    scene_update(scene);
+    const scene_node_t *node = &scene->nodes[0];
+    test_check(draw_preview_level(node, &view) == SCENE_MAX_LODS, "too far for a hint");
+    view.view = mat_translate(vec_make(0, 0, 8));
+    test_check(draw_collect(&fixture->queue, scene, view) == DRAW_OK &&
+               fixture->queue.history[0].requested == 1, "actual view wants trim");
+    view.view = mat_translate(vec_make(0, 0, 12));
+    mesh_page_t pages[2] = {0};
+    mesh_page_predict(pages, &cache, scene, &view);
+    test_check(pages[0].predicted && !pages[1].wanted &&
+               fixture->queue.history[0].requested == 1, "approach predicts fine in isolation");
+    pages[0].wanted = false;
+    pages[0].failed = true;
+    test_check(mesh_page_request(pages, &detail, 0) == MESH_OK && pages[0].wanted &&
+               !pages[0].failed && !pages[0].predicted && !pages[1].wanted,
+               "speculative failure cannot suppress the first real request");
+    detail.finest = 1;
+    test_check(draw_preview_level(node, &view) == 1, "future view respects cap");
+    view.view = mat_translate(vec_make(100, 0, 12));
+    test_check(draw_preview_level(node, &view) == SCENE_MAX_LODS, "no hint outside frustum");
+}
+
 static void test_queue_residents(test_queue_fixture_t *fixture, mesh_cache_t *cache,
                                  draw_view_t view)
 {
@@ -1079,4 +1131,63 @@ static void test_queue_occlusion(test_queue_fixture_t *fixture)
     scene_material_t cutout = {.blend = SCENE_CUTOUT, .cutoff = 0.5f};
     test_check(scene_set_material(scene, 0, cutout) == SCENE_OK &&
                test_queue_mask(fixture, view, true), "cutout cannot hide a colour draw");
+}
+
+static void test_queue_inspector(test_queue_fixture_t *fixture)
+{
+    assert(fixture);
+    if (!test_queue_reset(fixture))
+        return;
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    inspector_t sample = {0};
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               nn_ref_is_none(sample.selected), "empty scene has no selection");
+    size_t root = NN_NONE;
+    bool ready = test_add_root(scene, &root, vec_make(2, 0, 0)) &&
+                 test_queue_item(scene, 5, 10, SCENE_OPAQUE) &&
+                 test_queue_item(scene, 8, 11, SCENE_OPAQUE) &&
+                 test_queue_item(scene, 40, 12, SCENE_CUTOUT) &&
+                 scene_set_parent(scene, 3, root) == SCENE_OK &&
+                 scene_set_detail(scene, 3, &TEST_QUEUE_LEVELS) == SCENE_OK &&
+                 scene_set_visible(scene, 1, false) == SCENE_OK &&
+                 scene_remove(scene, 2) == SCENE_OK;
+    if (!test_check(ready, "configure inspected scene"))
+        return;
+    scene_update(scene);
+    draw_view_t view = test_queue_view();
+    view.shadows = true;
+    test_check(draw_collect(queue, scene, view) == DRAW_OK, "collect inspected draw");
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               sample.selected.slot == 1 && !sample.visible && !sample.colour &&
+               sample.triangles == 0, "hidden mesh remains inspectable");
+    test_check(inspector_sample(&sample, scene, queue, INSPECTOR_PREVIOUS) == INSPECTOR_OK &&
+               sample.selected.slot == 3 && sample.parent == root && sample.texture == 12 &&
+               sample.material.blend == SCENE_CUTOUT && sample.colour && sample.caster &&
+               sample.triangles == 1 && test_near_vec(sample.position, vec_make(2, 0, -40)),
+               "inspect queued level and presentation transform across wrap");
+    test_queue_reselect(fixture, &sample);
+}
+
+static void test_queue_reselect(test_queue_fixture_t *fixture, inspector_t *sample)
+{
+    assert(fixture && sample);
+    scene_t *scene = &fixture->scene;
+    draw_queue_t *queue = &fixture->queue;
+    test_check(inspector_sample(sample, scene, queue, INSPECTOR_NEXT) == INSPECTOR_OK &&
+               sample->selected.slot == 1 && !sample->caster && !sample->colour,
+               "inspection wraps past non-drawable root and clears stale flags");
+    test_check(inspector_sample(sample, scene, queue, INSPECTOR_NEXT) == INSPECTOR_OK &&
+               sample->selected.slot == 3, "inspection skips vacant slot");
+    nn_ref_t saved = sample->selected;
+    test_check(inspector_sample(sample, scene, NULL, INSPECTOR_NEXT) == INSPECTOR_ERR_ARG &&
+               sample->selected.generation == saved.generation, "bad queue keeps selection");
+    bool replaced = scene_remove(scene, 3) == SCENE_OK &&
+                    test_queue_item(scene, 10, 13, SCENE_OPAQUE) &&
+                    test_queue_item(scene, 11, 14, SCENE_OPAQUE);
+    scene_update(scene);
+    test_check(replaced && draw_collect(queue, scene, test_queue_view()) == DRAW_OK &&
+               inspector_sample(sample, scene, queue, INSPECTOR_STAY) == INSPECTOR_OK &&
+               sample->selected.slot == 1 && sample->texture == 10,
+               "reused slot cannot inherit a stale selection");
 }

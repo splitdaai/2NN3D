@@ -40,6 +40,12 @@ typedef struct {
 /* Apply an optional world-space shear about a local root plane to a presentation copy. */
 static bool draw_wind(mat4_t *model, const scene_detail_t *detail, const draw_view_t *view);
 
+/* True for a borrowed node eligible for collection before frustum or size tests. */
+static bool draw_has_drawable(const scene_node_t *node);
+
+/* Convert a borrowed projection to the focal length in drawable pixels. */
+static float draw_focal_px(const draw_view_t *view);
+
 /* Project an error at the closest possible depth and largest off-axis angle. */
 static float draw_pixels_per_m(draw_bounds_t bounds, float scale);
 
@@ -115,6 +121,29 @@ size_t draw_level(const scene_detail_t *detail, size_t previous, float projected
     return level;
 }
 
+size_t draw_preview_level(const scene_node_t *node, const draw_view_t *view)
+{
+    if (!node || !draw_has_drawable(node) || !view || view->height_px <= 0 ||
+        !scene_has_valid_lod_range(node->detail) || !node->detail->cache)
+        return SCENE_MAX_LODS;
+    float focal = draw_focal_px(view);
+    if (!isfinite(focal) || focal <= 0)
+        return SCENE_MAX_LODS;
+    mat4_t model_view = mat_mul(view->view, node->world);
+    float radius = draw_radius(node, NULL);
+    if (!mat_is_sphere_visible(mat_mul(view->projection, model_view), radius))
+        return SCENE_MAX_LODS;
+    draw_bounds_t bounds = {
+        .centre = mat_translation(model_view), .radius_m = radius,
+        .focal_px = focal, .model = node->world
+    };
+    draw_history_t preview = {0};
+    mesh_t mesh = node->mesh;
+    if (!draw_select_mesh(&preview, &mesh, node, bounds))
+        return SCENE_MAX_LODS;
+    return preview.requested;
+}
+
 static float draw_threshold(const scene_detail_t *detail, size_t transition)
 {
     assert(detail && transition < detail->count);
@@ -129,7 +158,7 @@ draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_
     queue->count = 0;
     if (!scene || scene->count > SCENE_MAX_NODES || view.height_px <= 0)
         return DRAW_ERR_ARG;
-    float focal = view.projection.m[DRAW_FOCAL_Y] * (float)view.height_px * DRAW_HALF;
+    float focal = draw_focal_px(&view);
     if (!isfinite(focal) || focal <= 0)
         return DRAW_ERR_ARG;
     draw_status_t indexed = draw_index_skins(queue, scene, &view);
@@ -154,6 +183,12 @@ draw_status_t draw_collect(draw_queue_t *queue, const scene_t *scene, draw_view_
     if (view.occluder)
         draw_occlude(queue, scene, &view, frame.clip);
     return DRAW_OK;
+}
+
+static float draw_focal_px(const draw_view_t *view)
+{
+    assert(view && view->height_px > 0);
+    return view->projection.m[DRAW_FOCAL_Y] * (float)view->height_px * DRAW_HALF;
 }
 
 static draw_status_t draw_index_skins(draw_queue_t *queue, const scene_t *scene,
@@ -196,16 +231,22 @@ static bool draw_is_skin_valid(const scene_node_t *node, const draw_skin_t *skin
     return true;
 }
 
+static bool draw_has_drawable(const scene_node_t *node)
+{
+    assert(node);
+    if (!node->occupied || !node->visible || !mesh_is_live(node->mesh) || !node->texture.id)
+        return false;
+    return node->material.blend != SCENE_BLENDED || node->material.opacity != 0;
+}
+
 static draw_status_t draw_gather(draw_queue_t *queue, const scene_node_t *node, size_t index,
                                  draw_frame_t *frame)
 {
     assert(queue && node && frame);
     assert(index < SCENE_MAX_NODES);
-    if (!node->occupied || !node->visible || !mesh_is_live(node->mesh) || !node->texture.id)
+    if (!draw_has_drawable(node))
         return DRAW_OK;
     bool blend = node->material.blend == SCENE_BLENDED;
-    if (blend && node->material.opacity == 0)
-        return DRAW_OK;
     if (node->detail && !scene_has_valid_lod_range(node->detail))
         return DRAW_ERR_ARG;
     size_t palette = queue->skin_by_slot[index];

@@ -24,7 +24,7 @@ Each JSON record needs its matching `.ppm` capture beside it. The tool also
 checks the recorded replay digest against the spec's fixture at comparison time.
 
 Rover runs the solo game with a fixed camera and the default graphics quality.
-Its only replay options are `--grayscale`, `--lod=lean` and `--lod=full`.
+Its replay options are `--meshlets`, `--grayscale`, `--lod=lean` and `--lod=full`.
 The build lists the course, models, sounds, textures, JSON data and packs for
 the runner so a change to a packaged input invalidates a comparison.
 The build records the application commit when Git can resolve it, or

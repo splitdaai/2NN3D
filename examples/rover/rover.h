@@ -12,6 +12,7 @@
 #ifdef NN3D_ROVER_DOGEOS_DESKTOP
 #include "nn3d/dogeos_desktop.h"
 #endif
+#include "nn3d/gpu_schedule.h"
 #include "nn3d/id.h"
 #include "nn3d/menu.h"
 #include "nn3d/mesh_stream.h"
@@ -111,7 +112,10 @@ typedef struct {
     scene_detail_t crate_detail; /* Borrowed by presentation only. */
     mesh_stream_t *pages;
     bool stream_lod;
+    bool predict_lod;
     bool lean_lod;
+    gpu_schedule_t uploads;
+    uint64_t warm_limit_ns; /* Zero when no optional work is left. */
     float render_alpha;
     quality_t quality;
     bool show_impacts;
@@ -145,6 +149,7 @@ typedef struct {
 
 /* Startup choices for the game. A zeroed configuration runs a rigid scripted view. */
 typedef struct {
+    bool meshlets;
     bool truck;
     bool interactive;
     bool camera_motion;
@@ -189,6 +194,10 @@ void rover_deinit(rover_t *rover);
  * leave. Fails with ROVER_ERR_ARG on NULL, ROVER_ERR_STEP when the
  * simulation fails, ROVER_ERR_DRAW when the frame cannot be drawn. */
 rover_status_t rover_frame(rover_t *rover, bool *out_quit);
+
+/* Offer one staged preview upload after submission. Borrow the frame metrics.
+ * Missing evidence or insufficient time keeps the on-demand path intact. */
+void rover_warm_detail(rover_t *rover, const perf_render_t *draw, uint64_t cpu_ns);
 
 /* Runs exactly one fixed simulation step with the current input and no
  * drawing, so a scripted run is deterministic.

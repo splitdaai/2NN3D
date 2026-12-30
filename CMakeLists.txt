@@ -17,6 +17,7 @@ endif()
 
 option(NN3D_BUILD_EXAMPLES "Build the example games" ${NN3D_TOP_LEVEL})
 option(NN3D_HEADLESS "Build the SDL-free core and networking libraries" OFF)
+option(NN3D_WASM_SIMD "Allow SIMD128 for WebAssembly matrix transforms" OFF)
 option(NN3D_JOB_THREADS "Allow persistent POSIX workers in the optional job pool" ON)
 option(NN3D_DOGEOS_DESKTOP "Enable the native DogeOS sign-in adapter" OFF)
 option(NN3D_WSS "Enable native TLS WebSocket clients" OFF)
@@ -50,7 +51,9 @@ if(NN3D_WERROR)
     list(APPEND NN3D_WARNINGS -Werror)
 endif()
 
+include(cmake/image_formats.cmake)
 add_library(nn3d_stb STATIC third_party/stb_image.c)
+nn3d_select_image_formats(nn3d_stb "${NN3D_IMAGE_FORMATS}")
 target_include_directories(nn3d_stb PUBLIC third_party)
 target_compile_options(nn3d_stb PRIVATE -w)
 
@@ -78,6 +81,7 @@ add_library(nn3d_core STATIC
     src/core/render_samples.c
     src/core/appearance.c
     src/core/daylight.c
+    src/core/depth.c
     src/core/ease.c
     src/core/windsock.c
     src/core/light.c
@@ -88,10 +92,14 @@ add_library(nn3d_core STATIC
     src/core/mixer.c
     src/core/particle.c
     src/core/perf.c
+    src/core/gpu_schedule.c
     src/core/quality.c
     src/core/perf_overlay.c
+    src/core/inspector.c
     src/core/path.c
     src/core/compiled.c
+    src/core/asset_checksum.c
+    src/core/texture_ktx.c
     src/core/asset_pack.c
     src/core/utf8.c
     src/core/settings.c
@@ -111,6 +119,7 @@ add_library(nn3d_core STATIC
     src/core/mesh.c
     src/core/mesh_batch.c
     src/core/mesh_cache.c
+    src/core/meshlets.c
     src/core/mesh_pages.c
     src/core/mesh_tangent.c
     src/core/terrain.c
@@ -129,6 +138,10 @@ add_library(nn3d_core STATIC
 )
 target_include_directories(nn3d_core PUBLIC include)
 target_compile_options(nn3d_core PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+if(EMSCRIPTEN AND NN3D_WASM_SIMD)
+    # Vectorize independent rows of mat_mul while preserving the order of each dot product.
+    set_property(SOURCE src/core/mat.c APPEND PROPERTY COMPILE_OPTIONS -msimd128)
+endif()
 target_compile_definitions(nn3d_core PUBLIC
     NN3D_PARTICLE_CAPACITY=${NN3D_PARTICLE_CAPACITY}
     NN3D_SCENE_MAX_NODES=${NN3D_SCENE_MAX_NODES}
@@ -146,6 +159,8 @@ if(NN3D_WITH_GLTF)
         src/core/gltf_validate.c
         src/core/gltf_scene.c
         src/core/gltf_mesh.c
+        src/core/gltf_morph.c
+        src/core/gltf_deform.c
         src/core/gltf_skin.c
         src/core/gltf_clip.c
         src/core/gltf_frame.c
@@ -321,21 +336,29 @@ add_library(nn3d STATIC
     src/platform/host.c
     src/platform/preferences.c
     src/gfx/mesh_gpu.c
+    src/gfx/particle_gpu.c
     src/gfx/mesh_stream.c
     src/gfx/texture.c
+    src/gfx/texture_ktx.c
     src/gfx/shader.c
     src/gfx/reload.c
     src/gfx/glsl.c
     src/gfx/skybox.c
+    src/gfx/sky_lighting.c
+    src/gfx/light_tiles.c
+    src/gfx/render_forward.c
     src/gfx/render_metrics.c
     src/gfx/render.c
+    src/gfx/render_graph.c
     src/gfx/render_planar.c
     src/gfx/render_post.c
     src/gfx/render_aa.c
     src/gfx/render_temporal.c
+    src/gfx/render_motion.c
     src/gfx/render_shadow.c
     src/gfx/render_shadow_tiles.c
     src/gfx/render_hud.c
+    src/gfx/render_inspector.c
 )
 if(EMSCRIPTEN)
     target_sources(nn3d PRIVATE src/platform/mesh_worker_web.c)
@@ -360,7 +383,7 @@ endif()
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)
 
-# A standalone browser instance pass. Games keep the normal renderer unless explicitly linked.
+# Optional browser instance passes. Games keep the normal renderer unless explicitly linked.
 if(EMSCRIPTEN AND NN3D_WITH_INSTANCES)
     add_library(nn3d_web_instances STATIC EXCLUDE_FROM_ALL src/gfx/web_instances.c)
     target_compile_options(nn3d_web_instances PRIVATE ${NN3D_WARNINGS})
@@ -370,6 +393,12 @@ if(EMSCRIPTEN AND NN3D_WITH_INSTANCES)
         -sEXPORTED_RUNTIME_METHODS=GL)
     set_property(TARGET nn3d_web_instances APPEND PROPERTY INTERFACE_LINK_DEPENDS
         "${instance_bridge}")
+    add_library(nn3d_web_inset STATIC EXCLUDE_FROM_ALL src/gfx/web_inset.c)
+    target_compile_options(nn3d_web_inset PRIVATE ${NN3D_WARNINGS})
+    target_link_libraries(nn3d_web_inset PUBLIC nn3d_web_instances)
+    set(inset_bridge "${CMAKE_CURRENT_SOURCE_DIR}/src/gfx/web_inset.js")
+    target_link_options(nn3d_web_inset INTERFACE "--js-library=${inset_bridge}")
+    set_property(TARGET nn3d_web_inset APPEND PROPERTY INTERFACE_LINK_DEPENDS "${inset_bridge}")
 endif()
 
 # nn3d_main: the process entry point. A game links it and defines the four

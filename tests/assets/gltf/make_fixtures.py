@@ -103,6 +103,40 @@ def triangles():
     (HERE / "four texels.png").write_bytes(texels())
 
 
+def morph():
+    """Reorder the three corners to distinguish vertex indices from face indices."""
+    doc, data = document([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [2, 0, 1], 1)
+    data.extend(bytes(-len(data) % 4))
+
+    def floats(values, xyz=False):
+        offset = len(data)
+        data.extend(struct.pack(f"<{len(values)}f", *values))
+        columns = [values[i::3] for i in range(3)] if xyz else [values]
+        doc["accessors"].append(dict(bufferView=len(doc["bufferViews"]), componentType=5126,
+                                     count=len(columns[0]), type="VEC3" if xyz else "SCALAR",
+                                     min=list(map(min, columns)), max=list(map(max, columns))))
+        doc["bufferViews"].append(dict(buffer=0, byteOffset=offset, byteLength=len(data)-offset))
+        return len(doc["accessors"]) - 1
+
+    mesh = doc["meshes"][0]
+    primitive = mesh["primitives"][0]
+    del primitive["material"], doc["materials"], doc["textures"]
+    mesh["weights"] = [1, 0]
+    doc["nodes"][0]["weights"] = [0.25, 0.5]
+    lift = floats([0, 0, 0, 0, 0, 0, 0, 0, 2], True)
+    extend = floats([0, 0, 0, 2, 0, 0, 0, 0, 0], True)
+    primitive["targets"] = [{"POSITION": lift}, {"POSITION": extend}]
+    times = floats([0, 1, 2])
+    doc["animations"] = []
+    for mode, values in (("LINEAR", [0, 1, 1, 0, 0, 0]), ("STEP", [0, 0, 0, 1, 1, 0])):
+        sampler = dict(interpolation=mode, input=times, output=floats(values))
+        channel = dict(sampler=0, target=dict(node=0, path="weights"))
+        doc["animations"].append(dict(samplers=[sampler], channels=[channel]))
+    uri = "data:application/octet-stream;base64," + base64.b64encode(data).decode()
+    doc["buffers"] = [dict(byteLength=len(data), uri=uri)]
+    (CORPUS / "morph.gltf").write_bytes(encode(doc) + b"\n")
+
+
 def named_nodes():
     """Two identical names in reverse document order and exact name-size boundaries."""
     doc = {
@@ -149,5 +183,6 @@ def block():
 
 if __name__ == "__main__":
     triangles()
+    morph()
     named_nodes()
     block()

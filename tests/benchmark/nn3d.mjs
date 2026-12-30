@@ -73,6 +73,7 @@ export async function setup(canvas, gl, w, stream) {
     }
     const clip = copy(w.clip), eye = copy(w.eye);
     const ranges = copy(new Uint32Array(groups.length*2), true);
+    const unchanged = BENCH_FULL_SCENE ? copy(new Uint32Array(groups.length*2), true) : 0;
     // A growing Wasm heap invalidates old views, so create them after all allocations.
     for (const {b, instances} of buffers)
         b.data = m.HEAPF32.subarray(instances/4, instances/4 + b.data.length);
@@ -80,14 +81,14 @@ export async function setup(canvas, gl, w, stream) {
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.clearColor(...w.clear, 1);
-    return () => {
+    return (refresh = true) => {
         m.HEAPF32.set(w.clip, clip/4);
         m.HEAPF32.set(w.eye, eye/4);
-        if (!stream) for (const {b,index} of buffers) {
+        if (refresh && !stream) for (const {b,index} of buffers) {
             m.HEAPU32[ranges/4 + index*2] = b.first;
             m.HEAPU32[ranges/4 + index*2+1] = b.end;
         }
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        if (!m._bench_draw(clip, eye, ranges)) throw Error('Invalid render pass');
+        if (!m._bench_draw(clip, eye, refresh ? ranges : unchanged)) throw Error('Invalid render pass');
     };
 }

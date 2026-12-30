@@ -200,6 +200,9 @@ static void test_gltf_unaligned(void);
 /* Pins the Blender export's authored tangents and multi-material hierarchy. */
 static void test_gltf_marker(void);
 
+/* Decode the scalar clearcoat and transmission extensions on a triangle. */
+static void test_gltf_layers(void);
+
 /* Import incomplete occlusion views through the public file entry point. */
 static void test_gltf_occlusion_without_index(void);
 
@@ -208,6 +211,9 @@ static void test_gltf_budgets(void);
 
 /* Reject malformed factors and unsupported UV sets before reading the primitive. */
 static void test_gltf_bad_material(cgltf_data *data, size_t bytes);
+
+/* Reject unsupported texture layers only when required by the borrowed document. */
+static void test_gltf_layer_maps(cgltf_data *data, size_t bytes);
 
 /* Exercise packed occlusion alongside a distinct base-color texture. */
 static void test_gltf_occlusion(cgltf_data *data, size_t bytes);
@@ -238,6 +244,7 @@ void test_gltf_run(const char *dir)
     test_gltf_box(scene);
     test_gltf_unaligned();
     test_gltf_marker();
+    test_gltf_layers();
     test_gltf_occlusion_without_index();
     test_gltf_budgets();
     free(scene);
@@ -544,6 +551,30 @@ static void test_gltf_marker_frames(const gltf_mesh_t *part)
     free(generated.cpu.vertices);
 }
 
+static void test_gltf_layers(void)
+{
+    static const uint8_t triangle[] =
+        "{\"asset\":{\"version\":\"2.0\"},\"nodes\":[{\"mesh\":0}],"
+        "\"extensionsUsed\":[\"KHR_materials_clearcoat\",\"KHR_materials_transmission\"],"
+        "\"extensionsRequired\":[\"KHR_materials_clearcoat\",\"KHR_materials_transmission\"],"
+        "\"materials\":[{\"pbrMetallicRoughness\":{\"metallicFactor\":0},\"extensions\":{"
+        "\"KHR_materials_clearcoat\":{\"clearcoatFactor\":0.75,\"clearcoatRoughnessFactor\":0.25},"
+        "\"KHR_materials_transmission\":{\"transmissionFactor\":0.5}}}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],"
+        "\"accessors\":[{\"bufferView\":0,\"type\":\"VEC3\",\"componentType\":5126,\"count\":3,"
+        "\"min\":[0,0,0],\"max\":[1,1,0]}],"
+        "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,"
+        "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}]}";
+    gltf_asset_t *asset = NULL;
+    gltf_status_t status = gltf_asset_create_memory(&asset, triangle, sizeof(triangle) - 1);
+    const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
+    test_check(status == GLTF_OK && mesh && mesh->material.clearcoat == 0.75f &&
+               mesh->material.clearcoat_roughness == 0.25f && mesh->material.transmission == 0.5f &&
+               mesh->material.blend == SCENE_OPAQUE, "scalar PBR layers preserve opaque coverage");
+    gltf_asset_destroy(asset);
+}
+
 static void test_gltf_occlusion_without_index(void)
 {
     static const struct {
@@ -586,6 +617,7 @@ static void test_gltf_budgets(void)
         test_gltf_mesh_budget(data, meshes - 1, GLTF_ERR_LIMIT);
         test_gltf_mesh_budget(data, meshes, GLTF_OK);
         test_gltf_bad_material(data, meshes);
+        test_gltf_layer_maps(data, meshes);
         test_gltf_occlusion(data, meshes);
         test_gltf_image_budget(data, image - 1, GLTF_ERR_LIMIT);
         test_gltf_image_budget(data, image, GLTF_OK);
@@ -615,6 +647,15 @@ static void test_gltf_bad_material(cgltf_data *data, size_t bytes)
     material->pbr_metallic_roughness.roughness_factor = 2;
     test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
     *material = original;
+    material->clearcoat.clearcoat_factor = -1;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
+    *material = original;
+    material->clearcoat.clearcoat_roughness_factor = INFINITY;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
+    *material = original;
+    material->transmission.transmission_factor = 2;
+    test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
+    *material = original;
     material->normal_texture.scale = NAN;
     test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
     *material = original;
@@ -630,6 +671,34 @@ static void test_gltf_bad_material(cgltf_data *data, size_t bytes)
     bare->material = &normal_only;
     test_gltf_mesh_budget(data, bytes, GLTF_ERR_FORMAT);
     bare->material = NULL;
+}
+
+static void test_gltf_layer_maps(cgltf_data *data, size_t bytes)
+{
+    if (!test_check(data->materials_count == 1, "one material for layer tests"))
+        return;
+    cgltf_material *material = &data->materials[0];
+    cgltf_material original = *material;
+    cgltf_data copy = *data;
+    char *required[] = {GLTF_CLEARCOAT, GLTF_TRANSMISSION};
+    material->clearcoat.clearcoat_factor = 1;
+    material->clearcoat.clearcoat_texture = material->normal_texture;
+    material->transmission.transmission_factor = 1;
+    material->transmission.transmission_texture = material->normal_texture;
+    copy.extensions_required = required;
+    copy.extensions_required_count = 1;
+    test_gltf_mesh_budget(&copy, bytes, GLTF_ERR_UNSUPPORTED);
+    copy.extensions_required = required + 1;
+    test_gltf_mesh_budget(&copy, bytes, GLTF_ERR_UNSUPPORTED);
+    gltf_asset_t *asset = calloc(1, sizeof(*asset));
+    if (test_check(asset != NULL, "allocate textured layer test asset")) {
+        gltf_status_t status = gltf_read_meshes(asset, data, bytes);
+        const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
+        test_check(status == GLTF_OK && mesh && mesh->material.clearcoat == 0 &&
+                   mesh->material.transmission == 0, "optional mapped layers use base material");
+        gltf_asset_destroy(asset);
+    }
+    *material = original;
 }
 
 static void test_gltf_occlusion(cgltf_data *data, size_t bytes)

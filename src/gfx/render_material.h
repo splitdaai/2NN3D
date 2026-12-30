@@ -31,6 +31,9 @@ void render_bind_surfaces(renderer_t *renderer, const render_mesh_batch_t *batch
 void render_apply_material(renderer_t *renderer, const render_mesh_batch_t *batch,
                            const scene_material_t *material);
 
+/* Fill three vec4 rows from a validated, borrowed point or spot light. */
+void render_pack_light(float *out_data, const light_t *light);
+
 /* Select emitters for the posed mesh bound or world-space prop cell. */
 void render_upload_lights(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t world,
                           float radius_m);

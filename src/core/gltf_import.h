@@ -4,6 +4,9 @@
 #include "cgltf.h"
 #include "gltf_internal.h"
 
+#define GLTF_CLEARCOAT "KHR_materials_clearcoat"
+#define GLTF_TRANSMISSION "KHR_materials_transmission"
+
 /* Protects both 32-bit and 64-bit builds from unbounded expansion at load time. */
 enum {
     GLTF_MAX_BYTES = 64 * 1024 * 1024,
@@ -50,6 +53,12 @@ gltf_status_t gltf_validate(cgltf_data *data);
 
 /* Converts all primitives within one byte budget. The asset owns partial results. */
 gltf_status_t gltf_read_meshes(gltf_asset_t *asset, const cgltf_data *data, size_t remaining);
+
+/* Copy optional weight tracks and target arrays within the remaining mesh budget. */
+gltf_status_t gltf_read_morph(gltf_asset_t *asset, const cgltf_data *data, size_t remaining);
+
+/* Release complete or partial morph data. Safe for an asset with no morphs. */
+void gltf_free_morph(gltf_asset_t *asset);
 
 /* Synthesizes missing normals and UV tangents from the indexed triangles. */
 gltf_status_t gltf_complete_frame(gltf_mesh_t *mesh, bool normals, bool tangents);

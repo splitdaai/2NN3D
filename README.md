@@ -73,6 +73,26 @@ Headless CTest also [checks generated scenes, physics drops and quaternion prope
 OBJ data can be loaded from a path or a byte span with `mesh_cpu_parse_obj_buffer`. Saved inputs
 can be read from memory with `replay_load_buffer`. The native Clang OBJ fuzz target is opt-in.
 
+### Keep only the image decoders a game uses
+
+`NN3D_IMAGE_FORMATS` defaults to `ALL`. To build both examples with only the decoders
+their assets use, run
+
+```sh
+cmake -S . -B build/small -DCMAKE_BUILD_TYPE=Release -DNN3D_BUILD_TESTS=OFF \
+    '-DNN3D_IMAGE_FORMATS=BMP;PNG'
+cmake --build build/small --target spaceship rover
+```
+
+Choose a semicolon-separated list of `BMP`, `GIF`, `HDR`, `JPEG`, `PNG`, `PNM` (PPM and PGM),
+`PSD` and `TGA`, or `NONE` for a game using only raw or compiled pixels. Deflate support
+for compiled meshes and textures stays available. Source images in asset packs, glTF
+materials and height maps still need their decoders. Omitted formats fail at load time.
+
+After adding the engine, call `nn3d_require_image_formats(my_game PNG JPEG)` in the game's
+CMake file to catch missing formats at configuration time. Rover requires BMP and PNG.
+The engine tests also need PNM and PNG, plus TGA for the native asset compiler test.
+
 ## Layout
 
 | Path | Contents |
@@ -258,6 +278,9 @@ on separate nodes to preserve sorting and motion.
 
 ## Loading a glTF scene
 
+For Meshopt or Draco geometry, [convert the model to a GLB](tools/gltf/README.md)
+before packaging. The native and browser loaders share the same decoded file.
+
 [gltf.h](include/nn3d/gltf.h) imports glTF 2.0 triangle meshes with opaque
 metallic-roughness materials and optional PNG or JPEG textures. Use `gltf_asset_create`
 for a local `.gltf` or `.glb` and its relative files. Use `gltf_asset_create_memory`
@@ -289,15 +312,37 @@ the frame from each vertex's `tangent` field. Each `gltf_mesh_t.maps` entry reco
 image index and its colour space. Maps require untransformed `TEXCOORD_0`.
 Base colour and emission use sRGB. Normal maps and packed roughness (green) and metallic
 (blue) use linear data. Each image uploads once per encoding, even when several materials
-share it. The glTF defaults for both roughness and metallic are one. Morph targets, sparse
-accessors, compressed geometry and KTX2 are unsupported.
+share it. The glTF defaults for both roughness and metallic are one. Sparse accessors,
+compressed geometry and KTX2 are unsupported.
 
 For static level geometry, [load a JSON world](docs/world-loader.md) to place glTF models
 through your game's asset resolver.
 
+### Blending glTF morph targets
+
+Load one unskinned triangle primitive with one mesh node and up to eight dense targets.
+Each target can supply float VEC3 offsets for position, normal or tangent on an existing
+attribute. Missing weights start at zero. Node weights override mesh weights. The ordinary
+mesh and static upload already include this default pose.
+
+1. Read `morph_targets` and `morph_clips` from `gltf_asset_info`. A clip contains one STEP or
+   LINEAR channel of scalar float weights. Mixed skin and weight animation is unsupported.
+2. Call `gltf_morph_sample` with a clip index, time in seconds and loop flag. Sample a second
+   clip on its own clock and use `gltf_morph_blend` to crossfade from zero to one. To fade
+   back to the default pose, sample clip `NN_NONE`.
+3. For CPU work, supply separate scratch vertices to `gltf_morph_deform`. Reuse primitive
+   zero's index buffer. Each deformation starts from the authored base, expands deltas to
+   match flat-shaded corners and rebuilds missing normals or tangents.
+4. For rendering, call `gltf_gpu_morph` once per changed pose before drawing. It updates the
+   shared vertex buffer. Use one upload per independently animated object. Pass the returned
+   mesh to `scene_set_drawable` on each placement to update the bounds. Disable shadow caching
+   or advance its revision whenever the shape changes.
+
+The [Spaceship wings](examples/spaceship/wings.c) blend two looping clips as speed changes.
+
 ### Animating a skin
 
-For an animated asset the importer supports one skin and one mesh. Its primitives share
+For skeletal animation the importer supports one skin and one mesh. Its primitives share
 a palette. The selected scene uses one leaf mesh node and TRS joint or transform nodes.
 Use four influences per vertex and STEP or LINEAR translation, rotation and scale channels.
 Rotation keys can use floats or normalized signed or unsigned bytes or shorts.
@@ -554,6 +599,19 @@ wait until both budgets can fit them, then load again. If demand disappears, a w
 fetch is aborted and late results on either platform are discarded before upload.
 Call `mesh_stream_destroy` on the original context before destroying it. This joins
 the native thread, so an active file read may finish during shutdown.
+
+For moving views, call `mesh_stream_step_ahead(pages, renderer, pass, motion)` instead.
+Supply the completed render pass and a `mesh_lookahead_t` with world-space camera velocity
+in `velocity_mps`, a `horizon_s` between zero and one, and the usual `upload_bytes`.
+The forecast translates the main view at constant velocity, keeping the current orientation,
+lens and object transforms. It uses nominal screen-error thresholds without changing draw
+history. Stationary views and jumps beyond the far plane distance skip prediction.
+
+When the main and reflected views have no outstanding serviceable demand, the same
+worker can prepare one additional page, preferring lower slots. The usual upload and
+residency limits still apply. New demand discards unrelated work and releases unneeded
+pages. A native read already in progress may finish first. A failed prediction gets a
+fresh attempt if the page becomes visible.
 
 For Emscripten, build the optional `nn3d_mesh_worker` target and serve
 `nn3d_mesh_worker.js` beside the main script. Worker URLs are same-origin and

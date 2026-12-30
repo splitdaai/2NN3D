@@ -89,6 +89,7 @@ void gltf_asset_destroy(gltf_asset_t *asset)
         free(asset->animations[i].keys);
         free(asset->animations[i].times_s);
     }
+    gltf_free_morph(asset);
     free(asset->animations);
     free(asset->joints);
     free(asset->images);

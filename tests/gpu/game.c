@@ -55,6 +55,14 @@ game_status_t game_frame(game_t *game)
         }
         return GAME_OK;
     }
+    if (!game->shader_checked) {
+        gpu_status_t status = gpu_check_post_job(game);
+        if (status != GPU_OK) {
+            fprintf(stderr, "FAIL submitted effect (status %d)\n", status);
+            return GAME_ERR;
+        }
+        return GAME_OK;
+    }
     if (game->perf.count == 0 && gpu_regression_checks(game) != GAME_OK)
         return GAME_ERR;
     gpu_status_t status = gpu_profile_frame(game);
@@ -87,6 +95,10 @@ static game_status_t gpu_regression_checks(game_t *game)
         fprintf(stderr, "FAIL temporal resolution (status %d)\n", temporal);
     bool checks = temporal == GPU_OK && switches == GPU_OK && queue == GPU_OK &&
                   field == GPU_OK && instances == GPU_OK && planar == GPU_OK;
+    if (gpu_check_particles(game) != GPU_OK) {
+        fputs("FAIL GPU particles\n", stderr);
+        checks = false;
+    }
     if (planar != GPU_OK)
         fprintf(stderr, "FAIL planar reflection (status %d)\n", planar);
 #ifndef __EMSCRIPTEN__

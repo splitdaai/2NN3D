@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 
+#include "../meshlets.h"
 #include "gl.h"
 #include "mesh_layout.h"
 #include "nn3d/mesh_gpu.h"
@@ -38,6 +39,24 @@ mesh_status_t mesh_upload(mesh_t *out_mesh, const mesh_cpu_t *cpu)
         return MESH_ERR_LIMIT;
     *out_mesh = mesh_empty();
     return mesh_create_buffers(out_mesh, cpu);
+}
+
+mesh_status_t mesh_upload_meshlets(mesh_t *out_mesh, const mesh_cpu_t *cpu,
+                                   size_t max_draws)
+{
+    if (!out_mesh)
+        return MESH_ERR_ARG;
+    meshlet_set_t *set = NULL;
+    mesh_status_t status = meshlet_create(&set, cpu, max_draws);
+    if (status != MESH_OK)
+        return status;
+    status = mesh_upload(out_mesh, cpu);
+    if (status != MESH_OK) {
+        meshlet_destroy(set);
+        return status;
+    }
+    out_mesh->meshlets = set;
+    return MESH_OK;
 }
 
 mesh_status_t mesh_upload_skin(mesh_t *out_mesh, const mesh_cpu_t *cpu,
@@ -84,6 +103,7 @@ void mesh_deinit(mesh_t *mesh)
 {
     if (mesh == NULL)
         return;
+    meshlet_destroy(mesh->meshlets);
     mesh_delete_names(mesh->vao, mesh->vbo, mesh->ebo);
     if (mesh->skin_vbo != 0)
         glDeleteBuffers(1, &mesh->skin_vbo);

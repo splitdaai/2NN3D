@@ -1,5 +1,6 @@
 /* stream.c: exercise a real worker, GL context and the native lifetime boundaries. */
 
+#include <math.h>
 #include <stdlib.h>
 
 #include "gpu.h"
@@ -12,7 +13,12 @@ typedef struct {
     mesh_stream_t *stream;
     renderer_t *renderer;
     scene_t *scene;
+    render_pass_t pass;
+    mesh_lookahead_t motion;
 } gpu_stream_t;
+
+/* Exercise the selected mode with a specific upload allowance. */
+static mesh_stream_frame_t gpu_stream_step(gpu_stream_t *test, size_t allowance);
 
 /* Drive a fixed view until the current job finishes. Fail if a worker stalls. */
 static mesh_stream_frame_t gpu_stream_wait(gpu_stream_t *test, size_t allowance);
@@ -28,6 +34,12 @@ static bool gpu_stream_resident(gpu_stream_t *test);
 
 /* End one stream mid-read, then check a fresh stream with too little residency. */
 static bool gpu_stream_bounds(gpu_stream_t *test);
+
+/* Prefetch the fine page for an approaching camera with no current request. */
+static bool gpu_stream_predict(gpu_stream_t *test);
+
+/* Supersede a forecast with reflected demand, then verify idle capacity can prefetch. */
+static bool gpu_stream_redirect(gpu_stream_t *test, const mesh_cache_t *cache);
 
 gpu_status_t gpu_check_stream(void)
 {
@@ -55,7 +67,8 @@ gpu_status_t gpu_check_stream(void)
         test.renderer->planar.collected = true;
         test.renderer->planar.queue.history[0] = (draw_history_t){.generation = 1, .requested = 0};
         bool ok = gpu_stream_limits(&test) && gpu_stream_cancel(&test) &&
-                  gpu_stream_resident(&test) && gpu_stream_bounds(&test);
+                  gpu_stream_resident(&test) && gpu_stream_bounds(&test) &&
+                  gpu_stream_predict(&test);
         result = ok ? GPU_OK : GPU_ERR_RUN;
     }
     free(test.scene);
@@ -64,12 +77,20 @@ gpu_status_t gpu_check_stream(void)
     return result;
 }
 
+static mesh_stream_frame_t gpu_stream_step(gpu_stream_t *test, size_t allowance)
+{
+    if (!test->pass.camera)
+        return mesh_stream_step(test->stream, test->renderer, test->scene, allowance);
+    mesh_lookahead_t motion = test->motion;
+    motion.upload_bytes = allowance;
+    return mesh_stream_step_ahead(test->stream, test->renderer, &test->pass, motion);
+}
+
 static mesh_stream_frame_t gpu_stream_wait(gpu_stream_t *test, size_t allowance)
 {
     uint64_t start = host_ticks_ns();
     do {
-        mesh_stream_frame_t frame = mesh_stream_step(test->stream, test->renderer,
-                                                     test->scene, allowance);
+        mesh_stream_frame_t frame = gpu_stream_step(test, allowance);
         if (frame.status != MESH_OK || frame.discarded || frame.uploaded_bytes || !frame.pending)
             return frame;
     } while (host_ticks_ns() - start < GPU_STREAM_TIMEOUT_NS);
@@ -146,4 +167,70 @@ static bool gpu_stream_bounds(gpu_stream_t *test)
     test->scene->nodes[0].detail = NULL;
     return full.status == MESH_ERR_LIMIT && idle.status == MESH_OK &&
            !idle.pending && !detail.cache->used_bytes;
+}
+
+static bool gpu_stream_predict(gpu_stream_t *test)
+{
+    char path[PATH_BYTES];
+    if (gpu_asset_path(path, sizeof(path), "assets/ridge.obj") != GPU_OK)
+        return false;
+    const mesh_source_t files[] = {{.path = path}, {.path = path}};
+    mesh_stream_destroy(test->stream);
+    if (mesh_stream_create(&test->stream, files, 2, 2 * GPU_STREAM_ALLOWANCE) != MESH_OK)
+        return false;
+    scene_detail_t detail = {
+        .count = 2, .cache = mesh_stream_cache(test->stream), .max_error_px = 1, .radius_m = 16,
+        .levels = {{.slot = 0, .error_m = 0.1f}, {.slot = 1, .error_m = 0.3f}}
+    };
+    scene_t *scene = test->scene;
+    scene->count = 2;
+    scene->nodes[0] = (scene_node_t){
+        .occupied = true, .visible = true, .generation = 1, .detail = &detail,
+        .world = mat_translate(vec_make(0, 0, -64)), .texture = {.id = 1},
+        .mesh = {.vao = 1, .index_count = 3, .radius_m = 1}
+    };
+    scene->nodes[1] = (scene_node_t){.occupied = true, .generation = 1, .world = mat_identity()};
+    camera_t camera = {
+        .node = {.slot = 1, .generation = 1}, .follow = NN_REF_NONE,
+        .cfg.lens = {.fov_y_rad = 1, .near_m = 0.1f, .far_m = 100}
+    };
+    test->pass = (render_pass_t){.scene = scene, .camera = &camera, .width_px = 100,
+                                 .height_px = 100};
+    test->renderer->planar.collected = false;
+    bool ok = gpu_stream_redirect(test, detail.cache);
+    test->pass = (render_pass_t){0};
+    scene->nodes[0].detail = NULL;
+    return ok;
+}
+
+static bool gpu_stream_redirect(gpu_stream_t *test, const mesh_cache_t *cache)
+{
+    test->motion = (mesh_lookahead_t){.horizon_s = 0.75f, .velocity_mps.z = NAN};
+    if (gpu_stream_step(test, GPU_STREAM_ALLOWANCE).status != MESH_ERR_ARG)
+        return false;
+    test->motion.velocity_mps.z = -200;
+    if (gpu_stream_step(test, GPU_STREAM_ALLOWANCE).pending)
+        return false;
+    test->motion.velocity_mps.z = -60;
+    mesh_stream_frame_t paused = gpu_stream_step(test, 0);
+    mesh_stream_frame_t started = gpu_stream_step(test, GPU_STREAM_ALLOWANCE);
+    if (paused.pending || !started.pending)
+        return false;
+    renderer_t *renderer = test->renderer;
+    renderer->planar.collected = true;
+    renderer->planar.queue.history[0] = (draw_history_t){.generation = 1, .requested = 1};
+    mesh_stream_frame_t canceled = gpu_stream_wait(test, GPU_STREAM_ALLOWANCE);
+    if (!canceled.discarded || !canceled.pending || cache->used_bytes)
+        return false;
+    mesh_stream_frame_t trim = gpu_stream_wait(test, GPU_STREAM_ALLOWANCE);
+    if (!trim.uploaded_bytes || !mesh_is_live(mesh_cache_get(cache, 1)) || cache->slots[0].bytes)
+        return false;
+    mesh_stream_frame_t fine = gpu_stream_wait(test, GPU_STREAM_ALLOWANCE);
+    if (fine.uploaded_bytes != trim.uploaded_bytes || !mesh_is_live(mesh_cache_get(cache, 0)))
+        return false;
+    renderer->planar.queue.history[0].requested = 0;
+    test->motion.horizon_s = 0;
+    mesh_stream_frame_t hit = gpu_stream_step(test, GPU_STREAM_ALLOWANCE);
+    return hit.status == MESH_OK && hit.evicted_bytes == trim.uploaded_bytes &&
+           !hit.pending && !hit.uploaded_bytes && mesh_is_live(mesh_cache_get(cache, 0));
 }

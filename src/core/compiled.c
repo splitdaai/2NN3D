@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "asset_checksum.h"
 #include "nn3d/compiled.h"
 #include "stb_image.h"
 
@@ -14,9 +15,7 @@ enum {
     COMPILED_MAX_DIM = 4096,
     COMPILED_MAX_VERTICES = 8192,
     COMPILED_MAX_INDICES = 32768,
-    COMPILED_MAX_PACKED = 65 * 1024 * 1024,
-    COMPILED_ADLER_MODULUS = 65521,
-    COMPILED_ADLER_SHIFT = 16
+    COMPILED_MAX_PACKED = 65 * 1024 * 1024
 };
 
 /* tools/compile_asset.py writes the five little-endian words after the magic. */
@@ -35,9 +34,6 @@ _Static_assert(sizeof(mesh_vertex_t) == COMPILED_FIELDS * sizeof(uint32_t), "ver
 /* Check the file header before allocating either compressed or expanded storage. */
 static compiled_status_t compiled_open(FILE **file, compiled_header_t *h, const char *path,
                                        const char *magic);
-
-/* Accumulate an Adler-32 over the header fields and encoded bytes. */
-static uint32_t compiled_adler(uint32_t sum, const void *bytes, size_t length);
 
 /* Decode the exact buffers described by a validated header, rejecting trailing bytes. */
 static compiled_status_t compiled_decode(FILE *file, const compiled_header_t *h,
@@ -127,18 +123,6 @@ static compiled_status_t compiled_open(FILE **file, compiled_header_t *h, const 
     return COMPILED_ERR_FORMAT;
 }
 
-static uint32_t compiled_adler(uint32_t sum, const void *bytes, size_t length)
-{
-    const uint8_t *data = bytes;
-    uint32_t a = sum & UINT16_MAX;
-    uint32_t b = sum >> COMPILED_ADLER_SHIFT;
-    for (size_t i = 0; i < length; ++i) {
-        a = (a + data[i]) % COMPILED_ADLER_MODULUS;
-        b = (b + a) % COMPILED_ADLER_MODULUS;
-    }
-    return (b << COMPILED_ADLER_SHIFT) | a;
-}
-
 static compiled_status_t compiled_decode(FILE *file, const compiled_header_t *h,
                                          mesh_cpu_t *mesh, uint8_t *pixels)
 {
@@ -146,9 +130,9 @@ static compiled_status_t compiled_decode(FILE *file, const compiled_header_t *h,
     char *data = malloc(total);
     if (!data)
         return COMPILED_ERR_ALLOC;
-    uint32_t seed = compiled_adler(1, h, offsetof(compiled_header_t, checksum));
+    uint32_t seed = asset_adler(1, h, offsetof(compiled_header_t, checksum));
     bool valid = fread(data, 1, total, file) == total && fgetc(file) == EOF && !ferror(file) &&
-                 compiled_adler(seed, data, total) == h->checksum;
+                 asset_adler(seed, data, total) == h->checksum;
     if (valid && mesh) {
         int vertices = (int)(h->first * sizeof(*mesh->vertices));
         int indices = (int)(h->second * sizeof(*mesh->indices));

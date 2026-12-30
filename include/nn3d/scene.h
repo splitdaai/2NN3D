@@ -78,6 +78,9 @@ typedef struct {
     bool water; /* Apply the view's water tint and ripples on this material only. */
     bool override_surface; /* Use the response below in place of the view default. */
     surface_response_t surface;
+    float clearcoat; /* [0, 1] strength of a second dielectric GGX lobe. */
+    float clearcoat_roughness; /* [0, 1] perceptual roughness of the coat alone. */
+    float transmission; /* [0, 1] fraction of dielectric diffuse light replaced by refraction. */
 } scene_material_t;
 
 enum { SCENE_MAX_LODS = 4 };

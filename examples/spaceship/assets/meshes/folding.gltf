@@ -1,0 +1,234 @@
+{
+  "asset": {
+    "version": "2.0"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "mesh": 0
+    }
+  ],
+  "meshes": [
+    {
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0
+          },
+          "targets": [
+            {
+              "POSITION": 1
+            },
+            {
+              "POSITION": 2
+            }
+          ],
+          "indices": 3
+        }
+      ]
+    }
+  ],
+  "animations": [
+    {
+      "name": "hover",
+      "samplers": [
+        {
+          "input": 4,
+          "output": 5
+        }
+      ],
+      "channels": [
+        {
+          "sampler": 0,
+          "target": {
+            "node": 0,
+            "path": "weights"
+          }
+        }
+      ]
+    },
+    {
+      "name": "cruise",
+      "samplers": [
+        {
+          "input": 6,
+          "output": 7
+        }
+      ],
+      "channels": [
+        {
+          "sampler": 0,
+          "target": {
+            "node": 0,
+            "path": "weights"
+          }
+        }
+      ]
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "data:application/octet-stream;base64,AAAAAAAAAABmZmbAAAAgwAAAAABmZqY/AAAgQAAAAABmZqY/AAAAAGZmJj+amRk/AAAAAM3MzL6amRk/mplZwM3MzL0zMzM/mplZQM3MzL0zMzM/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK5HYT8AAAAAAAAAAK5HYT8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAj8L1PgrXoz57FC4/j8L1vgrXoz57FC4/AAABAAMAAAADAAIAAQACAAMAAAAEAAEAAAACAAQAAQAEAAIAAAAFAAEAAQAFAAAAAAACAAYABgACAAAAAAAAAGZmZj9mZuY/AAAAAAAAAABmZmY/AAAAAAAAAAAAAAAAAAAAAM3MzD7NzEw/AAAAAAAAgD+amRk+AACAPwAAAAAAAIA/",
+      "byteLength": 384
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 84
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 84,
+      "byteLength": 84
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 168,
+      "byteLength": 84
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 252,
+      "byteLength": 60
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 312,
+      "byteLength": 12
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 324,
+      "byteLength": 24
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 348,
+      "byteLength": 12
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 360,
+      "byteLength": 24
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "count": 7,
+      "type": "VEC3",
+      "componentType": 5126,
+      "min": [
+        -3.4,
+        -0.4,
+        -3.6
+      ],
+      "max": [
+        3.4,
+        0.65,
+        1.3
+      ]
+    },
+    {
+      "bufferView": 1,
+      "count": 7,
+      "type": "VEC3",
+      "componentType": 5126,
+      "min": [
+        0,
+        0,
+        0
+      ],
+      "max": [
+        0,
+        0.88,
+        0
+      ]
+    },
+    {
+      "bufferView": 2,
+      "count": 7,
+      "type": "VEC3",
+      "componentType": 5126,
+      "min": [
+        -0.48,
+        0,
+        0
+      ],
+      "max": [
+        0.48,
+        0.32,
+        0.68
+      ]
+    },
+    {
+      "bufferView": 3,
+      "count": 30,
+      "type": "SCALAR",
+      "componentType": 5123,
+      "min": [
+        0
+      ],
+      "max": [
+        6
+      ]
+    },
+    {
+      "bufferView": 4,
+      "count": 3,
+      "type": "SCALAR",
+      "componentType": 5126,
+      "min": [
+        0
+      ],
+      "max": [
+        1.8
+      ]
+    },
+    {
+      "bufferView": 5,
+      "count": 6,
+      "type": "SCALAR",
+      "componentType": 5126,
+      "min": [
+        0
+      ],
+      "max": [
+        0.9
+      ]
+    },
+    {
+      "bufferView": 6,
+      "count": 3,
+      "type": "SCALAR",
+      "componentType": 5126,
+      "min": [
+        0
+      ],
+      "max": [
+        0.8
+      ]
+    },
+    {
+      "bufferView": 7,
+      "count": 6,
+      "type": "SCALAR",
+      "componentType": 5126,
+      "min": [
+        0
+      ],
+      "max": [
+        1
+      ]
+    }
+  ]
+}

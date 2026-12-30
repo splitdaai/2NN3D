@@ -618,6 +618,9 @@ bool scene_is_material_valid(const scene_material_t *material)
            scene_is_unit_factor(material->metallic) && scene_is_unit_factor(material->roughness) &&
            isfinite(material->normal_scale) && scene_is_color_valid(material->tint) &&
            scene_is_emission_valid(material->emissive, material->emissive_strength) &&
+           scene_is_unit_factor(material->clearcoat) &&
+           scene_is_unit_factor(material->clearcoat_roughness) &&
+           scene_is_unit_factor(material->transmission) &&
            scene_is_unit_factor(material->occlusion_strength) &&
            scene_is_map_valid(material->metallic_roughness) &&
            scene_is_map_valid(material->normal_map) && scene_is_map_valid(material->emissive_map);

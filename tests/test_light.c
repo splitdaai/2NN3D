@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "../src/gfx/light_tiles.h"
 #include "nn3d/light.h"
 #include "test.h"
 
@@ -55,6 +56,12 @@ static void test_light_cluster_limits(void);
 /* Verify candidate pruning never drops a light or changes its rank. */
 static bool test_light_matches(light_clusters_t *clusters, mat4_t world, float radius);
 
+/* Verify depth separation, camera-relative tile selection and overflow recovery. */
+static void test_light_tiles(void);
+
+/* Require slots to match a normalized camera ray before and after clipping boundaries. */
+static void test_light_edges(light_tiles_t *tiles, mat4_t clip);
+
 void test_light_run(void)
 {
     test_light_invalid();
@@ -67,6 +74,7 @@ void test_light_run(void)
     test_light_ties();
     test_light_moving_clusters();
     test_light_cluster_limits();
+    test_light_tiles();
 }
 
 static void test_light_invalid(void)
@@ -386,4 +394,50 @@ static void test_light_cluster_limits(void)
     test_check(clusters.queries == 1 && clusters.candidates == 1, "linear work after rebuild");
     light_clusters_build(&clusters, (light_list_t){0});
     test_check(test_light_matches(&clusters, world, 1), "reset to empty");
+}
+
+static void test_light_tiles(void)
+{
+    static light_tiles_t tiles;
+    mat_perspective_t lens = {.fov_y_rad = MAT_PI / 2, .near_m = 0.1f, .far_m = 512, .aspect = 1};
+    mat4_t clip = mat_identity();
+    test_check(mat_perspective(&clip, lens) == MAT_OK, "tile lens");
+    light_t lamps[] = {
+        {.position = {3, 3, -6}, .range_m = 0.1f},
+        {.position = {-3, 3, -6}, .range_m = 0.1f},
+        {.position = {48, 48, -96}, .range_m = 0.1f}
+    };
+    light_list_t list = {.lights = lamps, .count = 3};
+    light_tiles_build(&tiles, list, clip);
+    const float *near = tiles.rows[(4 * LIGHT_TILES_Y + 6) * LIGHT_TILES_X + 9];
+    const float *far = tiles.rows[(8 * LIGHT_TILES_Y + 6) * LIGHT_TILES_X + 9];
+    test_check(near[0] == 1 && near[1] == 0, "near tile excludes left and distant emitter");
+    test_check(far[0] == 1 && far[1] == 2, "same screen tile in another depth band");
+    light_tiles_build(&tiles, list, mat_mul(clip, mat_scale(vec_make(-1, 1, 1))));
+    test_check(near[0] == 1 && near[1] == 1, "reflected camera uses reflected cells");
+    test_check(far[0] == 0, "a reused atlas clears stale counts");
+    test_light_edges(&tiles, clip);
+}
+
+static void test_light_edges(light_tiles_t *tiles, mat4_t clip)
+{
+    static light_t lamps[LIGHT_TILES_FLOATS];
+    for (size_t i = 0; i < LIGHT_TILES_FLOATS; ++i)
+        lamps[i] = (light_t){.position = {0, 0, -1}, .range_m = 1.1f};
+    light_list_t list = {.lights = lamps, .count = LIGHT_TILES_FLOATS - 1};
+    light_tiles_build(tiles, list, clip);
+    const float *row = tiles->rows[0];
+    test_check(row[0] == LIGHT_TILES_FLOATS - 1, "eye-plane crossing includes edge of viewport");
+    test_check(row[LIGHT_TILES_FLOATS - 1] == LIGHT_TILES_FLOATS - 2, "preserve input order");
+    list.count++;
+    light_tiles_build(tiles, list, clip);
+    test_check(row[0] < 0, "overflow requests full per-fragment scan");
+    lamps[0] = (light_t){.position = {0, 0, -2}, .range_m = 0.01f};
+    list.count = 1;
+    light_tiles_build(tiles, list, clip);
+    test_check(row[0] == 0, "overflow marker resets between frames");
+    test_check(tiles->rows[(2 * LIGHT_TILES_Y + 3) * LIGHT_TILES_X + 5][0] == 1,
+               "left edge of near band");
+    test_check(tiles->rows[(3 * LIGHT_TILES_Y + 4) * LIGHT_TILES_X + 6][0] == 1,
+               "right edge of far band");
 }

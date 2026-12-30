@@ -94,6 +94,12 @@ static selftest_status_t selftest_push(rover_t *rover);
 /* Checks the course's F3 binding through the environment submitted by Rover. */
 static selftest_status_t selftest_shadow_toggle(rover_t *rover);
 
+/* Admit one optional upload in the borrowed game. Fail if staging or deferral broke. */
+static selftest_status_t selftest_warm_detail(rover_t *rover);
+
+/* Draw the preview on demand. Fail if it waits for a second optional grant. */
+static selftest_status_t selftest_preview_detail(rover_t *rover);
+
 /* Check that the requested low preset draws fewer casters than high in the same pose. */
 static selftest_status_t selftest_low_quality(rover_t *rover);
 
@@ -171,12 +177,19 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     SELFTEST_TRY(selftest_push(rover));
     if (rover->demo.host.truck)
         SELFTEST_TRY(selftest_truck(rover));
-    if (rover_draw(rover, true) != ROVER_OK || rover_draw(rover, false) != ROVER_OK)
+    if (rover_draw(rover, true) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    bool warm = rover->warm_limit_ns != 0;
+    if (warm)
+        SELFTEST_TRY(selftest_warm_detail(rover));
+    if (rover_draw(rover, false) != ROVER_OK)
         return SELFTEST_ERR_RUN;
     SELFTEST_TRY(selftest_picture(rover, frame_path));
     SELFTEST_TRY(selftest_shadow_toggle(rover));
     if (rover->quality.level == QUALITY_LOW)
         SELFTEST_TRY(selftest_low_quality(rover));
+    if (warm)
+        SELFTEST_TRY(selftest_preview_detail(rover));
     return selftest_live_frames(rover);
 }
 
@@ -215,6 +228,38 @@ selftest_status_t selftest_picture(rover_t *rover, const char *frame_path)
     free(frame.pixels);
     window_swap(rover->window);
     return status;
+}
+
+static selftest_status_t selftest_warm_detail(rover_t *rover)
+{
+    assert(rover && rover->warm_limit_ns);
+    demo_t *demo = &rover->demo;
+    if (!demo->staged_trim.vertices || (!rover->lean_lod && !demo->staged_fine.vertices))
+        return SELFTEST_ERR_RUN;
+    perf_render_t idle = {.gpu_supported = true, .gpu_available = true, .gpu_fresh = true};
+    rover_warm_detail(rover, &idle, 0);
+    if (mesh_is_live(demo->crate_trim))
+        return SELFTEST_ERR_RUN;
+    rover_warm_detail(rover, &idle, 0);
+    if (!mesh_is_live(demo->crate_trim) || demo->staged_trim.vertices ||
+        mesh_is_live(demo->crate_fine))
+        return SELFTEST_ERR_RUN;
+    return SELFTEST_OK;
+}
+
+static selftest_status_t selftest_preview_detail(rover_t *rover)
+{
+    assert(rover && !rover->demo.show_queue);
+    demo_t *demo = &rover->demo;
+    uint32_t trim = demo->crate_trim.vao;
+    demo->show_queue = true;
+    rover_status_t status = rover_draw(rover, false);
+    demo->show_queue = false;
+    if (status != ROVER_OK || !render_device_is_ok() || demo->crate_trim.vao != trim ||
+        demo->staged_fine.vertices || (!rover->lean_lod && !mesh_is_live(demo->crate_fine)))
+        return SELFTEST_ERR_RUN;
+    fprintf(stderr, "self-test warm detail reused staged meshes\n");
+    return SELFTEST_OK;
 }
 
 static selftest_status_t selftest_low_quality(rover_t *rover)

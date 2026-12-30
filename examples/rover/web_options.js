@@ -7,6 +7,7 @@ if (typeof window !== 'undefined') {
     if (query.get('join') === '1') args.push('--join');
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');
+    if (query.get('meshlets') === '1') args.push('--meshlets');
     const vehicle = query.get('vehicle');
     if (vehicle === 'classic' || vehicle === 'cybertruck') args.push('--vehicle=' + vehicle);
     if (query.get('grayscale') === '1') args.push('--grayscale');
@@ -16,9 +17,11 @@ if (typeof window !== 'undefined') {
     const planar = query.get('planar');
     if (planar === '1') args.push('--planar');
     else if (planar && /^[a-z]+$/.test(planar)) args.push('--planar=' + planar);
+    if (query.get('ibl') === '1') args.push('--ibl');
     if (query.get('wet-track') === '1') args.push('--wet-track');
+    if (query.get('warm-detail') === '1') args.push('--warm-detail');
     const preset = query.get('lod');
-    if (preset === 'lean' || preset === 'full') args.push('--lod=' + preset);
+    if (['lean', 'full', 'predict'].includes(preset)) args.push('--lod=' + preset);
     if (query.get('lod-run') === '1') args.push('--lod-run');
     if (query.has('lod-frame')) args.push('--lod-frame=' + query.get('lod-frame').slice(0, 4));
     const quality = query.get('quality');

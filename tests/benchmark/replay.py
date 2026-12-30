@@ -12,7 +12,7 @@ from run import BUILD, ENGINES, HERE, server
 
 # Independent contexts allow a direct byte comparison without saving thousands of PNGs.
 REPLAY = """async ({name, width, height, warmup, frames, pacing, engines, gpu}) => {
-    const {workload} = await import('./runner.js');
+    const {workload, renderer} = await import('./runner.js');
     const draws = [];
     for (const engine of engines) {
         const canvas = document.createElement('canvas');
@@ -25,8 +25,7 @@ REPLAY = """async ({name, width, height, warmup, frames, pacing, engines, gpu}) 
         if (gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER) !== gpu)
             throw Error('Device changed during replay');
         const scene = await workload(name, width / height);
-        const {setup} = await import('./' + engine + '.js');
-        const draw = await setup(canvas, gl, scene, engine === 'stream');
+        const draw = await renderer(canvas, gl, scene, engine);
         const bytes = new Uint8Array(width * height * 4);
         const rgba = new Uint32Array(bytes.buffer);
         const render = frame => { scene.update(frame); draw(); };
@@ -77,10 +76,11 @@ def replay(path):
     runner = check_output(["node", "--input-type=module", "-e", """
         import {build} from "esbuild";
         const result = await build({entryPoints:['runner.mjs'],write:false,format:'esm',
-            define:{BENCH_TEXTURED:process.argv[1]},
+            define:{BENCH_TEXTURED:process.argv[1], BENCH_FULL_SCENE:process.argv[2]},
             target:'es2022',bundle:true,minify:true,legalComments:'eof'});
         process.stdout.write(result.outputFiles[0].contents);
-    """, json.dumps(manifest.get("shader") == "shared-grit")], cwd=HERE, timeout=30)
+    """, json.dumps(manifest.get("shader") == "shared-grit"),
+        json.dumps(manifest.get("pipeline") == "full-scene-v1")], cwd=HERE, timeout=30)
     if runner != (BUILD / "runner.js").read_bytes():
         raise ValueError("Scene code changed after timing")
     flags = ["--enable-gpu"]

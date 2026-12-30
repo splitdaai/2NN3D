@@ -54,7 +54,7 @@ def check_orbit(cfg, manifest):
             and DIGEST.fullmatch(files[0].get("sha256", "")), "missing Orbit Rush build identity")
 
 
-def check_layout(trials, layout):
+def check_layout(trials, layout, full=False):
     """One moving set followed by static scenery, or all source parts individually."""
     require(layout in ("grouped", "separate"), "Unknown rigid layout")
     stream = set()
@@ -63,7 +63,11 @@ def check_layout(trials, layout):
         counts = stream if trial["engine"] == "stream" else contenders
         for a in trial["audit"]:
             require(type(a["draws"]) is int, "Invalid rigid draw counts")
-            counts.add(a["draws"])
+            draws = a["draws"]
+            if full:
+                require(draws % 2 == 1, "Expected two geometry views and one display draw")
+                draws = (draws-1)//2
+            counts.add(draws)
     require(len(stream) == 1 and min(stream) >= 2 and
             contenders == ({2} if layout == "grouped" else stream),
             "Mismatched rigid draw counts")
@@ -81,6 +85,9 @@ def validate(data, *, smoke=False):
     for field in ("groups", "batch", "width", "height", "warmup"):
         require(type(cfg[field]) is int and cfg[field] > 0, f"invalid {field}")
     check_orbit(cfg, data["manifest"])
+    pipeline = data["manifest"].get("pipeline", "opaque")
+    require(pipeline in ("opaque", "full-scene-v1"), "Unknown render pipeline")
+    full = pipeline == "full-scene-v1"
     for engine in (*ENGINES, "runner"):
         files = data["manifest"]["bundles"][engine]
         require(files and all(DIGEST.fullmatch(f["sha256"]) for f in files),
@@ -98,7 +105,7 @@ def validate(data, *, smoke=False):
         remaining.remove(key)
     require(not remaining, "incomplete RGB comparisons")
 
-    samples, images, totals = {}, {}, {}
+    samples, images, totals, shadows = {}, {}, {}, {}
     for t in data["trials"]:
         scene, engine, i = key = t["name"], t["engine"], t["repeat"]
         require(scene in scenes and engine in ENGINES and type(i) is int and 0 <= i < rounds
@@ -119,12 +126,27 @@ def validate(data, *, smoke=False):
                     f"terrain texture audit mismatch in {key}")
             require(a["triangles"] == expected and a["draws"] > 0 and a["uploads"] >= 0,
                     f"draw count or geometry mismatch in {key}")
+            if full:
+                pixels = a.get("shadowPixels")
+                require(type(pixels) is int, f"missing shadow coverage in {key}")
+                if a["frame"] == 0:
+                    require(0 < pixels <= cfg["width"] * cfg["height"]
+                            and shadows.setdefault(scene, pixels) == pixels,
+                            f"inconsistent shadow coverage in {key}")
+                else:
+                    require(pixels == 0, f"unexpected shadow probe in {key}")
+                triangles = (expected-1)//2
+                require(expected == 2*triangles+1 and triangles > 0
+                        and a.get("passes") == dict(shadow=triangles, lit=triangles, display=1),
+                        f"incomplete scene passes in {key}")
+            else:
+                require("passes" not in a, f"inconsistent opaque pipeline in {key}")
             digest = a["sha256"]
             require(DIGEST.fullmatch(digest) and images.setdefault((scene, a["frame"]), digest)
                     == digest, f"capture mismatch in {key} at frame {a['frame']}")
     require(len(samples) == rounds * len(scenes) * len(ENGINES), "incomplete trials")
     if "orbit" in scenes and "rigid" in data["manifest"]:
-        check_layout(data["trials"], data["manifest"]["rigid"])
+        check_layout(data["trials"], data["manifest"]["rigid"], full)
     return samples, (cfg, data["manifest"], data["browser"], gpu, images, totals)
 
 

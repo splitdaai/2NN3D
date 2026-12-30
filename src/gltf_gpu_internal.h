@@ -14,6 +14,7 @@ struct gltf_gpu {
     mesh_t *meshes;
     gltf_maps_t *images;
     texture_t white;
+    mesh_vertex_t *posed; /* Allocated on the first dynamic morph. */
 };
 
 #endif /* NN_GLTF_GPU_INTERNAL_H */

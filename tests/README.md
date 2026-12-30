@@ -50,6 +50,9 @@ brighten at the mirror direction and darken away from it. A flat normal map must
 every byte, as must a zero normal scale. Separate X and Y tilts test which side of
 the quad brightens with ordinary UVs, mirrored U and a reflected model. An unclipped
 sample under a grazing light must agree with the CPU evaluation within two sRGB codes.
+A black metal isolates the clearcoat highlight under both sun and local light.
+Through glass, both sides of a split reflection sample the same opposite cube face.
+On pure metal, changing transmission must preserve the entire framebuffer.
 Single-texel linear maps exercise
 green roughness and blue metallic independently in HDR and forced RGBA8. An additional
 check loads the authored [Toy Car maps](assets/ToyCar/README.md). Only base colour uses sRGB.
@@ -112,6 +115,11 @@ the base and tip of a moving quad, then evicts it and compares the fallback fram
 byte for byte. A second card behind the camera appears only in a planar reflection.
 Its reflected tip changes sides while its base stays fixed, and two identical
 frames reuse one capture.
+
+The inspector check follows reduced geometry and hidden nodes across slot reuse.
+With a window, the GPU test reads the projected marker and panel, checks HUD work
+is counted separately, then requires an exact match after omitting the overlay.
+
 An animated mesh crosses a screen threshold when posed. A coarse mesh with an
 incompatible joint count must fail before either pass starts.
 The GPU checks expect two albedo binds for 20 alternating draws. Blends at different
@@ -171,6 +179,11 @@ inputs and output scale. A uniform 17 × 9 field must remain within one code val
 at full bloom strength. At each resize the harness checks the recorded texture,
 framebuffer and renderbuffer names against the driver, accounting for name reuse.
 After teardown none may still be live.
+
+The render graph checks verify that two branches can share an earlier effect after an
+unused stage disappears. The GPU harness compares the FXAA result byte for byte with
+a chain containing three disconnected draws. It checks both channels of a two-input
+composite, the active target count and rejection of invalid dependencies.
 
 The cascade check moves the camera, block and slope together by 0, 200, 512 and -1024 m.
 Both nearest and filtered shadows must darken the same patch, leaving the exposed slope and
@@ -452,6 +465,32 @@ the run. Each comparison uses the same pixel budget and per-channel thresholds.
 
 A PR that changes a golden shows the before and after images and explains the visible change.
 
+## Wasm transforms
+
+`NN3D_WASM_SIMD` is off by default. With Emscripten it enables SIMD128 only for
+`src/core/mat.c`. Release builds can vectorize across the rows of a matrix product
+without changing the ordered additions within each dot product. Native builds ignore
+the switch. The WebAssembly test keeps its reference calculation scalar and checks all
+16 results byte for byte across 16,384 pairs of poses plus two products covering
+cancellation, signed zero and subnormals.
+
+After activating the SDK, run these commands from the repository root.
+
+```sh
+for mode in OFF ON; do
+    build="build-matrix-$mode"
+    emcmake cmake -S . -B "$build" -DNN3D_HEADLESS=ON -DCMAKE_BUILD_TYPE=Release \
+        -DNN3D_WASM_SIMD="$mode"
+    cmake --build "$build" --target nn3d_matrix_test
+    node "$build/tests/nn3d_matrix_test.js" --time
+done
+```
+
+The optional timing loop composes a 128-joint hierarchy under a moving root and
+projects its children. Compare corresponding checksums and repeat with the order
+reversed. Timings cover matrix products and their call overhead in Node. They give
+no estimate of total browser frame time. CTest only enforces arithmetic agreement.
+
 ## Run in Chrome
 
 ```sh
@@ -521,11 +560,44 @@ cmake --build build-web --target formation
 python3 -B tests/gpu/web_instances.py build-web/tests/gpu
 ```
 
-The test compares every RGBA pixel and the ordered visible instance IDs for 18 views,
-including a resize, a coplanar leader and an empty view. It also denies the adapter request
-to verify WebGL 2 fallback. If rasterization differs across drivers, inspect the differing
+The test compares every RGBA pixel and the ordered visible instance IDs for 18 views
+in both single and split draws. The split uses two mesh radii with compensating scales.
+Checks include a resize, an empty view and a coplanar leader that must lose the depth
+tie when its batch is submitted first. A repeated batch checks that visibility counts
+survive reuse. The test also denies the adapter request to verify WebGL 2 fallback. If rasterization differs across drivers, inspect the differing
 pixels before comparing speed.
 
 For manual inspection, serve the same directory on localhost and open
 `formation.html` for WebGL 2 or `formation.html?webgpu` to request WebGPU.
 Pan the camera and toggle the leader to expose the instance below it.
+
+### WebGPU host timings
+
+Use the same Release build of `formation` and a quiet GPU. The checkout needs the
+fork commit `d8b1b50c9f7c0e2c89701954f0a55ec8bee8f207` in its local Git history.
+The script reads the original host and WGSL from it without changing the checkout.
+
+```sh
+python3 -B tests/gpu/time_instances.py build-web/tests/gpu --json build-web/times.json
+```
+
+The four runs use the same 32,768 resident hulls at 960 × 540. The unculled
+control seeds the original indirect count and all instance IDs once, omitting the
+compute pass. The other runs use the original single-batch host, the new host
+with one batch and the new host with eight consecutive batches. The last run
+uses eight copies of the same mesh to isolate the cost of multiple draw groups.
+All use the same shading, depth and display passes.
+
+Before timing each route the test compares every pixel and checks the ordered IDs
+for all 12 camera positions against an independent sphere test or the identity
+list for the control. The fleet stays within the vertical and depth planes.
+Panning horizontally gives roughly 86%, 50% and 9% visibility. After a warmup
+the starting host rotates at every position. Four cycles give 192 samples per
+host per route. Use `--cycles 1` for a smoke check. Repeat the full run before
+interpreting differences.
+
+Submit time covers host drawing through queue submission, starting after Wasm
+marshaling. Completion time starts at the same point and includes the wait for
+`queue.onSubmittedWorkDone()` before the next sample. Both are wall times in
+milliseconds. They include browser overhead and exclude image and ID readback.
+They measure this isolated pass, not GPU timestamps or whole-game performance.

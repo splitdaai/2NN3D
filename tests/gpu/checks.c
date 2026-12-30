@@ -236,6 +236,7 @@ gpu_status_t gpu_check_switches(game_t *game)
     if (game == NULL)
         return GPU_ERR_ARG;
     static gpu_status_t (*const checks[])(game_t *) = {
+        gpu_check_morph,
         gpu_check_bar, gpu_check_bloom, gpu_check_material, gpu_check_mapped,
         gpu_check_texture_memory, gpu_check_output, gpu_check_day, gpu_check_local_lighting,
         gpu_check_appearance, gpu_check_indirect
