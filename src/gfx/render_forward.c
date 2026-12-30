@@ -12,7 +12,8 @@
 
 enum { FORWARD_MIN_TEXTURE_SIZE = 2048 };
 
-_Static_assert(LIGHT_TILES_HEIGHT <= FORWARD_MIN_TEXTURE_SIZE, "Forward table must fit WebGL 2");
+_Static_assert((int)LIGHT_TILES_HEIGHT <= FORWARD_MIN_TEXTURE_SIZE,
+               "Forward table must fit WebGL 2");
 _Static_assert(LIGHT_TILES_TEXELS >= GLSL_VECTORS_PER_LIGHT, "Each emitter occupies one row");
 
 struct render_forward {
