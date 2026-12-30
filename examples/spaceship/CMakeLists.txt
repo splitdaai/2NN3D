@@ -37,6 +37,24 @@ target_compile_options(spaceship PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
 
 set(cue "${CMAKE_CURRENT_SOURCE_DIR}/assets/switch.wav")
 if(EMSCRIPTEN)
+    option(SPACESHIP_WEB_CHART "Build the browser flight chart" OFF)
+    if(SPACESHIP_WEB_CHART)
+        if(NOT NN3D_WITH_INSTANCES)
+            message(FATAL_ERROR "The flight chart requires NN3D_WITH_INSTANCES")
+        endif()
+        target_sources(spaceship PRIVATE chart.c)
+        target_compile_definitions(spaceship PRIVATE SPACESHIP_WEB_CHART)
+        target_link_libraries(spaceship PRIVATE nn3d_web_inset)
+        set(chart_files "${PROJECT_SOURCE_DIR}/src/gfx/web_instances.mjs"
+                        "${PROJECT_SOURCE_DIR}/src/gfx/web_instances.wgsl")
+        set_property(TARGET spaceship APPEND PROPERTY LINK_DEPENDS ${chart_files})
+        add_custom_command(TARGET spaceship POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${chart_files}
+                    "$<TARGET_FILE_DIR:spaceship>" VERBATIM)
+        target_link_options(spaceship PRIVATE "--pre-js=${CMAKE_CURRENT_SOURCE_DIR}/chart.js")
+        set_property(TARGET spaceship APPEND PROPERTY LINK_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/chart.js")
+    endif()
     set(web_options "${CMAKE_CURRENT_SOURCE_DIR}/web_options.js")
     set(airframe meshes/body.obj meshes/wings.obj)
     if(NN3D_WEB_TARGET)

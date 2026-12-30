@@ -4,6 +4,8 @@
 #include "nn3d/mesh.h"
 #include "nn3d/scatter.h"
 
+enum { WEB_MAX_INSTANCES = 262144 };
+
 /* Emscripten only. One independently drawn opaque, white-albedo batch. Use a
  * dedicated canvas and attachInstanceDevice before creating batches. */
 typedef struct web_instances web_instances_t;

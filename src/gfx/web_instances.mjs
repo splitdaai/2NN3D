@@ -42,7 +42,7 @@ export async function attachInstanceDevice(module, canvas, {webgpu = false} = {}
     };
 }
 
-async function createGPU(canvas) {
+export async function createGPU(canvas) {
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) throw Error('WebGPU adapter unavailable');
     const device = await adapter.requestDevice();

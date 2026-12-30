@@ -271,3 +271,26 @@ Only the diagnostic `device.selection()` reads the IDs back. The raster pass use
 bottom-up orientation to match subpixel rounding. This costs one additional full-size
 colour texture and a fullscreen pass that copies rows in reverse order without filtering.
 See the [browser comparison](../../tests/README.md#webgpu-instance-comparison).
+
+## WebGPU view inside a WebGL game
+
+Link `nn3d_web_inset` for a second opaque view inside the normal Emscripten game.
+Copy `web_instances.mjs` and `web_instances.wgsl` beside the game script. The
+[flight chart](../../examples/spaceship/README.md#browser-flight-chart) uses
+this pass after the main scene and before HUD text.
+
+Initialize a zeroed `web_inset_t` with `web_inset_init` and a fixed mesh and count.
+Keep all CPU geometry alive until `web_inset_deinit` so a device change can rebuild the
+batch. Submit a rectangle, camera and complete instance array with `web_inset_draw` each
+frame. The rectangle must fit inside the single-sample canvas. Its origin is bottom left.
+Draw after the regular scene with the default framebuffer bound. The pass restores that
+framebuffer and its full viewport. Subsequent custom draws should bind their own state.
+Release on context loss or shutdown and initialize again after restoration.
+
+The first frame uses the current WebGL 2 instance renderer. Pass `true` to request
+WebGPU asynchronously. When ready, the WebGPU backend renders the inset offscreen
+and transfers the image to the game through a canvas texture upload. The browser may
+copy this image. A WebGL blit places it in the game without filtering. Device loss,
+adapter denial or a rejected transfer return the inset to WebGL 2. Each module can
+own either one inset or one standalone instance device. The main scene, materials,
+shadows and HUD still run in WebGL 2.

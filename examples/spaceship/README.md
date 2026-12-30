@@ -152,3 +152,34 @@ an interactive run to judge input latency and display interpolation.
 The [spec](inspect.json) sets per-tick limits on scene draws, triangles, binds,
 streamed bytes and HUD work. See the [report guide](../../docs/run-comparison.md#inspect-a-replay)
 for the timing breakdown and what the image check covers.
+
+## Browser flight chart
+
+Build the optional chart with Emscripten and serve the output from localhost or HTTPS.
+
+```sh
+emcmake cmake -S . -B build-chart -DCMAKE_BUILD_TYPE=Release -DSPACESHIP_WEB_CHART=ON
+cmake --build build-chart --target spaceship
+python3 -m http.server 8000 --bind 127.0.0.1 --directory build-chart/examples/spaceship
+```
+
+Open [the WebGPU chart](http://127.0.0.1:8000/spaceship.html?render=chart-gpu)
+or [the WebGL 2 chart](http://127.0.0.1:8000/spaceship.html?render=chart-gl).
+The main camera stays on WebGL 2. The chart starts on WebGL 2 while WebGPU
+initializes, and returns to it if the device is lost. The regular URL leaves the chart off.
+
+The overhead view follows the displayed ship, with the negative Z axis pointing up.
+The white arrow tracks heading. Amber marks the next gate, blue marks later gates
+and green marks completed gates. The caption gives range and the vertical correction
+to the next center in metres. The chart hides on a small canvas to avoid covering the controls.
+
+Run the browser check with Python Playwright and WebGPU-capable Chrome.
+
+```sh
+python3 -B examples/spaceship/tests/chart.py build-chart/examples/spaceship --frames 180
+```
+
+The check compares the inset pixels, verifies the surrounding game survived the blit
+and flies through the first checkpoint. It also forces device loss, WebGL restoration,
+transfer failure and adapter refusal. Optional `--frames` reports game callback intervals
+at launch. These include display pacing and cannot isolate GPU cost.

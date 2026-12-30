@@ -13,7 +13,6 @@
 enum {
     WEB_GL = 1,
     WEB_GPU = 2,
-    WEB_MAX_INSTANCES = 262144,
     WEB_MESH_WORDS = 4,
     WEB_VERTEX_FLOATS = 12,
     WEB_RECORD_FLOATS = 8,
