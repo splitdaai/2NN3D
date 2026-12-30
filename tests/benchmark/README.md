@@ -42,6 +42,50 @@ machines. The runner serves only `build/` on an ephemeral loopback port. Use a n
 python3 -B run.py --scenes forest flight --repeats 1 --groups 6 --pacing 0 --out results/smoke
 ```
 
+### Matched full scene
+
+Add `--full-scene` at build time for a matched multi-pass benchmark. It works with
+the Cybertruck, textured Cybertruck and all five controls. The default build still
+measures one opaque pass. Use fresh output paths and replay each build before
+replacing it. The commands below assume the local drive is ready.
+
+```sh
+npm run build -- --full-scene --orbit
+python3 -B run.py --channel chrome --out results/drive-full
+python3 -B replay.py results/drive-full/results.json
+python3 -B report.py results/drive-full
+python3 -B run.py --channel chrome --controls --out results/controls-full
+python3 -B replay.py results/controls-full/results.json
+python3 -B report.py results/controls-full
+npm run build -- --full-scene --orbit --textured
+python3 -B run.py --channel chrome --out results/grit-full
+python3 -B replay.py results/grit-full/results.json
+python3 -B report.py results/grit-full
+```
+
+Each frame updates the same poses once. Each adapter submits all geometry twice,
+first to a 2048 × 2048 directional depth map and then to a full-resolution
+RGBA16F colour target with 24-bit depth. The contenders reuse dynamic buffer
+updates across views. The streaming control still streams every draw.
+The shared WebGL 2 display pass reconstructs world positions from camera depth,
+uses the production 2NN3D receiver-plane shadow filter, attenuates its
+contribution in fog, tone maps and applies a display gamma. The shadow map follows the camera at a fixed scale and
+fades at its edges. The build requires `EXT_color_buffer_float` on every adapter.
+
+The runner checks viewport and geometry totals by framebuffer after timing. It
+also disables shadow attenuation for an extra resolve at frame zero to verify a
+visible contribution. All four adapters must agree on the affected pixel count,
+checkpoints and full RGBA replay. The report includes both geometry views and
+one fullscreen triangle. The manifest labels this workload `full-scene-v1`.
+Compare campaigns with identical manifests.
+
+The measured frame includes both submissions, framebuffer changes, the common
+post-processing work and graphics state restoration. Material input remains the
+same vertex tints, sun, ambient light, fog and optional sRGB terrain across engines.
+This compares a controlled full scene. It does not rank each engine’s own shadow
+implementation, production post stack, game loop or simulation. For the complete
+2NN3D `render_draw` path across revisions, use the separate [drive test](ORBIT.md).
+
 ### Shader control
 
 By default all three contenders use the matched opaque white shader. The C
@@ -106,7 +150,7 @@ the rest of `render_draw`, including its scene queue and display passes. The con
 retains the shader of the selected engine revision. The C renderer may issue an
 array draw for an identity index stream. This submits the same vertices in the same order.
 
-The benchmark isolates instance rendering. It cannot rank complete games, the engines'
+The default benchmark isolates instance rendering. It cannot rank complete games, the engines'
 physics solvers, live network latency, per-pixel light selection, post-processing, or
 mobile performance. JavaScript and WebAssembly code sizes cover only what these adapters
 link. Results include local startup, JS heap and backing storage after collection, and

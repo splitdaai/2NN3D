@@ -59,6 +59,27 @@ class ConsistencyTests(unittest.TestCase):
             samples["physics", "three", i] = [0.23593750037252903]*3
         self.assertFalse(self.verdict(samples))
 
+    def test_require_actual_geometry_on_both_views(self):
+        data = fixture()
+        data["manifest"]["pipeline"] = "full-scene-v1"
+        for row in data["trials"]:
+            row["expected"] = 9
+            for a in row["audit"]:
+                a.update(triangles=9, draws=3, passes=dict(shadow=4, lit=4, display=1),
+                         shadowPixels=200 if a["frame"] == 0 else 0)
+        validate(data)
+        first = data["trials"][0]["audit"][0]
+        first["shadowPixels"] = 0
+        with self.assertRaisesRegex(ValueError, "shadow coverage"):
+            validate(data)
+        first["shadowPixels"] = 200
+        first["passes"].update(shadow=0, lit=8)
+        with self.assertRaisesRegex(ValueError, "scene passes"):
+            validate(data)
+        del data["manifest"]["pipeline"]
+        with self.assertRaisesRegex(ValueError, "opaque pipeline"):
+            validate(data)
+
     def test_invalid_evidence(self):
         for change in (
             lambda d: d["config"].update(repeats=3),

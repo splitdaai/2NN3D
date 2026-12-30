@@ -59,6 +59,20 @@ class ProtocolTests(unittest.TestCase):
         self.assertNotIn("Geometric mean", paired(data))
         self.assertEqual(receipt(b"", data)["frames"], {"orbit": 700})
 
+    def test_full_scene_counts_both_views_and_one_present(self):
+        data = orbit_run()
+        data["manifest"].update(pipeline="full-scene-v1", rigid="grouped")
+        for row in data["trials"]:
+            row["expected"] = 9
+            for sample in row["audit"]:
+                sample.update(draws=sample["draws"]*2 + 1, triangles=9,
+                              shadowPixels=123 if sample["frame"] == 0 else 0,
+                              passes=dict(shadow=4, lit=4, display=1))
+        self.assertTrue(assess(data)["passed"])
+        data["trials"][1]["audit"][0]["draws"] -= 1
+        with self.assertRaisesRegex(ValueError, "display draw"):
+            assess(data)
+
     def test_textured_drive_needs_matching_gpu_checks_for_every_adapter(self):
         data = orbit_run()
         data["manifest"]["shader"] = "shared-grit"

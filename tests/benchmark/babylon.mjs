@@ -103,10 +103,15 @@ export async function setup(canvas, gl, workload) {
     })
     for (const material of materials) material.freeze()
 
-    return function draw() {
+    return function draw(refresh = true, side = 0) {
+        if (BENCH_FULL_SCENE) {
+            // Babylon reapplies the camera viewport relative to the canvas at each render.
+            scene.activeCamera.viewport.width = side ? side / width : 1
+            scene.activeCamera.viewport.height = side ? side / height : 1
+        }
         Matrix.FromArrayToRef(workload.clip, 0, clip)
         Vector3.FromArrayToRef(workload.eye, 0, eye)
-        for (const { instances, batch } of updates) {
+        if (refresh) for (const { instances, batch } of updates) {
             const { data, first, end } = batch
             if (end <= first) continue
             const span = !first && end*8 === data.length ? data : data.subarray(first*8, end*8)
