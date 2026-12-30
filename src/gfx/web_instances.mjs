@@ -85,14 +85,16 @@ async function createGPU(canvas) {
 function gpuHost(context, device, layout, compute, render, present, format) {
     const usage = GPUBufferUsage;
     const batches = new Map();
-    let depth, color, source, last, failed = false;
+    // All batches use the same view. The final vec3 occupies one padded 16-byte slot.
+    const view = device.createBuffer({size:112, usage:usage.UNIFORM | usage.COPY_DST});
+    let depth, color, source, plan, failed = false;
     device.lost.then(() => { failed = true; });
     device.addEventListener('uncapturederror', event => {
         failed = true;
         console.error(event.error.message);
     });
 
-    function upload(owner, vertices, indices, records) {
+    function upload(owner, vertices, indices, records, radius) {
         const buffers = [];
         function buffer(size, flags, data) {
             if (size > device.limits.maxBufferSize) throw Error('Device buffer limit');
@@ -106,19 +108,20 @@ function gpuHost(context, device, layout, compute, render, present, format) {
         try {
             const vertex = buffer(vertices.byteLength, usage.VERTEX, vertices);
             const index = buffer(indices.byteLength, usage.INDEX, indices);
-            const view = buffer(112, usage.UNIFORM);
             const items = buffer(records.byteLength, usage.STORAGE, records);
             const ranks = buffer(count * 4, usage.STORAGE);
             const blocks = buffer(groups * 4, usage.STORAGE);
-            const indirect = buffer(20, usage.STORAGE | usage.INDIRECT | usage.COPY_SRC,
-                                    new Uint32Array([indices.byteLength / 4,0,0,0,0]));
+            const command = new Uint32Array([indices.byteLength / 4,0,0,0,0,0]);
+            new Float32Array(command.buffer)[5] = radius;
+            const indirect = buffer(command.byteLength,
+                usage.STORAGE | usage.INDIRECT | usage.COPY_SRC, command);
             const visible = buffer(count * 4, usage.STORAGE | usage.COPY_SRC);
             const entry = (buffer,binding) => ({binding, resource:{buffer}});
             const input = device.createBindGroup({layout,
                 entries:[view,items,ranks,blocks,indirect,visible].map(entry)});
             const output = device.createBindGroup({layout:render.getBindGroupLayout(0),
                 entries:[entry(view,0),entry(items,1),entry(visible,6)]});
-            batches.set(owner, {buffers,groups,vertex,index,view,items,indirect,visible,input,output});
+            batches.set(owner, {owner,buffers,groups,vertex,index,items,indirect,visible,input,output});
             return true;
         } catch (err) {
             for (const b of buffers) b.destroy();
@@ -126,12 +129,34 @@ function gpuHost(context, device, layout, compute, render, present, format) {
         }
     }
 
-    function draw(owner, uniforms) {
-        const b = batches.get(owner);
-        if (!b || failed) return false;
+    // Reuse the ordered indirect draws across camera and instance edits. Only the
+    // list of mesh bindings is static. The GPU rewrites counts and IDs every frame.
+    function prepare(owners) {
+        if (plan && plan.list.length === owners.length &&
+            plan.list.every((batch, i) => batch.owner === owners[i])) return true;
+        const list = Array.from(owners, owner => batches.get(owner));
+        if (list.includes(undefined)) return false;
+        const bundle = device.createRenderBundleEncoder({
+            colorFormats:[format], depthStencilFormat:'depth24plus'
+        });
+        bundle.setPipeline(render);
+        for (const b of list) {
+            bundle.setBindGroup(0, b.output);
+            bundle.setVertexBuffer(0, b.vertex);
+            bundle.setIndexBuffer(b.index, 'uint32');
+            bundle.drawIndexedIndirect(b.indirect, 0);
+        }
+        // Dispatch each owner once even if the caller draws it more than once.
+        plan = {list, unique:[...new Set(list)], bundles:[bundle.finish()]};
+        return true;
+    }
+
+    function draw(owners, uniforms) {
+        if (failed) return false;
         const {width,height} = context.canvas;
         if (!width || !height || Math.max(width,height) > device.limits.maxTextureDimension2D)
             return false;
+        if (!prepare(owners)) return false;
         if (!depth || depth.width !== width || depth.height !== height) {
             depth?.destroy();
             color?.destroy();
@@ -142,13 +167,15 @@ function gpuHost(context, device, layout, compute, render, present, format) {
             depth = device.createTexture({size:[width,height], format:'depth24plus',
                                           usage:GPUTextureUsage.RENDER_ATTACHMENT});
         }
-        device.queue.writeBuffer(b.view, 0, uniforms);
+        device.queue.writeBuffer(view, 0, uniforms);
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginComputePass();
-        pass.setBindGroup(0, b.input);
         for (const pipeline of compute) {
             pass.setPipeline(pipeline);
-            pass.dispatchWorkgroups(pipeline === compute[1] ? 1 : b.groups);
+            for (const b of plan.unique) {
+                pass.setBindGroup(0, b.input);
+                pass.dispatchWorkgroups(pipeline === compute[1] ? 1 : b.groups);
+            }
         }
         pass.end();
         const raster = encoder.beginRenderPass({
@@ -157,11 +184,7 @@ function gpuHost(context, device, layout, compute, render, present, format) {
             depthStencilAttachment:{view:depth.createView(), depthLoadOp:'clear',
                                     depthClearValue:1, depthStoreOp:'discard'}
         });
-        raster.setPipeline(render);
-        raster.setBindGroup(0, b.output);
-        raster.setVertexBuffer(0, b.vertex);
-        raster.setIndexBuffer(b.index, 'uint32');
-        raster.drawIndexedIndirect(b.indirect, 0);
+        raster.executeBundles(plan.bundles);
         raster.end();
         const display = encoder.beginRenderPass({colorAttachments:[{
             view:context.getCurrentTexture().createView(), loadOp:'clear', storeOp:'store',
@@ -172,20 +195,20 @@ function gpuHost(context, device, layout, compute, render, present, format) {
         display.draw(3);
         display.end();
         device.queue.submit([encoder.finish()]);
-        last = b;
         return true;
     }
 
     function release(owner) {
         const batch = batches.get(owner);
-        if (batch === last) last = null;
+        if (plan?.list.includes(batch)) plan = null;
         if (batch) for (const b of batch.buffers) b.destroy();
         batches.delete(owner);
     }
 
     // Explicit diagnostic. No readbacks or CPU copies of selected IDs on the draw path.
-    async function selection() {
-        if (!last || failed) throw Error('No completed submission');
+    async function selection(index = 0) {
+        const last = Number.isInteger(index) && plan?.list[index];
+        if (!last || failed) throw Error('No submitted batch at this index');
         const size = 4 + last.visible.size;
         const staging = device.createBuffer({size, usage:usage.COPY_DST | usage.MAP_READ});
         try {
@@ -213,6 +236,7 @@ function gpuHost(context, device, layout, compute, render, present, format) {
         },
         close() {
             for (const key of batches.keys()) release(key);
+            view.destroy();
             depth?.destroy();
             color?.destroy();
             context.unconfigure();

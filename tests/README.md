@@ -521,11 +521,44 @@ cmake --build build-web --target formation
 python3 -B tests/gpu/web_instances.py build-web/tests/gpu
 ```
 
-The test compares every RGBA pixel and the ordered visible instance IDs for 18 views,
-including a resize, a coplanar leader and an empty view. It also denies the adapter request
-to verify WebGL 2 fallback. If rasterization differs across drivers, inspect the differing
+The test compares every RGBA pixel and the ordered visible instance IDs for 18 views
+in both single and split draws. The split uses two mesh radii with compensating scales.
+Checks include a resize, an empty view and a coplanar leader that must lose the depth
+tie when its batch is submitted first. A repeated batch checks that visibility counts
+survive reuse. The test also denies the adapter request to verify WebGL 2 fallback. If rasterization differs across drivers, inspect the differing
 pixels before comparing speed.
 
 For manual inspection, serve the same directory on localhost and open
 `formation.html` for WebGL 2 or `formation.html?webgpu` to request WebGPU.
 Pan the camera and toggle the leader to expose the instance below it.
+
+### WebGPU host timings
+
+Use the same Release build of `formation` and a quiet GPU. The checkout needs the
+fork commit `d8b1b50c9f7c0e2c89701954f0a55ec8bee8f207` in its local Git history.
+The script reads the original host and WGSL from it without changing the checkout.
+
+```sh
+python3 -B tests/gpu/time_instances.py build-web/tests/gpu --json build-web/times.json
+```
+
+The four runs use the same 32,768 resident hulls at 960 × 540. The unculled
+control seeds the original indirect count and all instance IDs once, omitting the
+compute pass. The other runs use the original single-batch host, the new host
+with one batch and the new host with eight consecutive batches. The last run
+uses eight copies of the same mesh to isolate the cost of multiple draw groups.
+All use the same shading, depth and display passes.
+
+Before timing each route the test compares every pixel and checks the ordered IDs
+for all 12 camera positions against an independent sphere test or the identity
+list for the control. The fleet stays within the vertical and depth planes.
+Panning horizontally gives roughly 86%, 50% and 9% visibility. After a warmup
+the starting host rotates at every position. Four cycles give 192 samples per
+host per route. Use `--cycles 1` for a smoke check. Repeat the full run before
+interpreting differences.
+
+Submit time covers host drawing through queue submission, starting after Wasm
+marshaling. Completion time starts at the same point and includes the wait for
+`queue.onSubmittedWorkDone()` before the next sample. Both are wall times in
+milliseconds. They include browser overhead and exclude image and ID readback.
+They measure this isolated pass, not GPU timestamps or whole-game performance.

@@ -32,11 +32,11 @@ try {
     const engine = await create({canvas});
     const webgpu = new URLSearchParams(location.search).has('webgpu');
     const device = await attachInstanceDevice(engine, canvas, {webgpu});
-    if (!engine._formation_init()) throw Error('Could not upload formation');
-    output.textContent = device.backend === 'webgpu' ? 'WebGPU · compute + indirect draw'
+    if (!engine._formation_init(1)) throw Error('Could not upload formation');
+    output.textContent = device.backend === 'webgpu' ? 'WebGPU · two indirect draws'
         : device.fallback ? 'WebGL 2 · WebGPU unavailable' : 'WebGL 2 · CPU visibility';
     const draw = () => {
-        if (!engine._formation_draw(pan.valueAsNumber)) output.textContent = 'Device unavailable';
+        if (!engine._formation_draw(pan.valueAsNumber, 0)) output.textContent = 'Device unavailable';
     };
     pan.oninput = draw;
     lead.onchange = () => {
