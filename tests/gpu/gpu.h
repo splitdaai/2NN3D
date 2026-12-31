@@ -115,6 +115,8 @@ struct game {
     uint64_t last_present_ns;
     gpu_timer_check_t timer_check;
     size_t timer_check_frames;
+    struct gpu_field *field; /* Owns the grass fixture between upload checks. */
+    bool field_done;
 #ifdef NN3D_DRAW_TRACE
     size_t trace_checks;
     bool trace_done;
@@ -247,8 +249,12 @@ gpu_status_t gpu_check_depth(game_t *game);
 gpu_status_t gpu_check_stream(void);
 #endif
 
-/* Measures instanced grass and checks placement, wind, culling and shadow reception. */
+/* Check grass and advance the upload test by one host frame until field_done.
+ * Return GPU_ERR_RUN if no completed slot can be reused within the frame limit. */
 gpu_status_t gpu_check_field(game_t *game);
+
+/* Release a partial grass check before the fixture's GL context is destroyed. */
+void gpu_field_deinit(game_t *game);
 
 /* Check a single quad in opaque and grass batches using the fixture's scratch frames. */
 gpu_status_t gpu_check_instances(game_t *game);

@@ -12,6 +12,16 @@ static const indirect_scene_t RED = {
     .count = 1,
     .spheres = {{.center.z = 1, .radius_m = 0.6f, .emission.x = 1}}
 };
+static const indirect_scene_t GREEN = {
+    .count = 1,
+    .spheres = {{.center.z = 1, .radius_m = 0.5f, .albedo.y = 1}}
+};
+
+typedef struct {
+    float *component;
+    float value;
+    const char *name;
+} indirect_change_t;
 
 /* Check the projected directional terms and a completely obscured emitter. */
 static void test_indirect_bake(void);
@@ -40,7 +50,10 @@ static void test_indirect_limits(void);
 /* A moving source must finish one coherent sweep even under single-probe budgets. */
 static void test_indirect_sweep(void);
 
-/* Check one-bounce transport from a point and a narrow spot onto a green proxy. */
+/* Each edit to a lamp or the sun must independently restart a completed sweep. */
+static void test_indirect_source_key(void);
+
+/* Check one-bounce transport from point lights and a narrow spot onto a green proxy. */
 static void test_indirect_local(void);
 
 /* Changes of volume discard old lighting, malformed snapshots preserve current work. */
@@ -49,6 +62,7 @@ static void test_indirect_invalidations(void);
 void test_indirect_run(void)
 {
     test_indirect_sweep();
+    test_indirect_source_key();
     test_indirect_local();
     test_indirect_invalidations();
     test_indirect_bake();
@@ -330,14 +344,48 @@ static void test_indirect_sweep(void)
                probes.next_probe == 0, "unchanged source skips tracing");
 }
 
+static void test_indirect_source_key(void)
+{
+    indirect_source_t source = {
+        .grid = {.spacing_m = 1, .sun = {1, 1, 1}, .light_dir.z = 1},
+        .scene = GREEN, .light_count = 1,
+        .lights = {{.type = LIGHT_SPOT, .color = {1, 1, 1}, .range_m = 4, .intensity = 1,
+                    .direction.z = 1, .inner_rad = 0.1f, .outer_rad = 0.3f}}
+    };
+    indirect_probes_t finished = {0};
+    if (!test_check(indirect_refresh(&finished, &source, INDIRECT_PROBES) == INDIRECT_OK &&
+                    finished.field.spacing_m > 0 && !finished.next_probe, "finish lit sweep"))
+        return;
+    indirect_source_t changed = source;
+    if (!test_check(indirect_refresh(&finished, &changed, 1) == INDIRECT_OK &&
+                    finished.next_probe == 0, "identical lamp and sun reuse the field"))
+        return;
+    light_t *lamp = changed.lights;
+    const indirect_change_t edits[] = {
+        {&lamp->position.x, 1, "lamp position restarts sweep"},
+        {&lamp->color.y, 0, "lamp colour restarts sweep"},
+        {&lamp->intensity, 2, "lamp intensity restarts sweep"},
+        {&lamp->range_m, 2, "lamp range restarts sweep"},
+        {&lamp->direction.y, 1, "spot direction restarts sweep"},
+        {&lamp->inner_rad, 0.2f, "inner angle restarts sweep"},
+        {&lamp->outer_rad, 0.4f, "outer angle restarts sweep"},
+        {&changed.grid.sun.y, 0, "sun colour restarts sweep"},
+        {&changed.grid.light_dir.x, 1, "sun direction restarts sweep"}
+    };
+    for (size_t i = 0; i < sizeof(edits) / sizeof(edits[0]); ++i) {
+        indirect_probes_t probes = finished;
+        changed = source;
+        *edits[i].component = edits[i].value;
+        test_check(indirect_refresh(&probes, &changed, 1) == INDIRECT_OK &&
+                   probes.next_probe == 1, edits[i].name);
+    }
+}
+
 static void test_indirect_local(void)
 {
     indirect_probes_t probes = {0};
     indirect_source_t source = {
-        .grid = GRID, .scene = {.count = 1, .spheres = {{
-            .center.z = 1, .radius_m = 0.5f, .albedo.y = 1
-        }}},
-        .light_count = 1,
+        .grid = GRID, .scene = GREEN, .light_count = 1,
         .lights = {{.color = {1, 1, 1}, .range_m = 2, .intensity = 1}}
     };
     const float *center = &probes.field.coefficients[CENTER];
@@ -358,6 +406,14 @@ static void test_indirect_local(void)
     lamp->range_m = 0.1f;
     test_check(indirect_refresh(&probes, &source, INDIRECT_PROBES) == INDIRECT_OK &&
                center[4] == 0, "short reach cannot light the surface");
+    *lamp = (light_t){.position.z = 2, .color = {1, 1, 1}, .range_m = 4, .intensity = 1};
+    test_check(indirect_refresh(&probes, &source, INDIRECT_PROBES) == INDIRECT_OK &&
+               center[4] == 0, "a lamp behind the proxy cannot subtract light");
+    source.light_count = 2;
+    source.lights[1] = *lamp;
+    source.lights[1].position.z = 0;
+    test_check(indirect_refresh(&probes, &source, INDIRECT_PROBES) == INDIRECT_OK &&
+               center[4] > 0, "a second lamp lights the front of the proxy");
 }
 
 static void test_indirect_invalidations(void)

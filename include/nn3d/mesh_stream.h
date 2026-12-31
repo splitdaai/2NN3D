@@ -60,10 +60,12 @@ const mesh_cache_t *mesh_stream_cache(const mesh_stream_t *stream);
 mesh_stream_frame_t mesh_stream_step(mesh_stream_t *stream, const renderer_t *renderer,
                                       const scene_t *scene, size_t upload_bytes);
 
-/* Call instead of mesh_stream_step after drawing the borrowed pass. Only when all
- * serviceable requests are satisfied, predict one additional page within the same
- * budgets. Changed demand can cancel a hint. Zero motion or a displacement beyond
- * the far plane distance disables prediction for that step.
+/* Call instead of mesh_stream_step after drawing the borrowed pass. A missing page
+ * requested by either view blocks prediction even when it exceeds a budget. Failed
+ * requests do not block it. At most one additional page uses the same budgets.
+ * A hint can report an error in frame.status even when all visible pages are ready.
+ * Changed demand can cancel a hint. Zero motion or a displacement beyond the far
+ * plane distance disables prediction for that step.
  * Invalid pass, nonfinite velocity or invalid horizon gives MESH_ERR_ARG. */
 mesh_stream_frame_t mesh_stream_step_ahead(mesh_stream_t *stream, const renderer_t *renderer,
                                            const render_pass_t *pass, mesh_lookahead_t motion);

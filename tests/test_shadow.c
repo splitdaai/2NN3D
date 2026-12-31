@@ -568,7 +568,7 @@ static void test_shadow_slots(renderer_t *renderer, render_pass_t *pass)
     render_shadow_history_t *history = &renderer->shadow_history;
     pass->env.shadow.cascades = 0;
     draw_entry_t left = renderer->queue.entries[0];
-    left.model = mat_translate(vec_make(-0.5f, 0, 0));
+    left.model = mat_translate(vec_make(-0.5f, 0.5f, 0));
     left.node = 2;
     draw_entry_t right = left;
     right.model = mat_translate(vec_make(0.5f, 0, 0));
@@ -584,6 +584,12 @@ static void test_shadow_slots(renderer_t *renderer, render_pass_t *pass)
     entries[0].node = 1;
     test_check(render_shadow_tiles(renderer, pass) == 1 && history->regions[0].right < 128 &&
                history->count == 2, "replace the left caster without touching the right");
+    entries[0].model = mat_translate(vec_make(-0.5f, -0.5f, 0));
+    test_check(render_shadow_tiles(renderer, pass) == 1 && history->regions[0].bottom <= 48 &&
+               history->regions[0].top >= 208, "downward motion covers both caster positions");
+    entries[0].model = left.model;
+    test_check(render_shadow_tiles(renderer, pass) == 1 && history->regions[0].bottom <= 48 &&
+               history->regions[0].top >= 208, "upward motion covers both caster positions");
     renderer->queue.count = 1;
     test_check(render_shadow_tiles(renderer, pass) == 1 && history->regions[0].left > 128 &&
                history->count == 1, "only the removed slot needs repair");
@@ -601,4 +607,12 @@ static void test_shadow_bounds(void)
     r = render_shadow_bounds(clip, 0.25f, 256);
     test_check(!r.left && !r.bottom && r.right == 256 && r.top == 256,
                "nonfinite projected extent falls back to the entire tile");
+    clip = mat_identity();
+    clip.m[2 * MAT_ORDER] = 1;
+    r = render_shadow_bounds(clip, 0.25f, 256);
+    test_check(r.left <= 83 && r.right >= 173, "caster depth expands the horizontal footprint");
+    clip.m[MAT_ORDER - 1] = 0.5f;
+    r = render_shadow_bounds(clip, 0.25f, 256);
+    test_check(!r.left && !r.bottom && r.right == 256 && r.top == 256,
+               "perspective projection falls back to the entire tile");
 }

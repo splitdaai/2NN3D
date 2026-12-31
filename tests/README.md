@@ -13,6 +13,10 @@ verify the software limit.
 
 `nn3d_core_test` links only the core library. Its module suites write small fixtures into the directory passed on the command line. Use `-DNN3D_HEADLESS=ON` to build without SDL or OpenGL, or use `ctest -LE gpu` to skip window tests in a full build.
 
+With `-DNN3D_DRAW_TRACE=ON`, `nn3d_trace_test` runs even in a headless build. A
+deterministic timer checks all 100 draws of a long view interleaved with shorter
+views, then checks that sampling restarts when the long view disappears.
+
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
 The renderer check starts a second renderer with three programs and prepares shadows,
@@ -151,7 +155,10 @@ per-frame samples, triangle counts and matched image checks.
 The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
 motion, repeatable captures, shadow reception and fully culled batches. It compares
 resident and streamed spans across views, replaces both a subrange and a whole buffer,
-and checks that returning from opaque rendering restores alpha cutouts. Compare the
+and checks that returning from opaque rendering restores alpha cutouts. It also checks
+fallbacks with sync disabled and fills all rotating upload slots. On later game frames
+it draws different cells and requires slot reuse within 32 frames, comparing every
+pixel with ordinary uploads. Compare the
 `Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
 the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
 in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.

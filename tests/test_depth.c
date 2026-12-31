@@ -17,6 +17,16 @@ typedef struct {
     size_t target;
 } test_depth_t;
 
+/* Check six conservative limits against a single source and a unit-radius target. */
+static void test_depth_guards(test_depth_t *fixture);
+
+/* Build two independent triangles from six borrowed positions. Keep the target visible. */
+static bool test_depth_visible(test_depth_t *fixture, const vec3_t *points, vec3_t target,
+                               float radius);
+
+/* Use a rectangular panel at the given depth with fixed lower and left edges. */
+static bool test_depth_panel(test_depth_t *fixture, vec3_t upper, vec3_t target, float radius);
+
 /* Attempt malformed captures without overwriting a valid source. */
 static void test_depth_invalid(void);
 
@@ -39,6 +49,7 @@ void test_depth_run(void)
     if (test_check(fixture && test_depth_setup(fixture), "depth: prepare overlapping walls")) {
         test_depth_motion(fixture);
         test_depth_gaps(fixture);
+        test_depth_guards(fixture);
     }
     free(fixture);
 }
@@ -162,4 +173,71 @@ static void test_depth_gaps(test_depth_t *fixture)
     --source->mesh.ebo;
     ++source->node.generation;
     test_check(test_depth_frame(fixture, false), "depth: reject stale source");
+}
+
+static void test_depth_guards(test_depth_t *fixture)
+{
+    static const vec3_t split[] = {
+        {-3.6f, -3.6f, -4}, {3.6f, -3.6f, -4}, {3.6f, 3.6f, -4},
+        {-3.5f, 3.4f, -4}, {-3.4f, 3.5f, -4}, {-3.6f, 3.6f, -4}
+    };
+    static const vec3_t slope[] = {
+        {-1.6f, -1.6f, -2}, {16, -16, -20}, {16, 16, -20},
+        {-1.6f, -1.6f, -2}, {16, 16, -20}, {-1.6f, 1.6f, -2}
+    };
+    mat_perspective_t lens = {.fov_y_rad = MAT_PI / 2, .aspect = 1, .near_m = 0.1f, .far_m = 40};
+    fixture->view = (draw_view_t){.view = mat_identity(), .height_px = 4096, .shadows = true};
+    fixture->pyramid.sources[1] = (depth_source_t){0};
+    if (!test_check(mat_perspective(&fixture->view.projection, lens) == MAT_OK,
+                    "depth: square guard view"))
+        return;
+    test_check(test_depth_visible(fixture, split, vec_make(-4, 4, -10), 0.3f),
+               "depth: separate triangles leave a gap across the diagonal");
+    test_check(test_depth_panel(fixture, vec_make(1.84f, 3.6f, -4), vec_make(4.54f, 0, -10), 0.1f),
+               "depth: covering the cell centre does not cover its right edge");
+    test_check(test_depth_visible(fixture, slope, vec_make(4.8f, 0, -8), 0.1f),
+               "depth: tilted wall ends behind the target");
+    test_check(test_depth_panel(fixture, vec_make(3.6f, 1.88f, -4), vec_make(0, 0, -10), 3.29f),
+               "depth: an uncovered child leaves the parent open");
+    test_check(test_depth_panel(fixture, vec_make(1.88f, 3.6f, -4), vec_make(4.5f, 0, -10), 0.25f),
+               "depth: the last column exposes the target");
+    test_check(test_depth_panel(fixture, vec_make(3.6f, 3.6f, -4), vec_make(0, 0, -4.054f), 0.05f),
+               "depth: a four millimetre gap is within the 16-bit depth margin");
+}
+
+static bool test_depth_panel(test_depth_t *fixture, vec3_t upper, vec3_t target, float radius)
+{
+    vec3_t lower = vec_make(-3.6f, -3.6f, upper.z);
+    vec3_t points[] = {
+        lower, {upper.x, lower.y, upper.z}, upper, lower, upper, {lower.x, upper.y, upper.z}
+    };
+    return test_depth_visible(fixture, points, target, radius);
+}
+
+static bool test_depth_visible(test_depth_t *fixture, const vec3_t *points, vec3_t target,
+                               float radius)
+{
+    assert(fixture && points);
+    mesh_vertex_t vertices[6] = {0};
+    for (size_t i = 0; i < 6; ++i) {
+        vec3_t p = points[i];
+        vertices[i] = (mesh_vertex_t){.px = p.x, .py = p.y, .pz = p.z};
+    }
+    uint32_t indices[] = {0, 1, 2, 3, 4, 5};
+    mesh_cpu_t cpu = {.vertices = vertices, .indices = indices,
+                      .vertex_count = 6, .index_count = 6};
+    mesh_t wall = {.vao = 7, .index_count = 6, .radius_m = mesh_radius(&cpu)};
+    mesh_t unit = {.vao = 8, .index_count = 3, .radius_m = 1};
+    texture_t white = {.id = 1};
+    scene_t *scene = &fixture->scene;
+    depth_source_t *source = fixture->pyramid.sources;
+    vec3_t scale = vec_make(radius, radius, radius);
+    return scene_init(scene) == SCENE_OK && depth_capture(source, wall, &cpu) == DRAW_OK &&
+           test_add_root(scene, &fixture->left, vec_zero()) &&
+           test_add_root(scene, &fixture->target, target) &&
+           scene_set_drawable(scene, fixture->left, wall, white) == SCENE_OK &&
+           scene_set_drawable(scene, fixture->target, unit, white) == SCENE_OK &&
+           scene_set_scale(scene, fixture->target, scale) == SCENE_OK &&
+           scene_capture_ref(scene, &source->node, fixture->left) == SCENE_OK &&
+           test_depth_frame(fixture, false);
 }

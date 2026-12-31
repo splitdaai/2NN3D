@@ -607,11 +607,16 @@ The forecast translates the main view at constant velocity, keeping the current 
 lens and object transforms. It uses nominal screen-error thresholds without changing draw
 history. Stationary views and jumps beyond the far plane distance skip prediction.
 
-When the main and reflected views have no outstanding serviceable demand, the same
-worker can prepare one additional page, preferring lower slots. The usual upload and
-residency limits still apply. New demand discards unrelated work and releases unneeded
-pages. A native read already in progress may finish first. A failed prediction gets a
-fresh attempt if the page becomes visible.
+A missing page requested by the main or reflected view blocks prediction, even if
+the page is too large for the current budgets. Failed requests do not block it.
+The worker can prepare one extra page within the usual upload and residency limits.
+It picks the lowest candidate slot. If that hint fails or exceeds a budget, the worker
+skips other candidates while the same slot remains selected. The returned `frame.status`
+can report a hint error even when all visible pages are ready.
+
+New demand discards unrelated work and releases unneeded pages. A native read already
+in progress may finish first. A failed prediction gets a fresh attempt if the page
+becomes visible.
 
 For Emscripten, build the optional `nn3d_mesh_worker` target and serve
 `nn3d_mesh_worker.js` beside the main script. Worker URLs are same-origin and

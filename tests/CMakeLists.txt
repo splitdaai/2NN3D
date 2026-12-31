@@ -69,6 +69,7 @@ add_executable(nn3d_core_test
     test_render_graph.c
     ../src/gfx/render_graph.c
     test_calibration.c
+    ../src/gfx/render_calibration.c
     test_render_samples.c
     test_planar.c
     ../src/gfx/render_planar.c
@@ -121,6 +122,15 @@ if(EMSCRIPTEN)
 endif()
 
 add_test(NAME nn3d_core_test COMMAND nn3d_core_test ${CMAKE_CURRENT_BINARY_DIR})
+
+if(NN3D_DRAW_TRACE)
+    # Use the real scheduler with a deterministic test clock and GPU timer.
+    add_executable(nn3d_trace_test test_trace.c ../src/gfx/render_trace.c)
+    target_compile_definitions(nn3d_trace_test PRIVATE NN3D_DRAW_TRACE)
+    target_compile_options(nn3d_trace_test PRIVATE ${NN3D_WARNINGS})
+    target_link_libraries(nn3d_trace_test PRIVATE nn3d_core)
+    add_test(NAME nn3d_trace_test COMMAND nn3d_trace_test)
+endif()
 
 add_executable(nn3d_jobs_test test_jobs.c)
 target_link_libraries(nn3d_jobs_test PRIVATE nn3d_jobs)

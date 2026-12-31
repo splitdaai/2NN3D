@@ -241,6 +241,9 @@ static render_status_t render_prepare_mesh(renderer_t *renderer, const render_pa
 static render_status_t render_prepare_view(renderer_t *renderer, const render_pass_t *pass,
                                            const render_mesh_program_t **out);
 
+/* Try an optional program once. Leave the slot empty on failure for the usual fallback. */
+static void render_prepare_variant(renderer_t *renderer, render_variant_t *slot);
+
 /* Cache the mandatory programs' uniform locations. */
 static void render_cache(renderer_t *renderer);
 
@@ -434,6 +437,12 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
         return RENDER_ERR_ARG;
 #endif
     RENDER_TRY(render_prepare_view(renderer, pass, NULL));
+    if (pass->specialize_materials) {
+        render_prepare_variant(renderer, &renderer->lambert);
+        render_prepare_variant(renderer, &renderer->scalar_ggx);
+    }
+    if (pass->planar && pass->hybrid_reflections)
+        RENDER_TRY(render_load_hybrid(renderer));
     if (pass->temporal)
         RENDER_TRY(render_temporal_init(&renderer->temporal, pass->motion_vectors));
     if (pass->fxaa)
@@ -993,6 +1002,18 @@ static render_status_t render_prepare_view(renderer_t *renderer, const render_pa
     return RENDER_OK;
 }
 
+static void render_prepare_variant(renderer_t *renderer, render_variant_t *slot)
+{
+    assert(renderer && slot);
+    if (slot->attempted)
+        return;
+    slot->attempted = true;
+    const char *source = slot == &renderer->scalar_ggx ? GLSL_SCALAR_FRAG : GLSL_LAMBERT_FRAG;
+    size_t count = renderer->max_skin_joints;
+    if (render_build_skin(&slot->mesh.shader, GLSL_MESH_VERT, source, count) == RENDER_OK)
+        render_cache_mesh(&slot->mesh);
+}
+
 static void render_cache(renderer_t *renderer)
 {
     assert(renderer && renderer->mesh.shader.program && renderer->line.program);
@@ -1498,17 +1519,9 @@ static void render_select_variant(renderer_t *renderer, render_mesh_batch_t *bat
     render_variant_t *slot = render_classify_queue(renderer, pass->scene, queue);
     if (!slot)
         return;
-    render_mesh_program_t *mesh = &slot->mesh;
-    if (!slot->attempted) {
-        slot->attempted = true;
-        const char *source = slot == &renderer->scalar_ggx ? GLSL_SCALAR_FRAG : GLSL_LAMBERT_FRAG;
-        size_t count = renderer->max_skin_joints;
-        if (render_build_skin(&mesh->shader, GLSL_MESH_VERT, source, count) != RENDER_OK)
-            return;
-        render_cache_mesh(mesh);
-    }
-    if (mesh->shader.program)
-        batch->mesh = mesh;
+    render_prepare_variant(renderer, slot);
+    if (slot->mesh.shader.program)
+        batch->mesh = &slot->mesh;
 }
 
 static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,

@@ -65,8 +65,17 @@ static bool planar_sky(planar_test_t *test);
 /* A mirror may occlude objects in the main view but must never hide its own reflection. */
 static bool planar_occlusion(planar_test_t *test);
 
+/* A moving reflected copy must refresh without a camera or node edit. */
+static bool planar_repeat(planar_test_t *test, gpu_frame_t *previous);
+
 /* Distinguish all three sources and ensure disabled output and storage are restored. */
 static bool planar_hybrid(planar_test_t *test);
+
+/* A tilted normal fades a green planar reflection into red sky ambient. */
+static bool planar_tilt(planar_test_t *test);
+
+/* A red card and blue mirror need the same light in two different shader programs. */
+static bool planar_lit_pair(planar_test_t *test);
 
 /* The green blocker faces the mirror only. The screen ray reaches the visible red card. */
 static bool planar_grazing(planar_test_t *test);
@@ -378,10 +387,38 @@ static bool planar_occlusion(planar_test_t *test)
     test->pass.occluder = &face;
     bool reflected = planar_sample(test, 0, test->renderer.planar.captures + 1);
     test->pass.occluder = NULL;
-    return reflected && scene_set_local(scene, eye, saved_eye) == SCENE_OK &&
+    return reflected && planar_repeat(test, &test->baseline) &&
+           scene_set_local(scene, eye, saved_eye) == SCENE_OK &&
            scene_set_local(scene, test->quad.surface, saved_mirror) == SCENE_OK &&
            scene_set_local(scene, test->card, saved_card) == SCENE_OK &&
            scene_set_material(scene, test->card, material) == SCENE_OK;
+}
+
+static bool planar_repeat(planar_test_t *test, gpu_frame_t *previous)
+{
+    /* Both cards sit behind the eye. Only their reflection reaches the screen. */
+    scene_detail_t row = {
+        .repeat = {.count = 2, .step_m = {-6, 0, 0}, .excursion_m = {-5, 0, 0},
+                   .speed_rad_s = 1}
+    };
+    scene_t *scene = &test->quad.scene;
+    uint64_t first = test->renderer.planar.captures + 1;
+    float saved_time = test->pass.time_s;
+    test->pass.time_s = 0;
+    if (scene_set_detail(scene, test->card, &row) != SCENE_OK ||
+        !planar_sample(test, 0, first) || !planar_sample(test, 0, first))
+        return false;
+    memcpy(previous, test->frame, sizeof(*previous));
+    test->pass.time_s = MAT_PI / 2;
+    if (!planar_sample(test, 0, first + 1) ||
+        !memcmp(previous, test->frame, sizeof(*previous)))
+        return false;
+    memcpy(previous, test->frame, sizeof(*previous));
+    ++test->surface.revision;
+    bool fresh = planar_sample(test, 0, first + 2) &&
+                 !memcmp(previous, test->frame, sizeof(*previous));
+    test->pass.time_s = saved_time;
+    return scene_set_detail(scene, test->card, NULL) == SCENE_OK && fresh;
 }
 
 static bool planar_hybrid(planar_test_t *test)
@@ -407,8 +444,67 @@ static bool planar_hybrid(planar_test_t *test)
         !planar_sample(test, 1, renderer->planar.captures + 1) || planar_live(snapshot) ||
         memcmp(test->frame, &test->baseline, sizeof(test->baseline)) != 0)
         return false;
+    test->pass.hybrid_reflections = true;
+    if (!planar_tilt(test))
+        return false;
     test->pass.env.sky_ambient = vec_zero();
-    return planar_grazing(test) && planar_foreground(test) && planar_offscreen(test);
+    return planar_lit_pair(test) && planar_grazing(test) && planar_foreground(test) &&
+           planar_offscreen(test);
+}
+
+static bool planar_tilt(planar_test_t *test)
+{
+    /* About 37 degrees off normal. Both rays point toward the eye, so neither
+     * can pick up a screen-space hit instead of the fallback. */
+    const uint8_t pixel[] = {204, 128, 230, 255};
+    texture_rgba8_t image = {
+        .pixels = pixel, .bytes = sizeof(pixel), .width_px = 1, .height_px = 1
+    };
+    scene_material_t material = PLANAR_BLUE;
+    material.ggx = true;
+    if (texture_upload_rgba(&material.normal_map, image, TEXTURE_LINEAR) != TEXTURE_OK)
+        return false;
+    scene_t *scene = &test->quad.scene;
+    size_t mirror = test->quad.surface;
+    uint64_t seen = test->renderer.planar.captures;
+    bool flat = scene_set_material(scene, mirror, material) == SCENE_OK &&
+                planar_sample(test, 1, seen + 1);
+    material.normal_scale = 1;
+    bool tilted = scene_set_material(scene, mirror, material) == SCENE_OK &&
+                  planar_sample(test, 0, seen + 2);
+    bool restored = scene_set_material(scene, mirror, PLANAR_BLUE) == SCENE_OK;
+    texture_deinit(&material.normal_map);
+    return flat && tilted && restored;
+}
+
+static bool planar_lit_pair(planar_test_t *test)
+{
+    scene_t *scene = &test->quad.scene;
+    size_t card = test->clipped;
+    mat4_t pose = mat_from_trs(vec_make(0.45f, 0, -0.7f), vec_zero(),
+                               vec_make(0.1f, 0.1f, 0.1f));
+    if (scene_set_local(scene, card, pose) != SCENE_OK ||
+        scene_set_material(scene, card, PLANAR_RED) != SCENE_OK)
+        return false;
+    /* The reflected green card stays dark under magenta light. Only the direct
+     * component of the half-strength mirror can turn its centre blue. */
+    light_t light = {.color = {1, 0, 1}, .intensity = 8, .range_m = 8};
+    test->surface.strength = 0.5f;
+    test->pass.env.ambient = 0;
+    test->pass.scene_percent = 75;
+    uint64_t seen = test->renderer.planar.captures;
+    size_t right = PLANAR_CENTER + 84;
+    bool dark = planar_sample(test, GPU_RGB, seen + 1) && test->frame->pixels[right][0] < 3;
+    test->pass.local_lights = (light_list_t){.lights = &light, .count = 1};
+    bool lit = planar_sample(test, 2, seen + 2) && test->frame->pixels[right][0] > 250;
+    test->pass.local_lights = (light_list_t){0};
+    test->pass.env.ambient = 1;
+    test->pass.scene_percent = 0;
+    test->surface.strength = 1;
+    const render_target_t *copy = &test->renderer.planar.snapshot;
+    return dark && lit && copy->width_px == test->renderer.scene_target.width_px &&
+           copy->height_px == test->renderer.scene_target.height_px &&
+           scene_set_material(scene, card, PLANAR_GREEN) == SCENE_OK;
 }
 
 static bool planar_grazing(planar_test_t *test)

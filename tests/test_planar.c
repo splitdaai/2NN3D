@@ -185,11 +185,17 @@ static void test_planar_grain(const renderer_t *renderer, render_pass_t pass, sc
     grain->strength = 1;
     uint64_t active = render_planar_content(renderer, &pass);
     test_check(active != off, "grain enabled in mirror");
+    grain->strength = 0.5f;
+    test_check(render_planar_content(renderer, &pass) != active, "mirror grain strength");
+    grain->strength = 1;
     grain->cell_m = 0.25f;
     test_check(render_planar_content(renderer, &pass) != active, "mirror grain scale");
     grain->cell_m = 0.125f;
+    scene->origin.x += 1;
+    test_check(render_planar_content(renderer, &pass) != active, "mirror grain X origin");
+    scene->origin.x -= 1;
     scene->origin.z += 1;
-    test_check(render_planar_content(renderer, &pass) != active, "mirror grain origin");
+    test_check(render_planar_content(renderer, &pass) != active, "mirror grain Z origin");
 }
 
 static void test_planar_shadow(const renderer_t *renderer, render_pass_t pass)

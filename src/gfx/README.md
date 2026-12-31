@@ -9,9 +9,10 @@ drawing, material uniforms and framebuffer output still run every frame.
 
 Camera, projection, target height, shader, shadow enablement and all visible slots
 (including offscreen objects) must match. A slot's generation, transform, mesh,
-texture or material change forces a rebuild. Skins, detail levels and uncached
-passes replace the recording. Reflections use a separate queue. Leave the pointer
-null for moving views to avoid the extra per-slot storage and input comparisons.
+texture or material change forces a rebuild. Skins, detail levels, temporal jitter,
+occlusion and uncached passes invalidate the recording. Reflections use a separate
+queue. Leave the pointer null for moving views to avoid the extra per-slot storage
+and input comparisons.
 The same option is available to core callers through `draw_view_t.commands`.
 
 Games enable directional shadows through `render_env_t.shadow`. Set `center` in world coordinates.
@@ -91,7 +92,6 @@ when replacing the snapshot or changing cell data.
 Keep streamed instances for moving objects. To move fixed transforms or change the
 count, release the snapshot and create a new one with updated cell bounds. Call
 `render_tints_deinit` while the original context is current and rebuild on restoration.
-The [Spaceship gate markers](../../examples/spaceship/signal_colors.c) show both paths.
 
 With a nonzero `cache_revision`, set `env.shadow.cache_regions` to restrict each stable
 tile's depth work to one rectangle. It covers both the old and new projected caster
@@ -203,7 +203,6 @@ from the instance index. There is no transform buffer to stream. The row shares
 one conservative sphere, light selection and LOD. Distance limits still apply at
 the anchor. Split long runs if culling is too coarse. A row refreshes shadow tiles
 it touches, even when paused. Active rows require `NN3D_WITH_INSTANCES`.
-See the [Spaceship approach markers](../../examples/spaceship/course.c).
 
 ## Specular probes and baked occlusion
 
@@ -568,6 +567,8 @@ Configure with `-DNN3D_DRAW_TRACE=ON` and set `renderer.trace.enabled = true` af
 `render_init`. The default build omits the storage and hooks. In a diagnostic build the
 renderer owns a fixed trace and at most one extra elapsed-time query. Read the trace after
 a successful `render_draw`. It covers that call's submissions, excluding the separate HUD.
+Call `render_trace_print(&renderer.trace)` to print the CPU, upload and sampled GPU
+peaks to stdout without clearing them.
 
 - `draws[0..count)` holds the first 64 submissions of the latest view. A frame is one view.
   Draw and frame IDs start at one. Each record identifies its pass and GL program name.
@@ -583,7 +584,9 @@ a successful `render_draw`. It covers that call's submissions, excluding the sep
   `stream_bytes` covers instance and collider uploads counted by the renderer. Initial
   asset uploads, texture transfers, uniforms and driver-internal copies are outside it.
 - With both pass timing flags off the renderer rotates a nonblocking GPU query through
-  the draw list, sampling at most one submission per view. `completed.draw` is zero
+  the draw list, sampling at most one submission per view. The next draw stays eligible
+  across shorter views, even beyond the 64 stored draws. The rotation restarts at draw
+  one after four consecutive sampling views fall short of the target. `completed.draw` is zero
   until a fresh result arrives. Use its original IDs and `gpu_ns`, or inspect `worst_gpu`
   for the peak sample. Program GPU totals include only `gpu_samples` completed draws.
   Unsampled draws can still contain spikes. Diagnostic timing itself can perturb costs.
@@ -608,7 +611,7 @@ The renderer checks each view separately and keeps draw order intact. It links a
 two extra programs, once each on first use. A failed link falls back to the usual program
 until renderer reinitialization. The extra scan and first-use cost vary by scene and
 device. Compare with the flag off and check `renderer.mesh_program` after a draw to see
-which program the main view used. Spaceship demonstrates the opt-in switch.
+which program the main view used.
 
 Use a base colour texture in `TEXTURE_SRGB` and a linear RGB tint. Set `metallic` and
 `roughness` from zero to one. A packed `TEXTURE_LINEAR` map multiplies the factors by
@@ -642,7 +645,7 @@ For clear-air scattering, sample `daylight_atmosphere(&day, air)` each time the 
 altitude or sunlight changes. On success, set `pass.daylight = &day` for that view.
 Supply a unit direction **toward** the sun, unattenuated linear intensity, eye altitude
 above sea level in metres (0 to 80,000) and vertical aerosol optical depth at sea level
-(0 to 1). Spaceship uses 0.055 for light haze. Keep `env.sky_intensity` at 1 for the
+(0 to 1). 0.055 gives light haze. Keep `env.sky_intensity` at 1 for the
 default scattering gain. Zero optics, including a sample from `daylight_sample`, keeps
 the authored sky and material fog.
 

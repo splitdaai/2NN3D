@@ -85,6 +85,10 @@ static gpu_status_t gpu_instance_plain_edits(gpu_instance_t *test, game_t *game)
 static bool gpu_tint_match(game_t *game, render_pass_t pass, render_batch_t batch,
                             render_tints_t *tints);
 
+/* Fill the gap between two visible snapshot cells with a streamed quad in either order. */
+static bool gpu_tint_mixed(game_t *game, const gpu_instance_t *test, render_batch_t ends,
+                           render_tints_t *tints);
+
 /* Reject invalid setup and updates, leaving a valid snapshot for the pixel checks. */
 static bool gpu_tint_setup(render_tints_t *tints, const instance_t *items, size_t count);
 
@@ -533,6 +537,33 @@ static bool gpu_tint_match(game_t *game, render_pass_t pass, render_batch_t batc
            memcmp(&game->candidate, &game->baseline, sizeof(game->baseline)) == 0;
 }
 
+static bool gpu_tint_mixed(game_t *game, const gpu_instance_t *test, render_batch_t ends,
+                           render_tints_t *tints)
+{
+    assert(game && test && tints && ends.cell_count == 2);
+    renderer_t *renderer = &game->renderer;
+    render_pass_t pass = test->pass;
+    pass.batch_count = 2;
+    for (size_t i = 0; i < pass.batch_count; i++) {
+        render_batch_t batches[] = {ends, ends};
+        batches[1 - i] = test->batch;
+        pass.batches = batches;
+        if (gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK ||
+            renderer->stats.stream_bytes != 3 * sizeof(instance_t) ||
+            game->baseline.pixels[GPU_INSTANCE_ROW][0] < GPU_INSTANCE_BRIGHT)
+            return false;
+        /* The snapshot finishes on its rightmost quad. The stream must use its own pose. */
+        batches[i].instances = NULL;
+        batches[i].tints = tints;
+        if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK ||
+            renderer->stats.stream_bytes != sizeof(instance_t) ||
+            renderer->stats.instances_drawn != 3 ||
+            memcmp(&game->candidate, &game->baseline, sizeof(game->baseline)) != 0)
+            return false;
+    }
+    return true;
+}
+
 static bool gpu_tint_setup(render_tints_t *tints, const instance_t *items, size_t count)
 {
     assert(tints && items && count > 1);
@@ -580,6 +611,7 @@ static gpu_status_t gpu_instance_tints(const gpu_instance_t *test, game_t *game)
     batch.cell_count = 2;
     ok = ok && render_tints_update(&tints, 0, rgb, 3) == RENDER_OK &&
          gpu_tint_match(game, test->pass, batch, &tints) &&
+         gpu_tint_mixed(game, test, batch, &tints) &&
          tints.submitted_bytes == sizeof(items) + sizeof(rgb[0]) + sizeof(rgb);
     render_tints_deinit(&tints);
     ok = ok && render_tints_update(&tints, 0, rgb, 1) == RENDER_ERR_ARG;

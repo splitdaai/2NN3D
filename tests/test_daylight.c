@@ -71,6 +71,11 @@ static void test_daylight_air(void)
     vec3_t red = sunset.colors.sun;
     test_check(red.x > 0.19f && red.x < 0.20f && red.z < 0.001f, "finite red horizon");
     test_check(daylight_visibility(&sunset) == 0, "sunset visibility fade");
+    test_check(vec_near(sunset.colors.zenith, (vec3_t){0}, 0), "zero skylight at sunset");
+    test_check(vec_near(sunset.colors.ground, (vec3_t){0}, 0), "zero ground light at sunset");
+    air.aerosol_depth = 0.01f;
+    test_check(daylight_atmosphere(&sunset, air) == DAYLIGHT_OK, "aerosol at the horizon");
+    test_check(fabsf(sunset.colors.sun.x - 0.0777f) < 0.001f, "tangent aerosol transmission");
     air.direction = noon.direction;
     air.aerosol_depth = 0.25f;
     daylight_t dust = {0};

@@ -8,7 +8,7 @@
 #include "gpu.h"
 #include "nn3d/mesh_gpu.h"
 
-enum { GRAIN_SHIFT_PX = 20, GRAIN_TOLERANCE = 2 };
+enum { GRAIN_SHIFT_PX = 20, GRAIN_TOLERANCE = 2, GRAIN_MIN_CHANGED = GPU_PIXELS / 4 };
 static const float GRAIN_HEIGHT_M = 3;
 static const scene_grain_t GRAIN_FINE = {.cell_m = 0.125f, .strength = 1};
 
@@ -18,7 +18,10 @@ static bool grain_setup(gpu_quad_t *quad);
 /* Submit a Lambert material with the supplied effect and read one full frame. */
 static bool grain_read(game_t *game, gpu_quad_t *quad, scene_grain_t grain, gpu_frame_t *out);
 
-/* Check visible changes up close and exact neutral output at distance or after disabling. */
+/* Count visible differences over the overlap when sampling the second frame at (x+dx, y+dy). */
+static size_t grain_differences(const gpu_frame_t *a, const gpu_frame_t *b, size_t dx, size_t dy);
+
+/* Check two-dimensional detail up close and neutral output at distance or after disabling. */
 static bool grain_filter(game_t *game, gpu_quad_t *quad);
 
 /* Compare corresponding world positions, allowing for output quantization. */
@@ -78,6 +81,20 @@ static bool grain_read(game_t *game, gpu_quad_t *quad, scene_grain_t grain, gpu_
     return gpu_read_pass(&game->renderer, out, &pass) == GPU_OK;
 }
 
+static size_t grain_differences(const gpu_frame_t *a, const gpu_frame_t *b, size_t dx, size_t dy)
+{
+    size_t count = 0;
+    size_t offset = dy * GPU_WIDTH + dx;
+    for (size_t y = 0; y + dy < GPU_HEIGHT; ++y) {
+        for (size_t x = 0; x + dx < GPU_WIDTH; ++x) {
+            size_t i = y * GPU_WIDTH + x;
+            if (abs(a->pixels[i][0] - b->pixels[i + offset][0]) > GRAIN_TOLERANCE)
+                ++count;
+        }
+    }
+    return count;
+}
+
 static bool grain_filter(game_t *game, gpu_quad_t *quad)
 {
     gpu_frame_t *plain = &game->baseline;
@@ -85,12 +102,15 @@ static bool grain_filter(game_t *game, gpu_quad_t *quad)
     scene_grain_t off = {0};
     if (!grain_read(game, quad, off, plain) || !grain_read(game, quad, GRAIN_FINE, image))
         return false;
-    size_t changed = 0;
-    for (size_t i = 0; i < GPU_PIXELS; ++i) {
-        if (abs(plain->pixels[i][0] - image->pixels[i][0]) > GRAIN_TOLERANCE)
-            ++changed;
+    /* Losing origin precision on one axis produces stripes that can still pass a pan. */
+    size_t changed = grain_differences(plain, image, 0, 0);
+    size_t across = grain_differences(image, image, GRAIN_SHIFT_PX, 0);
+    size_t down = grain_differences(image, image, 0, GRAIN_SHIFT_PX);
+    if (across < GRAIN_MIN_CHANGED || down < GRAIN_MIN_CHANGED) {
+        fprintf(stderr, "grain: only %zu horizontal and %zu vertical differences\n", across, down);
+        return false;
     }
-    if (changed < GPU_PIXELS / 4 || !grain_read(game, quad, off, image) ||
+    if (changed < GRAIN_MIN_CHANGED || !grain_read(game, quad, off, image) ||
         memcmp(plain, image, sizeof(*plain)))
         return false;
     size_t camera = quad->camera.node.slot;
@@ -100,15 +120,7 @@ static bool grain_filter(game_t *game, gpu_quad_t *quad)
 
 static bool grain_matches(const game_t *game, size_t shift)
 {
-    for (size_t y = 0; y < GPU_HEIGHT; ++y) {
-        for (size_t x = 0; x + shift < GPU_WIDTH; ++x) {
-            size_t i = y * GPU_WIDTH + x;
-            int delta = game->baseline.pixels[i + shift][0] - game->candidate.pixels[i][0];
-            if (abs(delta) > GRAIN_TOLERANCE)
-                return false;
-        }
-    }
-    return true;
+    return grain_differences(&game->candidate, &game->baseline, shift, 0) == 0;
 }
 
 static bool grain_motion(game_t *game, gpu_quad_t *quad)

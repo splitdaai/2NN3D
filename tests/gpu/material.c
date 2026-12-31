@@ -99,7 +99,7 @@ static bool material_compare_variant(material_test_t *test, game_t *game,
 /* Toggle a second, differently shaded surface and check the visible queue decision. */
 static bool material_check_mixed(material_test_t *test, game_t *game);
 
-/* Switch models, add a texture and change scalar inputs while reusing the cached program. */
+/* Check each map fallback independently and reuse cached programs across scalar changes. */
 static bool material_check_variants(material_test_t *test, game_t *game);
 
 /* Check the rough dielectric against Lambert and return its centre red sample. */
@@ -389,9 +389,18 @@ static bool material_check_variants(material_test_t *test, game_t *game)
     if (!material_compare_variant(test, game, material, NULL))
         return false;
     material = MATERIAL_REFERENCE;
-    material.roughness = MATERIAL_POLISHED;
+    material.normal_map = test->maps[MATERIAL_TILT_X];
+    material.normal_scale = 1;
+    if (!material_compare_variant(test, game, material, NULL))
+        return false;
+    material = MATERIAL_REFERENCE;
     material.emissive = vec_make(MATERIAL_HALF, 0, 0);
     material.emissive_strength = 1;
+    material.emissive_map = test->maps[MATERIAL_BASE];
+    if (!material_compare_variant(test, game, material, NULL))
+        return false;
+    material.emissive_map = texture_empty();
+    material.roughness = MATERIAL_POLISHED;
     if (!material_compare_variant(test, game, material, &renderer->scalar_ggx))
         return false;
     return renderer->mesh_program == program && material_check_mixed(test, game);

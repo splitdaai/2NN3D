@@ -2,15 +2,20 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gpu.h"
+#include "nn3d/mesh_gpu.h"
 
 /* Draw the frozen fixture, growing the HUD buffer and then reusing a smaller prefix. */
 static bool gpu_calibration_draw(void *context);
 
 /* Deliberately vary a single on-screen rectangle between reference and trial. */
 static bool gpu_calibration_mismatch(void *context);
+
+/* Compare both halves of a visible quad so omitting the final triangle changes pixels. */
+static bool gpu_calibration_quad(game_t *game);
 
 /* Compare direct and alternative submissions independently of any timing decision. */
 static bool gpu_calibration_pixels(game_t *game);
@@ -19,7 +24,7 @@ gpu_status_t gpu_check_calibration(game_t *game)
 {
     assert(game);
     renderer_t *renderer = &game->renderer;
-    if (!gpu_calibration_pixels(game))
+    if (!gpu_calibration_quad(game) || !gpu_calibration_pixels(game))
         return GPU_ERR_PICTURE;
     render_calibration_t frame = {
         .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
@@ -66,6 +71,32 @@ static bool gpu_calibration_mismatch(void *context)
     const hud_rect_t box = {0, 0, 1, 1};
     vec3_t color = {game->renderer.submission == CALIBRATION_DEFAULT ? 1 : 0, 0, 0};
     return render_draw_hud_rect(&game->renderer, view, box, color) == RENDER_OK;
+}
+
+static bool gpu_calibration_quad(game_t *game)
+{
+    assert(game);
+    gpu_quad_t *quad = calloc(1, sizeof(*quad));
+    if (!quad)
+        return false;
+    renderer_t *renderer = &game->renderer;
+    render_pass_t pass = {
+        .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
+        .scene = &quad->scene, .camera = &quad->camera,
+        .env = {.ambient = 1, .light_dir = {0, 0, -1}, .exposure = 1, .tone = RENDER_TONE_NONE}
+    };
+    renderer->submission = CALIBRATION_DEFAULT;
+    bool drawn = gpu_quad_init(quad, game, vec_make(1, 1, -3)) == GPU_OK &&
+                 gpu_read_pass(renderer, &game->baseline, &pass) == GPU_OK;
+    renderer->submission = CALIBRATION_SINGLE_INSTANCE;
+    renderer->submission_used = false;
+    bool equal = drawn && gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
+                 renderer->submission_used &&
+                 memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) == 0;
+    renderer->submission = CALIBRATION_DEFAULT;
+    mesh_deinit(&quad->mesh);
+    free(quad);
+    return equal;
 }
 
 static bool gpu_calibration_pixels(game_t *game)

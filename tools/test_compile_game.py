@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 import struct
-from subprocess import run
+from subprocess import CalledProcessError, run
 import sys
 from tempfile import TemporaryDirectory
 import zlib
@@ -89,17 +89,54 @@ def verify_plan(folder):
         center = [sum(c) / len(points) for c in zip(*points)]
         assert 8.30 < (center[0]**2 + center[1]**2)**.5 < 8.33 and abs(center[2]) < 1e-6
     game = folder / "game"
-    (game / "recipe.c").touch()
-    for name, source in (("../escape.n3m", "extra"), ("kept/nested.n3m", "extra"),
-                         ("pad.n3m", "kept"), ("pad.n3m", "../recipe.c")):
-        plan = {"recipe": "recipe.c", "batches": {name: source}}
-        config = {"modules": [], "assets": {"kept": "copy"}, "render_plan": plan}
+    recipe = game / "recipe.c"
+    recipe.write_text("""\
+#include "nn3d/mesh_batch.h"
+#include "nn3d/mesh_recipe.h"
+
+mesh_status_t game_build_mesh(mesh_cpu_t *out, const mesh_cpu_t *source, const char *name)
+{
+    if (!name)
+        return MESH_ERR_ARG;
+    scene_material_t material = scene_material_default();
+    mesh_part_t part = {
+        .mesh = source, .material = &material, .texture = {.id = 1}, .local = mat_identity()
+    };
+    size_t used = 0;
+    mesh_status_t status = mesh_batch_next(out, &used, &part, 1);
+    if (status == MESH_OK)
+        out->indices[0] = (uint32_t)out->vertex_count;
+    return status;
+}
+""")
+    # Give each invalid plan real files so a missing input cannot mask the rejection.
+    (folder / "recipe.c").write_bytes(recipe.read_bytes())
+    (game / "assets" / "rail.obj").write_bytes(rail.read_bytes())
+    (game / "assets" / "existing.n3m").write_bytes(packed)
+    assets = {"kept": "copy", "existing.n3m": "copy"}
+    for name, source, path in (("../escape.n3m", "extra", "recipe.c"),
+                               ("kept/nested.n3m", "extra", "recipe.c"),
+                               ("pad.n3m", "kept", "recipe.c"),
+                               ("pad.n3m", "../recipe.c", "recipe.c"),
+                               ("existing.n3m", "rail.obj", "recipe.c"),
+                               ("pad.n3m", "rail.obj", "../recipe.c")):
+        plan = {"recipe": path, "batches": {name: source}}
+        config = {"modules": [], "assets": assets, "render_plan": plan}
         (game / "release.json").write_text(json.dumps(config))
         try:
             profile(game)
         except ValueError:
             continue
         raise AssertionError(f"accepted invalid batch {plan}")
+
+    # The recipe succeeds. The runtime loader must reject its first out-of-range index.
+    host = host_reader(folder / "invalid", recipe)
+    try:
+        compile_batch(host, game / "assets" / "rail.obj", "pad.n3m")
+    except CalledProcessError as error:
+        assert error.cmd[1] == "verify" and error.returncode == 1
+    else:
+        raise AssertionError("accepted an out-of-range batch index")
 
 
 def verify_external(folder):

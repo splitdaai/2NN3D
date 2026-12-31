@@ -189,9 +189,6 @@ static bool flight_options(game_t *game, int argc, char **argv);
 #ifdef NN3D_DRAW_TRACE
 /* Print the observed peaks in submission cost, streamed bytes and sampled GPU duration. */
 static void flight_profile(render_trace_t *trace);
-
-/* Identify a single submission from a borrowed renderer trace. */
-static void flight_profile_draw(const char *label, const render_trace_draw_t *draw, bool gpu);
 #endif
 
 /* Configure the optional drawing and diagnostic paths for a single mode. */
@@ -676,6 +673,7 @@ static bool flight_graphics(game_t *game, const windsock_t *saved)
     if (render_init(&game->renderer) != RENDER_OK)
         return false;
     game->renderer_ready = true;
+    game->reset_history = true;
 #ifdef NN3D_DRAW_TRACE
     game->renderer.trace.enabled = game->profile_draws;
 #endif
@@ -1230,33 +1228,7 @@ static void flight_profile(render_trace_t *trace)
     assert(trace && trace->enabled);
     if (trace->frame != FLIGHT_TEST_FRAMES && trace->frame % FLIGHT_REPORT_PERIOD)
         return;
-    flight_profile_draw("peak CPU submit", &trace->worst_submit, false);
-    flight_profile_draw("largest stream", &trace->largest_stream, false);
-    if (trace->worst_gpu.draw)
-        flight_profile_draw("peak sampled GPU", &trace->worst_gpu, true);
-    else
-        puts("profile GPU unavailable or pending");
+    render_trace_print(trace);
     trace->reset = true;
-}
-
-static void flight_profile_draw(const char *label, const render_trace_draw_t *draw, bool gpu)
-{
-    static const char *const kinds[] = {
-        "mesh", "mirror", "shadow", "instances", "crowd", "sky", "lines", "post",
-        [RENDER_TRACE_MOTION] = "motion", [RENDER_TRACE_PARTICLES] = "particles"
-    };
-    assert(label && draw);
-    if (!draw->draw)
-        return;
-    assert((size_t)draw->kind < sizeof(kinds) / sizeof(kinds[0]));
-    printf("profile %s frame=%" PRIu64 " draw=%" PRIu64 " %s program=%" PRIu32
-           " vao=%" PRIu32, label, draw->frame, draw->draw, kinds[draw->kind],
-           draw->program, draw->vao);
-    if (!nn_ref_is_none(draw->node))
-        printf(" node=%zu generation=%" PRIu64, draw->node.slot, draw->node.generation);
-    printf(" cpu_ns=%" PRIu64 " streamed=%" PRIu64, draw->submit_ns, draw->stream_bytes);
-    if (gpu)
-        printf(" gpu_ns=%" PRIu64, draw->gpu_ns);
-    putchar('\n');
 }
 #endif

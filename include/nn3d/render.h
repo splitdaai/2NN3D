@@ -712,9 +712,12 @@ render_status_t render_init(renderer_t *renderer);
 
 /* Optionally compile a view's remaining programs before entering gameplay. Supply an
  * initialized renderer and a pass with just the desired sky, daylight, local light count,
- * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene, targets,
- * lights or batches are read. A non-null daylight supersedes a sky. Repeated calls reuse
- * linked programs. With no local lights, prepare both opaque and masked mesh programs.
+ * batch count, appearance, shadow strength, temporal, FXAA, bloom and specialize_materials
+ * settings. A non-null planar with hybrid_reflections set selects the hybrid receiver.
+ * No scene, targets, lights, batches or plane data are read. A non-null daylight supersedes
+ * a sky. Repeated calls reuse linked programs. With no local lights, prepare both opaque
+ * and masked mesh programs. With specialize_materials, try both fixed programs. A failed
+ * variant falls back to the usual program without failing preparation.
  * Temporal with MSAA, motion_vectors or supersample without temporal, and instance requests
  * in a build without instance support return RENDER_ERR_ARG. Prior links remain available on
  * failure. Requires GL. */

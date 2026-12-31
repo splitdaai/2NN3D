@@ -310,6 +310,13 @@ static void test_camera_forecast_cuts(void)
     test_check(camera_forecast(&path, jump, 310000000, 0.2f) == CAMERA_OK && !path.count &&
                camera_forecast(&path, reverse, 320000000, 0.2f) == CAMERA_OK && !path.count,
                "teleports and hard turns have no forecast");
+    /* Unlike a half turn, this rotation has a well-defined axis. */
+    camera_forecast_t yaw = {0};
+    test_check(camera_forecast(&yaw, eye, 0, 0.2f) == CAMERA_OK &&
+               camera_forecast(&yaw, mat_rotate_y(0.6f), 10000000, 0.2f) == CAMERA_OK &&
+               !yaw.count, "turn over half a radian cuts the forecast");
+    test_check(camera_forecast(&yaw, mat_rotate_y(0.7f), 20000000, 0.2f) == CAMERA_OK &&
+               yaw.count == CAMERA_FORECAST_VIEWS, "resume from the new pose after a turn cut");
     mat4_t scaled = mat_scale(vec_make(1, 2, 1));
     test_check(camera_forecast(&path, scaled, 330000000, 0.2f) == CAMERA_ERR_ARG &&
                !path.primed && camera_forecast(&path, eye, 340000000, NAN) == CAMERA_ERR_ARG &&

@@ -69,9 +69,16 @@ typedef struct {
     render_trace_draw_t current;
     uint32_t bound_program;
     uint64_t next_draw;
+    size_t short_views;
     uint64_t started_ns;
     bool sample_gpu;
     bool measuring;
 } render_trace_t;
+
+#ifdef NN3D_DRAW_TRACE
+/* Print CPU, stream and sampled GPU peaks to stdout without resetting the trace.
+ * Passing NULL does nothing. */
+void render_trace_print(const render_trace_t *trace);
+#endif
 
 #endif /* NN_RENDER_TRACE_H */

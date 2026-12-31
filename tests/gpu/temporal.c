@@ -42,6 +42,9 @@ static bool temporal_edge(game_t *game, gpu_quad_t *quad, render_pass_t pass);
 /* Subpixel coverage can accumulate at a silhouette without contaminating open sky. */
 static bool temporal_silhouette(game_t *game, gpu_quad_t *quad, render_pass_t pass);
 
+/* Switching from replay to temporal sampling must preserve all four jitter phases. */
+static bool temporal_commands(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
 /* Match a fresh reference after cuts, rejected draws and disocclusion. */
 static bool temporal_reset(game_t *game, render_pass_t pass);
 
@@ -84,8 +87,9 @@ gpu_status_t gpu_check_temporal(game_t *game)
         fprintf(stderr, "FAIL temporal reset\n");
         status = GPU_ERR_PICTURE;
     }
-    if (status == GPU_OK && !temporal_silhouette(game, quad, pass)) {
-        fprintf(stderr, "FAIL temporal silhouette coverage\n");
+    if (status == GPU_OK &&
+        (!temporal_silhouette(game, quad, pass) || !temporal_commands(game, quad, pass))) {
+        fprintf(stderr, "FAIL temporal silhouette coverage or command bypass\n");
         status = GPU_ERR_PICTURE;
     }
     if (status == GPU_OK)
@@ -351,6 +355,22 @@ static bool temporal_silhouette(game_t *game, gpu_quad_t *quad, render_pass_t pa
     scene_update(&quad->scene);
     return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
            !renderer->temporal.used;
+}
+
+static bool temporal_commands(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    renderer_t *renderer = &game->renderer;
+    pass.commands = calloc(1, sizeof(*pass.commands));
+    if (!pass.commands)
+        return false;
+    pass.temporal = false;
+    bool replayed = render_draw(renderer, &pass) == RENDER_OK &&
+                    render_draw(renderer, &pass) == RENDER_OK && pass.commands->replays == 1;
+    pass.temporal = true;
+    bool covered = replayed && temporal_silhouette(game, quad, pass) &&
+                   pass.commands->replays == 1 && !renderer->queue.recording;
+    free(pass.commands);
+    return covered;
 }
 
 static bool temporal_resize(game_t *game, render_pass_t pass)
