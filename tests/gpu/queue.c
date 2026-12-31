@@ -963,6 +963,15 @@ static bool gpu_queue_occlusion(game_t *game, render_pass_t pass, scene_t *scene
         game->renderer.stats.draw_calls + 1 != draws ||
         memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
         return false;
+    /* Downsampling changes the coverage guard. Draw both objects at the reduced scale. */
+    pass.scene_percent = 50;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->candidate) ||
+        game->renderer.stats.draw_calls != draws)
+        return false;
+    pass.occluder = NULL;
+    if (!gpu_queue_frame(&game->renderer, pass, &game->baseline) ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->candidate)))
+        return false;
     if (scene_set_position(scene, pair.b, vec_make(0, 0, -4)) != SCENE_OK ||
         scene_set_scale(scene, pair.b, vec_make(1, 1, 1)) != SCENE_OK ||
         scene_set_material(scene, pair.b, scene_material_default()) != SCENE_OK)

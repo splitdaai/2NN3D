@@ -1004,7 +1004,8 @@ static bool flight_inspect(game_t *game, const render_pass_t *pass)
 static bool flight_course_draw(game_t *game, const render_pass_t *pass)
 {
     assert(game && pass);
-    if (render_draw_adaptive(&game->renderer, pass, &game->resolution, false) != RENDER_OK)
+    bool paused = !game->self_test && game->input.suspended;
+    if (render_draw_adaptive(&game->renderer, pass, &game->resolution, paused) != RENDER_OK)
         return false;
     if (!game->commands || !game->self_test || game->frames != 0)
         return true;
