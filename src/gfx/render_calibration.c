@@ -98,7 +98,8 @@ static bool calibration_trial(calibration_run_t *run, calibration_path_t path, s
     bool drawn = frame->draw(frame->context) &&
                  render_read_rgba(image, frame->width_px, frame->height_px) == RENDER_OK;
     uint64_t end = host_ticks_ns();
-    if (!render_device_is_ok() || !drawn || end <= start)
+    /* Coarse clocks can tie. Compare the image, but leave zero timings ineligible. */
+    if (!render_device_is_ok() || !drawn || end < start)
         return false;
     if (image != run->reference && memcmp(run->reference, image, run->bytes) != 0)
         return false;
