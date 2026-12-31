@@ -110,6 +110,12 @@ static gpu_status_t day_check_lamp(game_t *game);
 /* Check optical depth at three heights on a black wall one metre from the camera. */
 static gpu_status_t day_check_low_fog(game_t *game, gpu_frame_t *frame);
 
+/* Render a thin black wall at 500 m against the sunlit atmosphere. */
+static gpu_status_t day_capture_air(game_t *game, gpu_frame_t *frame, float altitude_m);
+
+/* Test the solar lobe, finite haze and altitude response in the same view. */
+static gpu_status_t day_check_air(game_t *game);
+
 /* Confirm the fogged terrain approaches the sky at the same screen column. */
 static bool day_is_horizon_matched(const gpu_frame_t *noon, const gpu_frame_t *dry);
 
@@ -189,7 +195,10 @@ gpu_status_t gpu_check_day(game_t *game)
     status = day_check_ambient(game);
     if (status != GPU_OK)
         return status;
-    return day_check_low_fog(game, &game->baseline);
+    status = day_check_low_fog(game, &game->baseline);
+    if (status != GPU_OK)
+        return status;
+    return day_check_air(game);
 }
 
 static bool day_is_overflow_rejected(game_t *game)
@@ -352,6 +361,64 @@ static gpu_status_t day_check_low_fog(game_t *game, gpu_frame_t *frame)
     bool down = day_is_fog_matched(frame, DAY_WALL_BELOW);
     bool up = day_is_fog_matched(frame, DAY_WALL_ABOVE);
     return level && down && up ? GPU_OK : GPU_ERR_PICTURE;
+}
+
+static gpu_status_t day_capture_air(game_t *game, gpu_frame_t *frame, float altitude_m)
+{
+    assert(game && frame);
+    daylight_t day = {0};
+    daylight_atmosphere_t air = {
+        .direction = vec_normalize(vec_make(1, 0.4f, -1)), .intensity = 1.5f,
+        .aerosol_depth = 0.075f, .altitude_m = altitude_m
+    };
+    if (daylight_atmosphere(&day, air) != DAYLIGHT_OK)
+        return GPU_ERR_RENDER;
+    scene_t *scene = calloc(1, sizeof(*scene));
+    if (!scene)
+        return GPU_ERR_ALLOC;
+    camera_t camera = {0};
+    render_pass_t pass = {
+        .scene = scene, .camera = &camera, .daylight = &day,
+        .width_px = DAY_WALL_WIDTH, .height_px = DAY_WALL_HEIGHT,
+        .env = {.tone = RENDER_TONE_NONE, .exposure = 1, .sky_intensity = 1}
+    };
+    gpu_status_t status = day_place_camera(scene, &camera, 0);
+    day_block_t wall = {.position = {0, -1, -500.5f}, .scale = {500, 1, 1}};
+    if (status == GPU_OK)
+        status = day_add_block(game, scene, wall);
+    if (status == GPU_OK) {
+        scene_update(scene);
+        status = day_capture_pass(game, frame, &pass);
+    }
+    free(scene);
+    return status;
+}
+
+static gpu_status_t day_check_air(game_t *game)
+{
+    assert(game);
+    gpu_status_t status = day_capture_air(game, &game->baseline, 0);
+    if (status != GPU_OK)
+        return status;
+    status = day_capture_air(game, &game->candidate, 80000);
+    if (status != GPU_OK)
+        return status;
+    /* A two-metre wall fills only the centre scanline. Compare opposite
+     * azimuths on another row just outside the solar disc. */
+    size_t wall = DAY_WALL_CENTRE * DAY_WALL_WIDTH + DAY_WALL_WIDTH / 2;
+    size_t sky = wall + DAY_WALL_WIDTH;
+    size_t row = wall + 32 * DAY_WALL_WIDTH;
+    uint8_t haze = game->baseline.pixels[wall][0];
+    uint8_t horizon = game->baseline.pixels[sky][0];
+    uint8_t bright = game->baseline.pixels[row + 90][0];
+    uint8_t dim = game->baseline.pixels[row - 90][0];
+    uint8_t thin = game->candidate.pixels[wall][0];
+    uint8_t dark = game->candidate.pixels[sky][0];
+    printf("Atmosphere red wall %u sky %u forward %u opposite %u high wall %u sky %u\n",
+           (unsigned)haze, (unsigned)horizon, (unsigned)bright, (unsigned)dim,
+           (unsigned)thin, (unsigned)dark);
+    bool visible = haze > 8 && horizon > haze + 16 && bright > dim + 64;
+    return visible && thin <= DAY_TOLERANCE && dark <= DAY_TOLERANCE ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool day_is_fog_matched(const gpu_frame_t *frame, size_t row)

@@ -23,6 +23,12 @@ python3 -B report.py results/copper
 python3 -B strict.py results/copper/results.json
 ```
 
+Use `--split-tints` on a second build of the city test to update the 8,192 window
+colors independently of their fixed poses. The engine still receives the same
+interleaved input. Timings include gathering the RGB data, and the manifest records
+the option. Compare `uploads` in the city audits with the default build and replay
+each result before rebuilding. This measures transfers separately from GPU time.
+
 The build includes `build/orbit.bin` when present. Use `--orbit` to require it
 before compiling. Once generated, reuse that file until changing the input.
 A missing pack never silently substitutes a different scene.

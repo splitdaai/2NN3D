@@ -1,12 +1,43 @@
 #ifndef NN_GFX_GLSL_SHADOW_H
 #define NN_GFX_GLSL_SHADOW_H
 
+/* Curved horizon limit as in daylight_air_mass. A finite surface integrates
+ * only the column in front of it. Negative distance denotes a sky ray. */
+#define GLSL_AIR \
+    "uniform vec4 u_optical_depth;\n" \
+    "uniform float u_sky_gain;\n" \
+    "vec3 scatter_air(vec3 ray, float distanceM, vec3 surface) {\n" \
+    "    const vec2 heights = vec2(8000.0, 1200.0);\n" \
+    "    const vec2 curve = heights * (2.0 / (3.14159265 * 6371000.0));\n" \
+    "    float h = clamp(ray.y, 0.0, 1.0);\n" \
+    "    vec2 mass = inversesqrt(mix(curve, vec2(1.0), h * h));\n" \
+    "    if (distanceM >= 0.0)\n" \
+    "        mass *= 1.0 - exp(-distanceM / (heights * mass));\n" \
+    "    vec3 molecules = u_optical_depth.rgb * mass.x;\n" \
+    "    float aerosol = u_optical_depth.a * mass.y;\n" \
+    "    vec3 depth = molecules + aerosol;\n" \
+    "    float mu = clamp(dot(ray, -u_light_dir), -1.0, 1.0);\n" \
+    /* Rayleigh and Henyey-Greenstein phase functions times pi, matching \
+     * the renderer's normal-incidence Lambert sun units. */ \
+    "    const float g = 0.76;\n" \
+    "    float d = 1.0 + g*g - 2.0*g*mu;\n" \
+    "    float forwardPhase = 0.25 * (1.0 - g*g) * inversesqrt(d) / d;\n" \
+    "    float rayleigh = 0.1875 * (1.0 + mu*mu);\n" \
+    "    vec3 phase = (rayleigh*molecules + forwardPhase*aerosol) / max(depth, vec3(1e-20));\n" \
+    "    vec3 source = (u_sun * u_sky_gain) * phase;\n" \
+    "    vec3 result = mix(source, surface, exp(-depth));\n" \
+    "    if (distanceM < 0.0) result += u_sun * smoothstep(0.99996, 0.99999, mu);\n" \
+    "    return result;\n" \
+    "}\n"
+
 /* Project the fragment centre onto the world camera plane. The same sky radiance
  * function serves the background and the horizon colour seen through distance fog. */
 #define GLSL_DAY_RADIANCE                                                      \
+    GLSL_AIR                                                                  \
     "uniform mat3 u_rays;\n"                                                  \
     "uniform vec3 u_zenith, u_horizon;\n"                                     \
     "vec3 sky_radiance(vec3 ray) {\n"                                         \
+    "    if (u_optical_depth.r > 0.0) return scatter_air(ray, -1.0, vec3(0.0));\n" \
     "    float height = clamp(ray.y, 0.0, 1.0);\n"                            \
     "    float facing = max(dot(ray, -u_light_dir), 0.0);\n"                  \
     "    float glow = 0.24 * pow(facing, 12.0);\n"                           \
@@ -42,6 +73,10 @@
     "}\n" \
     /* A dry surface skips fog, but still needs premultiplied alpha in the blended pass. */ \
     "vec3 fog_surface(vec3 surface) {\n" \
+    "    if (u_day && u_optical_depth.r > 0.0) {\n" \
+    "        vec3 dir = u_rays * vec3(gl_FragCoord.xy, 1.0);\n" \
+    "        return scatter_air(normalize(dir), length(dir) / gl_FragCoord.w, surface);\n" \
+    "    }\n" \
     "    if (u_fog_density == 0.0) return surface;\n" \
     "    vec3 fog = u_fog_color;\n" \
     "    float dy = 0.0;\n" \

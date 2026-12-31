@@ -14,6 +14,18 @@ typedef enum {
     CAMERA_ERR_DEGENERATE = -3
 } camera_status_t;
 
+enum { CAMERA_FORECAST_VIEWS = 2 };
+
+/* One zero-initialized history per camera. Reset to zero on an explicit camera cut.
+ * Read only the first count view matrices. They never replace the displayed view. */
+typedef struct {
+    mat4_t previous;
+    uint64_t last_ns;
+    bool primed;
+    mat4_t views[CAMERA_FORECAST_VIEWS];
+    size_t count;
+} camera_forecast_t;
+
 /* Vertical field of view and the clip planes. */
 typedef struct {
     float fov_y_rad;
@@ -202,5 +214,12 @@ camera_status_t camera_frustum(const camera_t *camera, mat_perspective_t *out, f
 
 /* Perspective from the camera frustum. Fails with CAMERA_ERR_ARG on a bad aspect. */
 camera_status_t camera_projection(const camera_t *camera, mat4_t *out_projection, float aspect);
+
+/* Extrapolate a rigid world pose at half and full horizon (0, 0.5] seconds.
+ * First, stationary, discontinuous or non-increasing samples give no views.
+ * Requires a borrowed history. Invalid pose or horizon drops history with CAMERA_ERR_ARG.
+ * A non-invertible predicted pose returns CAMERA_ERR_DEGENERATE with no views. */
+camera_status_t camera_forecast(camera_forecast_t *path, mat4_t world, uint64_t now_ns,
+                                float horizon_s);
 
 #endif /* NN_CAMERA_H */

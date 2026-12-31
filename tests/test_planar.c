@@ -28,6 +28,9 @@ static void test_planar_content(void);
 /* Resource contents can change even if both the pose and GL names stay fixed. */
 static void test_planar_shadow(const renderer_t *renderer, render_pass_t pass);
 
+/* Only visible grain depends on the absolute lattice and cell spacing. */
+static void test_planar_grain(const renderer_t *renderer, render_pass_t pass, scene_t *scene);
+
 /* Vary one capture input at a time with ripples and a surface override enabled. */
 static void test_planar_appearance(const renderer_t *renderer, render_pass_t pass,
                                    scene_material_t *material);
@@ -169,6 +172,24 @@ static void test_planar_content(void)
     test_planar_appearance(&renderer, pass, &scene.nodes[0].material);
     test_planar_finish(&renderer, &pass, &scene.nodes[0].material);
     test_planar_shadow(&renderer, pass);
+    test_planar_grain(&renderer, pass, &scene);
+}
+
+static void test_planar_grain(const renderer_t *renderer, render_pass_t pass, scene_t *scene)
+{
+    scene_grain_t *grain = &scene->nodes[0].material.grain;
+    uint64_t off = render_planar_content(renderer, &pass);
+    grain->cell_m = 0.125f;
+    scene->origin.x += 1;
+    test_check(render_planar_content(renderer, &pass) == off, "inactive grain reuses mirror");
+    grain->strength = 1;
+    uint64_t active = render_planar_content(renderer, &pass);
+    test_check(active != off, "grain enabled in mirror");
+    grain->cell_m = 0.25f;
+    test_check(render_planar_content(renderer, &pass) != active, "mirror grain scale");
+    grain->cell_m = 0.125f;
+    scene->origin.z += 1;
+    test_check(render_planar_content(renderer, &pass) != active, "mirror grain origin");
 }
 
 static void test_planar_shadow(const renderer_t *renderer, render_pass_t pass)

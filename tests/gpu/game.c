@@ -57,12 +57,18 @@ game_status_t game_frame(game_t *game)
     }
     if (!game->shader_checked) {
         gpu_status_t status = gpu_check_post_job(game);
-        if (status != GPU_OK) {
+        if (status != GPU_OK)
             fprintf(stderr, "FAIL submitted effect (status %d)\n", status);
-            return GAME_ERR;
-        }
-        return GAME_OK;
+        return status == GPU_OK ? GAME_OK : GAME_ERR;
     }
+#ifdef NN3D_DRAW_TRACE
+    if (!game->trace_done) {
+        gpu_status_t check = gpu_check_trace(game);
+        if (check != GPU_OK)
+            fprintf(stderr, "FAIL draw trace (step %zu, status %d)\n", game->trace_checks, check);
+        return check == GPU_OK ? GAME_OK : GAME_ERR;
+    }
+#endif
     if (game->perf.count == 0 && gpu_regression_checks(game) != GAME_OK)
         return GAME_ERR;
     gpu_status_t status = gpu_profile_frame(game);
@@ -108,6 +114,10 @@ static game_status_t gpu_regression_checks(game_t *game)
         checks = false;
     }
 #endif
+    if (gpu_check_calibration(game) != GPU_OK) {
+        fputs("FAIL submission calibration\n", stderr);
+        checks = false;
+    }
     if (game->write_golden && !checks) {
         fprintf(stderr, "FAIL refusing to record a scene with failed renderer checks\n");
         return GAME_ERR;

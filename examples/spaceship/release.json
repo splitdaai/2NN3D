@@ -1,5 +1,9 @@
 {
   "modules": [],
+  "render_plan": {
+    "recipe": "gate_mesh.c",
+    "batches": {"meshes/gate.n3m": "meshes/rail.obj"}
+  },
   "assets": {
     "grayscale.frag": "copy",
     "meshes/hull.obj": "mesh",

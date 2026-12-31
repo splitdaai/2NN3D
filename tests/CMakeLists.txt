@@ -68,6 +68,7 @@ add_executable(nn3d_core_test
     ../src/gfx/render_shadow_tiles.c
     test_render_graph.c
     ../src/gfx/render_graph.c
+    test_calibration.c
     test_render_samples.c
     test_planar.c
     ../src/gfx/render_planar.c

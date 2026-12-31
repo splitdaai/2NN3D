@@ -31,8 +31,16 @@ typedef struct {
     size_t upload_bytes;
 } mesh_lookahead_t;
 
+/* Optional speculative work. Prepared bytes count decoded CPU payload, excluding
+ * decoder scratch. Completion and allocation failures never suppress an actual request. */
+typedef struct {
+    mesh_status_t status;
+    size_t prepared_bytes;
+    bool pending;
+} mesh_forecast_frame_t;
+
 /* Create a stream on the context thread. Copies sources into slots 0..count-1.
- * Each stream has a single worker and at most one outstanding decode. Paths and
+ * Each stream starts with one demand worker and one outstanding read at most. Paths and
  * keys including terminators must fit PATH_BYTES and ASSET_PACK_KEY_BYTES.
  * The positive residency budget covers vertex and index payloads, not worker scratch.
  * On any failure *out is NULL. */
@@ -60,7 +68,16 @@ mesh_stream_frame_t mesh_stream_step(mesh_stream_t *stream, const renderer_t *re
 mesh_stream_frame_t mesh_stream_step_ahead(mesh_stream_t *stream, const renderer_t *renderer,
                                            const render_pass_t *pass, mesh_lookahead_t motion);
 
-/* Stop the worker, discard pending work and release resident meshes on the original
+/* Optionally call once after mesh_stream_step with the same borrowed rendered pass,
+ * a monotonic timestamp and horizon in (0, 0.5] seconds. Forecasts a turning camera.
+ * A separate reader can stage two immutable source pages on the CPU under a separate
+ * allowance equal to the GPU budget. Only actual demand can publish a staged page.
+ * Invalid inputs return MESH_ERR_ARG. First use can fail to allocate or open a worker.
+ * The ordinary stream remains usable on failure. */
+mesh_forecast_frame_t mesh_stream_lookahead(mesh_stream_t *stream, const render_pass_t *pass,
+                                            uint64_t now_ns, float horizon_s);
+
+/* Stop all readers, discard pending work and release resident meshes on the original
  * context thread. May wait for an active native file read. Safe on NULL. */
 void mesh_stream_destroy(mesh_stream_t *stream);
 

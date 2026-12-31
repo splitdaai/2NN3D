@@ -9,8 +9,13 @@
 #define GLSL_VECTORS_PER_SPHERE 3
 /* Stringified in the fragment program, outside the legal range of inner spot cosines. */
 #define GLSL_POINT_MARKER (-1.0)
+/* Shared by the double-precision origin reduction and the fragment lattice. */
+#define GLSL_GRAIN_CELLS 4096
 extern const char GLSL_MESH_VERT[];
-extern const char GLSL_LOCAL_FRAG[];
+extern const char GLSL_LAMBERT_FRAG[];
+extern const char *const GLSL_SCALAR_FRAG;
+extern const char *const GLSL_HYBRID_FRAG;
+extern const char *const GLSL_LOCAL_FRAG;
 extern const char *const GLSL_MESH_FRAG;
 extern const char *const GLSL_OPAQUE_FRAG;
 

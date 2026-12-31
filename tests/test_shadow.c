@@ -98,6 +98,15 @@ static void test_shadow_history(void);
 /* A moving caster invalidates both the tile it left and the newly touched tile. */
 static void test_shadow_tiles(renderer_t *renderer, render_pass_t *pass);
 
+/* Check accumulated subregions under motion, removal and projection changes. */
+static void test_shadow_regions(renderer_t *renderer, render_pass_t *pass);
+
+/* Changing sort order must not invalidate stationary casters in other slots. */
+static void test_shadow_slots(renderer_t *renderer, render_pass_t *pass);
+
+/* Cover skewed transforms, tile clipping and invalid projected bounds. */
+static void test_shadow_bounds(void);
+
 void test_shadow_run(void)
 {
     shadow_cfg_t cascades = TEST_SHADOW_CASCADES;
@@ -449,7 +458,7 @@ static void test_shadow_history(void)
 {
     static renderer_t renderer;
     static scene_t scene;
-    scene.count = 1;
+    scene.count = 3;
     scene_node_t *node = &scene.nodes[0];
     node->generation = 1;
     node->texture.id = 1;
@@ -481,6 +490,9 @@ static void test_shadow_history(void)
     pass.env.shadow.cache_revision++;
     test_check(render_shadow_tiles(&renderer, &pass) == 1, "new contents under old GL names");
     test_shadow_tiles(&renderer, &pass);
+    test_shadow_regions(&renderer, &pass);
+    test_shadow_slots(&renderer, &pass);
+    test_shadow_bounds();
 }
 
 static void test_shadow_tiles(renderer_t *renderer, render_pass_t *pass)
@@ -513,4 +525,80 @@ static void test_shadow_tiles(renderer_t *renderer, render_pass_t *pass)
     test_check(render_shadow_tiles(renderer, pass) == 3, "cache disabled");
     cfg->cache_revision = 1;
     test_check(render_shadow_tiles(renderer, pass) == 3, "cache re-enabled");
+}
+
+static void test_shadow_regions(renderer_t *renderer, render_pass_t *pass)
+{
+    assert(renderer && pass);
+    render_shadow_history_t *history = &renderer->shadow_history;
+    shadow_cfg_t *cfg = &pass->env.shadow;
+    cfg->size_px = 256;
+    cfg->cache_regions = true;
+    draw_entry_t *caster = &renderer->queue.entries[0];
+    caster->radius_m = 0.125f;
+    caster->model = mat_translate(vec_make(-0.5f, 0, 0));
+    test_check(render_shadow_tiles(renderer, pass) == 3 && !history->region_mask,
+               "resized atlas needs complete tiles");
+    caster->model = mat_translate(vec_make(0.5f, 0, 0));
+    test_check(render_shadow_tiles(renderer, pass) == 1 && history->region_mask == 1,
+               "only the first tile needs a region");
+    render_shadow_region_t r = history->regions[0];
+    test_check(r.left <= 48 && r.right >= 208 && r.left > 0 && r.right < 256,
+               "moving caster includes previous and current position");
+    caster->model = mat_translate(vec_make(5, 0, -100));
+    test_check(render_shadow_tiles(renderer, pass) == 3 && history->region_mask == 3,
+               "both old and new near-clamped cascades need regions");
+    test_check(history->regions[0].left > 128 && history->regions[1].left < 128,
+               "each tile uses its own local rectangle");
+    renderer->queue.count = 0;
+    test_check(render_shadow_tiles(renderer, pass) == 2 && history->region_mask == 2,
+               "removal keeps the last projected footprint");
+    test_check(!render_shadow_tiles(renderer, pass) && !history->region_mask,
+               "a clean frame forgets the removed caster");
+    renderer->shadow_fit.slices[1].clip = mat_identity();
+    test_check(render_shadow_tiles(renderer, pass) == 2 && !history->region_mask,
+               "projection change invalidates the entire affected tile");
+    ++cfg->cache_revision;
+    test_check(render_shadow_tiles(renderer, pass) == 3 && !history->region_mask,
+               "unknown resource edits refresh all tiles");
+}
+
+static void test_shadow_slots(renderer_t *renderer, render_pass_t *pass)
+{
+    render_shadow_history_t *history = &renderer->shadow_history;
+    pass->env.shadow.cascades = 0;
+    draw_entry_t left = renderer->queue.entries[0];
+    left.model = mat_translate(vec_make(-0.5f, 0, 0));
+    left.node = 2;
+    draw_entry_t right = left;
+    right.model = mat_translate(vec_make(0.5f, 0, 0));
+    right.node = 0;
+    draw_entry_t *entries = renderer->queue.entries;
+    entries[0] = right;
+    entries[1] = left;
+    renderer->queue.count = 2;
+    test_check(render_shadow_tiles(renderer, pass) == 1, "two sparse caster slots");
+    entries[0] = left;
+    entries[1] = right;
+    test_check(!render_shadow_tiles(renderer, pass), "a queue reorder keeps cached depth");
+    entries[0].node = 1;
+    test_check(render_shadow_tiles(renderer, pass) == 1 && history->regions[0].right < 128 &&
+               history->count == 2, "replace the left caster without touching the right");
+    renderer->queue.count = 1;
+    test_check(render_shadow_tiles(renderer, pass) == 1 && history->regions[0].left > 128 &&
+               history->count == 1, "only the removed slot needs repair");
+    test_check(!render_shadow_tiles(renderer, pass), "no stale caster after the removal");
+}
+
+static void test_shadow_bounds(void)
+{
+    mat4_t clip = mat_translate(vec_make(0.75f, 0, 0));
+    clip.m[MAT_ORDER] = 1;
+    render_shadow_region_t r = render_shadow_bounds(clip, 0.25f, 256);
+    test_check(r.left <= 178 && r.right == 256 && r.bottom <= 96 && r.top >= 160,
+               "sheared caster covers the tile edge");
+    clip.m[0] = NAN;
+    r = render_shadow_bounds(clip, 0.25f, 256);
+    test_check(!r.left && !r.bottom && r.right == 256 && r.top == 256,
+               "nonfinite projected extent falls back to the entire tile");
 }

@@ -12,6 +12,7 @@ typedef struct {
     uint32_t indices;
     uint32_t instances;
     uint32_t dynamic;
+    uint32_t tint_only;
 } bench_counts_t;
 
 static renderer_t renderer;
@@ -31,6 +32,14 @@ static int bench_store(const bench_counts_t *counts, instance_t *instances);
 #ifndef BENCH_STREAM
 static render_resident_t resident[BENCH_BATCHES];
 static const instance_t *streams[BENCH_BATCHES];
+
+#ifdef BENCH_SPLIT_TINTS
+static render_tints_t colors[BENCH_BATCHES];
+static vec3_t *scratch[BENCH_BATCHES];
+
+/* Keep the JS input identical for each adapter and include repacking in the timed work. */
+static bool bench_upload_tints(size_t i, size_t first, size_t count);
+#endif
 
 /* Each pair describes the changed half-open interval since the last draw. */
 static bool bench_update(const uint32_t *ranges);
@@ -91,6 +100,16 @@ static int bench_store(const bench_counts_t *counts, instance_t *instances)
     if (counts->dynamic)
         streams[i] = instances;
     batch->resident = &resident[i];
+#ifdef BENCH_SPLIT_TINTS
+    if (counts->tint_only) {
+        if (!counts->dynamic || render_tints_init(&colors[i], instances, batch->count) != RENDER_OK)
+            return 0;
+        scratch[i] = calloc(batch->count, sizeof(vec3_t));
+        if (!scratch[i])
+            return 0;
+        batch->tints = &colors[i];
+    }
+#endif
     batch->instances = NULL;
 #endif
     pass.batch_count++;
@@ -146,6 +165,15 @@ int bench_end(instance_t *root, uint32_t dynamic)
     return bench_store(&counts, root);
 }
 
+#ifdef BENCH_SPLIT_TINTS
+static bool bench_upload_tints(size_t i, size_t first, size_t count)
+{
+    for (size_t j = 0; j < count; j++)
+        scratch[i][j] = streams[i][first + j].tint;
+    return render_tints_update(&colors[i], first, scratch[i], count) == RENDER_OK;
+}
+#endif
+
 static bool bench_update(const uint32_t *ranges)
 {
     for (size_t i = 0; i < pass.batch_count; i++) {
@@ -155,6 +183,13 @@ static bool bench_update(const uint32_t *ranges)
             continue;
         if (!streams[i] || end > batches[i].count)
             return false;
+#ifdef BENCH_SPLIT_TINTS
+        if (batches[i].tints) {
+            if (!bench_upload_tints(i, first, end - first))
+                return false;
+            continue;
+        }
+#endif
         const instance_t *data = streams[i] + first;
         if (render_resident_update(&resident[i], first, data, end - first) != RENDER_OK)
             return false;

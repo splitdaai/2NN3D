@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "nn3d/calibration.h"
 #include "nn3d/camera.h"
 #include "nn3d/daylight.h"
 #include "nn3d/depth.h"
@@ -18,12 +19,16 @@
 #include "nn3d/planar.h"
 #include "nn3d/quality.h"
 #include "nn3d/render_samples.h"
+#ifdef NN3D_DRAW_TRACE
+#include "nn3d/render_trace.h"
+#endif
 #include "nn3d/scatter.h"
 #include "nn3d/shader.h"
 #include "nn3d/shadow.h"
 #include "nn3d/skybox.h"
 
 enum {
+    RENDER_UPLOAD_SLOTS = 3,
     RENDER_MSAA_OBJECTS = 3, /* One framebuffer plus colour and depth renderbuffers. */
     RENDER_BLOOM_LEVELS = 5,
     RENDER_BLOOM_STAGES = 2 * RENDER_BLOOM_LEVELS,
@@ -111,10 +116,23 @@ typedef struct {
     bool using_faces;
 } render_resident_t;
 
+/* Caller-owned instance snapshot. Keep the fields read-only, do not copy live handles.
+ * submitted_bytes includes initial transforms and colours, then explicit RGB writes only. */
+typedef struct {
+    uint32_t vao;
+    uint32_t poses;
+    uint32_t colors;
+    size_t count;
+    size_t first;
+    bool using_faces;
+    uint64_t submitted_bytes;
+} render_tints_t;
+
 /* Borrowed for render_draw only. Cells must be nonempty ascending disjoint spans.
  * Supply a mesh_upload mesh, one opaque or cutout material and positive scales.
- * Choose exactly one source for a nonempty batch. Set instances for per-draw streaming,
- * or set resident with the original mesh and count. Both paths use the current cells.
+ * Choose instances for per-draw streaming, resident for interleaved GPU data or tints
+ * for fixed transforms. A matching non-assembly resident can also supply the mesh and
+ * optional face indices for tints. Its interleaved instance data is ignored in this case.
  * Advance the planar surface revision when replacing data, including reused GL names.
  * Material and instance tints are linear RGB. Albedo textures use TEXTURE_SRGB.
  * Instances receive shadows without casting. Grass enables wind, two-sided rendering
@@ -130,6 +148,8 @@ typedef struct {
     float max_distance_m;
     bool grass;
     render_resident_t *resident;
+    render_tints_t *tints;
+    bool rotate_uploads; /* Reuse completed streaming buffers before replacing storage. */
 } render_batch_t;
 
 /* Caller-owned fullscreen program. The input is display-space sRGB before the HUD. */
@@ -194,6 +214,8 @@ typedef struct {
     int32_t width_px;
     int32_t height_px;
     unsigned phase;
+    unsigned samples; /* Valid samples since a cut, capped at the supersampling period. */
+    bool supersample;
     bool valid;
     bool used;
 } render_temporal_t;
@@ -290,12 +312,23 @@ typedef struct {
     /* Opt into per-fragment point and spot selection for up to LIGHT_CLUSTER_MAX emitters.
      * Larger lists retain the default nearest LIGHTS_PER_DRAW selection. */
     bool clustered_lights;
+    /* Use sixteen subpixel phases with longer accumulation on still pixels. Requires temporal. */
+    bool supersample;
+    /* Optional reusable main-view commands. Temporal jitter, occlusion, skins and
+     * detail selection bypass recording. Borrowed for this draw only. */
+    draw_commands_t *commands;
+    /* Select one fixed material program when the visible queue is homogeneous. */
+    bool specialize_materials;
+    /* Trace the visible planar receiver against this view's opaque colour and depth.
+     * Misses fall back to the saved plane, then the reflection probe or sky ambient. */
+    bool hybrid_reflections;
 } render_pass_t;
 
 /* A single renderer-owned capture. Its draw history is independent of the main view. */
 typedef struct {
     draw_queue_t queue;
     render_target_t target;
+    render_target_t snapshot; /* Separate colour and depth for screen-space rays. */
     planar_view_t captured;
     mat4_t clip;
     uint64_t captures;
@@ -320,6 +353,8 @@ typedef struct {
     int32_t rays;
     int32_t zenith;
     int32_t horizon;
+    int32_t optical_depth;
+    int32_t sky_gain;
 } render_day_uniforms_t;
 
 /* Private surface lighting locations shared by mesh and instance receivers. */
@@ -336,7 +371,7 @@ typedef struct {
     int32_t clip_plane;
 } render_lighting_t;
 
-/* The two mesh variants have separate uniform locations. */
+/* Each mesh program has its own uniform locations. */
 typedef struct {
     shader_t shader;
     int32_t mvp;
@@ -368,6 +403,7 @@ typedef struct {
     int32_t cutoff;
     int32_t opacity;
     int32_t response;
+    int32_t grain;
     int32_t weights;
     int32_t water;
     int32_t phase;
@@ -385,6 +421,12 @@ typedef struct {
     int32_t skinned;
     int32_t skin;
 } render_mesh_program_t;
+
+/* Renderer-owned. A failed first link leaves the slot empty until the next render_init. */
+typedef struct {
+    render_mesh_program_t mesh;
+    bool attempted;
+} render_variant_t;
 
 /* Uniform locations belong to one linked program. */
 typedef struct {
@@ -416,6 +458,21 @@ typedef struct {
     float fog_per_m;
 } render_plain_inputs_t;
 
+/* Private to the renderer. A non-null fence protects a submitted buffer from reuse. */
+typedef struct {
+    uint32_t vbo;
+    size_t capacity_bytes;
+    void *fence;
+} render_upload_slot_t;
+
+/* Probe each slot at most once per view. A sync failure disables rotation until teardown. */
+typedef struct {
+    render_upload_slot_t slots[RENDER_UPLOAD_SLOTS];
+    size_t cursor;
+    bool disabled;
+    bool alternate_bound;
+} render_upload_pool_t;
+
 /* Private to the renderer. A dedicated VAO leaves all borrowed mesh VAOs unchanged. */
 typedef struct {
     uint32_t vao;
@@ -433,6 +490,7 @@ typedef struct {
     int32_t prop_view_proj;
     int32_t prop_distance;
     int32_t prop_coverage;
+    render_upload_pool_t uploads;
 } render_instances_t;
 
 typedef vec3_t render_vert_t;
@@ -448,7 +506,7 @@ typedef struct {
 } render_timer_t;
 
 /* Private depth inputs from the last shadow pass. Keep exact values, never borrowed
- * pointers. A skinned caster forces a refresh in each tile its posed bound touches. */
+ * pointers. Skins and rows refresh tiles touched by their posed bounds. */
 typedef struct {
     mat4_t model;
     uint64_t generation;
@@ -458,15 +516,31 @@ typedef struct {
     float cutoff;
     float radius_m;
     bool skinned;
+    bool repeated;
+    bool live;
+    bool phase; /* Matches history.phase when submitted this frame. */
 } render_shadow_caster_t;
 
+/* Half-open texel coordinates relative to the bottom left of one atlas tile. */
 typedef struct {
+    int32_t left;
+    int32_t bottom;
+    int32_t right;
+    int32_t top;
+} render_shadow_region_t;
+
+typedef struct {
+    /* Stable scene slots keep draw sorting and removals from shifting every key. */
     render_shadow_caster_t casters[SCENE_MAX_NODES];
+    /* Only bits in region_mask have a live subregion for the current update. */
+    render_shadow_region_t regions[SHADOW_MAX_CASCADES];
+    uint32_t region_mask;
     mat4_t clips[SHADOW_MAX_CASCADES];
     size_t count;
     uint64_t revision;
     uint32_t cascades;
     uint32_t tile_px;
+    bool phase; /* Flip each frame to retire missing slots only after a removal. */
 } render_shadow_history_t;
 
 /* Shaders and streaming scratch shared by collider lines and HUD triangles.
@@ -476,6 +550,10 @@ typedef struct {
      * Separate HUD submissions are excluded. GPU time is unavailable until a query completes. */
     perf_render_t stats;
     render_timer_t timer;
+#ifdef NN3D_DRAW_TRACE
+    render_trace_t trace;
+    render_timer_t trace_timer;
+#endif
     render_timer_t stage_timers[PERF_POST_GROUPS];
     render_target_t pool[RENDER_POOL_TARGETS];
     size_t pool_used; /* Physical slots in this draw, excluding post_target. */
@@ -506,6 +584,15 @@ typedef struct {
     render_mesh_program_t mesh; /* Opaque meshes without a clip plane. */
     render_mesh_program_t masked_mesh; /* Cutouts, blending or a planar capture. */
     render_mesh_program_t lit_mesh;
+    render_variant_t lambert;
+    render_variant_t scalar_ggx;
+    uint32_t mesh_program; /* Program selected for the main scene queue on the last draw. */
+    render_mesh_program_t hybrid_mesh;
+    int32_t screen_color;
+    int32_t screen_depth;
+    int32_t screen_clip;
+    int32_t depth_terms;
+    int32_t plane_normal;
     light_clusters_t light_clusters;
     struct render_forward *forward; /* Optional per-view light atlas. */
     shader_t cutout_shadow;
@@ -540,9 +627,28 @@ typedef struct {
     int32_t line_color;
     uint32_t line_vao;
     uint32_t line_vbo;
+    size_t line_capacity_bytes;
+    calibration_path_t submission;
+    bool submission_used;
     render_vert_t line_verts[RENDER_MAX_LINE_VERTS];
     size_t line_count;
 } renderer_t;
+
+#ifndef NN3D_NO_INSTANCES
+/* Copy count nonempty, finite instances with positive scales into separate transform
+ * and colour buffers. Start with a zeroed handle. Needs a current GL context.
+ * Bad inputs return RENDER_ERR_ARG, oversized requests or insufficient staging memory
+ * return RENDER_ERR_LIMIT and GPU setup failures return RENDER_ERR_GL. */
+render_status_t render_tints_init(render_tints_t *tints, const instance_t *items, size_t count);
+
+/* Submit a nonempty span of finite, linear RGB triples between draws. Return RENDER_ERR_ARG
+ * for an invalid handle, range or colour without writing any of the span. */
+render_status_t render_tints_update(render_tints_t *tints, size_t first, const vec3_t *rgb,
+                                    size_t count);
+
+/* Release the snapshot with its GL context current. Safe on NULL or a zeroed handle. */
+void render_tints_deinit(render_tints_t *tints);
+#endif
 
 /* Upload a nonempty streaming batch once with its GL context current. Start with zeroed
  * storage. The CPU instances can be released on success. Keep the mesh live until deinit.
@@ -609,9 +715,28 @@ render_status_t render_init(renderer_t *renderer);
  * batch count, appearance, shadow strength, temporal, FXAA and bloom settings. No scene, targets,
  * lights or batches are read. A non-null daylight supersedes a sky. Repeated calls reuse
  * linked programs. With no local lights, prepare both opaque and masked mesh programs.
- * Temporal with MSAA, motion_vectors without temporal and instance requests in a build without
- * instance support return RENDER_ERR_ARG. Prior links remain available on failure. Requires GL. */
+ * Temporal with MSAA, motion_vectors or supersample without temporal, and instance requests
+ * in a build without instance support return RENDER_ERR_ARG. Prior links remain available on
+ * failure. Requires GL. */
 render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass);
+
+/* A frozen frame at the current drawable size. Draw the same scene and overlays
+ * into the default framebuffer on each call, without swapping or stepping the game.
+ * Return false to abort. All data is borrowed only for render_calibrate. */
+typedef struct {
+    int32_t width_px;
+    int32_t height_px;
+    bool (*draw)(void *context);
+    void *context;
+} render_calibration_t;
+
+/* Optional loading-time test, before presentation or starting timer queries.
+ * Replays up to CALIBRATION_FRAMES, replacing the back buffer and draw statistics.
+ * Installs and returns the winning submission path until deinit or recalibration.
+ * Invalid inputs, errors, over-budget runs or mismatched pixels restore the default.
+ * Supply an initialized renderer, a frozen frame and writable report. Redraw before swap. */
+calibration_path_t render_calibrate(renderer_t *renderer, const render_calibration_t *frame,
+                                    calibration_report_t *report);
 
 /* Builds a fullscreen effect from a game fragment shader without a version line.
  * Sample display-space uniform sampler2D u_scene at in vec2 v_uv and write an out vec4.
@@ -641,8 +766,8 @@ void render_post_deinit(render_post_t *post);
  * then optional collider lines. Blending depth-tests without writing depth. The pass
  * restores depth writes and disables blending. Fails with RENDER_ERR_ARG on a NULL renderer,
  * pass, scene, or camera, an empty or oversized viewport, an unsupported sample request,
- * invalid scale, temporal with MSAA, motion_vectors without temporal, invalid appearance,
- * lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
+ * invalid scale, temporal with MSAA, motion_vectors or supersample without temporal,
+ * invalid appearance, lighting or exposure, an unknown tone curve, or bloom outside [0, 1],
  * nonfinite time, an invalid stage list, an uninitialized game post effect, a borrowed
  * detail table with an invalid level count or finest level, or a nonempty light list
  * with a missing array or invalid entries, or invalid indirect lighting.

@@ -206,5 +206,9 @@ static void render_motion_node(renderer_t *renderer, const scene_t *scene, mat4_
     glUniformMatrix4fv(motion->current, 1, GL_FALSE, current.m);
     glUniformMatrix4fv(motion->before, 1, GL_FALSE, before.m);
     render_bindings_t bindings = {0};
+#ifdef NN3D_DRAW_TRACE
+    bindings.kind = RENDER_TRACE_MOTION;
+    bindings.node = (nn_ref_t){entry->node, node->generation};
+#endif
     render_submit(renderer, &bindings, entry->mesh, (texture_t){0});
 }

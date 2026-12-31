@@ -45,7 +45,34 @@ typedef struct {
     draw_history_t history[SCENE_MAX_NODES];
     size_t skin_by_slot[SCENE_MAX_NODES]; /* Palette index plus one, or zero for bind pose. */
     size_t count;
+    uintptr_t recording; /* Identity only. The queue retains no pointer to caller storage. */
 } draw_queue_t;
+
+/* Exact inputs for one rigid slot. Zero generation denotes a vacant or hidden slot.
+ * Copy handle and material representations byte for byte. Padding changes can only miss. */
+typedef struct {
+    uint64_t generation;
+    mat4_t world;
+    unsigned char mesh[sizeof(mesh_t)];
+    unsigned char texture[sizeof(texture_t)];
+    unsigned char material[sizeof(scene_material_t)];
+} draw_source_t;
+
+/* Optional zero-initialized recording for one queue. The commands themselves remain
+ * in the queue. Only successful rigid collections can reuse them. Keep both objects
+ * in place and unmodified between calls. replays counts full command list hits. */
+typedef struct {
+    draw_source_t sources[SCENE_MAX_NODES];
+    mat4_t clips[SCENE_MAX_NODES]; /* Indexed by node for each visible entry. */
+    uintptr_t queue;
+    size_t count;
+    mat4_t view;
+    mat4_t projection;
+    int32_t height_px;
+    uint32_t program;
+    bool shadows;
+    uint64_t replays;
+} draw_commands_t;
 
 /* A borrowed presentation-time palette. Every level must use the same skeleton. */
 typedef struct {
@@ -76,6 +103,7 @@ typedef struct {
     float wind_time_s;
     int32_t width_px; /* Required only for occlusion. */
     const draw_occluder_t *occluder; /* Optional. Never provide one for a clipped view. */
+    draw_commands_t *commands; /* Optional. Skins, detail and occlusion bypass recording. */
 } draw_view_t;
 
 /* Copy a zero-based triangle from the CPU mesh used for this upload. Supply the original
@@ -94,9 +122,9 @@ float draw_radius_px(vec3_t centre, float radius_m, float focal_px);
  * Supply projected radius in pixels, or pixels per local metre in screen-error mode. */
 size_t draw_level(const scene_detail_t *detail, size_t previous, float projected);
 
-/* Nominal streamed detail for a borrowed node in a predicted view. Ignore wind and
- * shadow casters outside the frustum. No history changes. Returns SCENE_MAX_LODS
- * for missing inputs, a hidden or uncached node, or an invalid level range. */
+/* Predict nominal streamed detail for a borrowed node without touching draw history.
+ * Use current wind for visibility, unbent bounds for screen error. Return SCENE_MAX_LODS
+ * for an invalid, invisible or non-streamed node. Off-screen casters are excluded. */
 size_t draw_preview_level(const scene_node_t *node, const draw_view_t *view);
 
 /* Gather and sort one view into zero-initialized, reusable storage. The scene must remain

@@ -6,8 +6,13 @@
 enum {
     INSTANCE_ROOT = 6,
     INSTANCE_SCALE = 7,
-    INSTANCE_COMPONENTS = 4
+    INSTANCE_TINT = 8,
+    INSTANCE_COMPONENTS = 4,
+    INSTANCE_RGB = 3
 };
+
+/* Shift both streams of the bound snapshot to the same first visible instance. */
+void render_tints_base(render_tints_t *tints, size_t first);
 
 /* Check that all vertices fit the finite origin-centred bound required by the draw pass. */
 bool render_positions_valid(const mesh_cpu_t *source);

@@ -76,6 +76,12 @@ static bool gpu_field_bounds(render_resident_t *resident, const instance_t *item
 /* Refuse ambiguous or out-of-bounds sources before submitting any draws. */
 static bool gpu_field_mismatch(game_t *game, render_pass_t pass, render_resident_t *resident);
 
+/* Compare changing, disjoint spans through slot exhaustion and a return to ordinary draws. */
+static bool gpu_field_rotation(game_t *game, render_pass_t pass);
+
+/* Match the framebuffer and amount of work across both upload paths. */
+static bool gpu_field_uploads(game_t *game, render_pass_t pass, render_batch_t split);
+
 /* A fully rejected batch must have the same state cost and image as no batch. */
 static bool gpu_field_empty(game_t *game, render_pass_t pass);
 
@@ -270,7 +276,8 @@ static gpu_status_t gpu_field_checks(game_t *game, render_pass_t pass)
         return GPU_ERR_RENDER;
     bool spans = gpu_field_spans(game, pass);
     bool culled = gpu_field_empty(game, pass);
-    return spans && culled ? GPU_OK : GPU_ERR_PICTURE;
+    bool rotation = gpu_field_rotation(game, pass);
+    return spans && culled && rotation ? GPU_OK : GPU_ERR_PICTURE;
 }
 
 static bool gpu_field_spans(game_t *game, render_pass_t pass)
@@ -436,6 +443,49 @@ static bool gpu_field_mismatch(game_t *game, render_pass_t pass, render_resident
     render_status_t wrong_mesh = render_draw(&game->renderer, &pass);
     return ambiguous == RENDER_ERR_ARG && oversized == RENDER_ERR_ARG &&
            wrong_mesh == RENDER_ERR_ARG;
+}
+
+static bool gpu_field_rotation(game_t *game, render_pass_t pass)
+{
+    assert(game && pass.batches);
+    render_batch_t split = *pass.batches;
+    const instance_cell_t *original = split.cells;
+    instance_cell_t cells[RENDER_UPLOAD_SLOTS + 1] = {0};
+    split.cells = cells;
+    split.cell_count = sizeof(cells) / sizeof(cells[0]);
+    for (size_t shift = 0; shift < 2; ++shift) {
+        for (size_t i = 0; i < split.cell_count; ++i)
+            cells[i] = original[2 * i + shift];
+        if (!gpu_field_uploads(game, pass, split))
+            return false;
+        split.cell_count--;
+    }
+    return render_device_is_ok();
+}
+
+static bool gpu_field_uploads(game_t *game, render_pass_t pass, render_batch_t split)
+{
+    assert(game && split.cells && !split.rotate_uploads);
+    pass.batches = &split;
+    if (!gpu_field_frame(game, &pass, &game->baseline))
+        return false;
+    perf_render_t before = game->renderer.stats;
+    split.rotate_uploads = true;
+    if (!gpu_field_frame(game, &pass, &game->candidate))
+        return false;
+    perf_render_t after = game->renderer.stats;
+    if (split.cell_count > RENDER_UPLOAD_SLOTS &&
+        (after.stream_rotations != RENDER_UPLOAD_SLOTS || after.stream_fallbacks != 1))
+        return false;
+    if (before.stream_rotations || before.stream_fallbacks ||
+        before.stream_bytes != after.stream_bytes || before.draw_calls != after.draw_calls ||
+        after.stream_rotations + after.stream_fallbacks != split.cell_count ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
+        return false;
+    /* An ordinary draw must restore both attributes after the last rotated span. */
+    split.rotate_uploads = false;
+    return gpu_field_frame(game, &pass, &game->candidate) &&
+           memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) == 0;
 }
 
 static bool gpu_field_empty(game_t *game, render_pass_t pass)

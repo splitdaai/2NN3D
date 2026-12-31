@@ -5,9 +5,10 @@ import struct
 from subprocess import run
 import sys
 from tempfile import TemporaryDirectory
+import zlib
 
-from compile_asset import compile_asset, encode
-from compile_game import ROOT, output_paths, profile, publish
+from compile_asset import HEADER, compile_asset, encode
+from compile_game import ROOT, compile_batch, host_reader, output_paths, profile, publish
 
 
 def verify(reader, test, folder):
@@ -66,6 +67,39 @@ def verify(reader, test, folder):
     assert (assets / "kept").read_text() == "needed"
     publish(build / "output", b"compiled")
     assert (build / "output").read_bytes() == b"compiled"
+    verify_plan(folder)
+
+
+def verify_plan(folder):
+    directory = ROOT / "examples" / "spaceship"
+    plan = profile(directory)["render_plan"]
+    host = host_reader(folder / "native", directory / plan["recipe"])
+    name = "meshes/gate.n3m"
+    rail = directory / "assets" / plan["batches"][name]
+    packed, stats = compile_batch(host, rail, name)
+    assert stats == {"vertices": 192, "indices": 288, "upload_bytes": 10368}
+    assert compile_batch(host, rail, name)[0] == packed
+    # Eight rails form a hollow octagon. Their midpoints match the gate's apothem.
+    magic, _, _, length, _ = HEADER.unpack_from(packed)
+    assert magic == b"NN3DM001"
+    start = HEADER.size + 4
+    vertices = list(struct.iter_unpack("<3f36x", zlib.decompress(packed[start:start + length])))
+    for i in range(8):
+        points = vertices[24*i:24*(i+1)]
+        center = [sum(c) / len(points) for c in zip(*points)]
+        assert 8.30 < (center[0]**2 + center[1]**2)**.5 < 8.33 and abs(center[2]) < 1e-6
+    game = folder / "game"
+    (game / "recipe.c").touch()
+    for name, source in (("../escape.n3m", "extra"), ("kept/nested.n3m", "extra"),
+                         ("pad.n3m", "kept"), ("pad.n3m", "../recipe.c")):
+        plan = {"recipe": "recipe.c", "batches": {name: source}}
+        config = {"modules": [], "assets": {"kept": "copy"}, "render_plan": plan}
+        (game / "release.json").write_text(json.dumps(config))
+        try:
+            profile(game)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted invalid batch {plan}")
 
 
 def verify_external(folder):
@@ -75,24 +109,66 @@ def verify_external(folder):
     (game / "assets").mkdir(parents=True)
     (game / "assets" / "level.txt").write_bytes(b"level one")
     (game / "assets" / "unused.txt").write_bytes(b"unused")
+    (game / "assets" / "triangle.obj").write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    (game / "pair.c").write_text("""\
+#include "nn3d/mesh_batch.h"
+#include "nn3d/mesh_recipe.h"
+
+mesh_status_t game_build_mesh(mesh_cpu_t *out, const mesh_cpu_t *source, const char *name)
+{
+    if (!out || !source || !name)
+        return MESH_ERR_ARG;
+    scene_material_t material = scene_material_default();
+    mesh_part_t parts[] = {
+        {.mesh = source, .material = &material, .texture = {.id = 1}, .local = mat_identity()},
+        {.mesh = source, .material = &material, .texture = {.id = 1},
+         .local = mat_translate(vec_make(2, 0, 0))}
+    };
+    size_t used = 0;
+    return mesh_batch_next(out, &used, parts, sizeof(parts) / sizeof(parts[0]));
+}
+""")
     (game / "release.json").write_text(json.dumps({
-        "target": "pilot", "modules": [], "assets": {"level.txt": "copy"}
+        "target": "pilot", "modules": [], "assets": {"level.txt": "copy"},
+        "render_plan": {"recipe": "pair.c", "batches": {"pair.n3m": "triangle.obj"}}
     }))
     (game / "CMakeLists.txt").write_text("""\
 if(NOT TARGET nn3d_main)
     message(FATAL_ERROR "Game would fetch a second engine")
 endif()
 add_executable(pilot game.c)
+target_link_libraries(pilot PRIVATE nn3d_core)
 nn3d_web_assets(pilot level.txt)
 """)
     (game / "game.c").write_text("""\
 #ifndef NN3D_COMPILED_ASSETS
 #error Expected a release profile
 #endif
+#ifdef NN3D_RENDER_PLAN
+#include "nn3d/compiled.h"
+int main(void)
+{
+    mesh_cpu_t mesh = {0};
+    if (compiled_mesh_load(&mesh, "/assets/pair.n3m") != COMPILED_OK)
+        return 1;
+    bool ok = mesh.index_count == 6;
+    mesh_cpu_deinit(&mesh);
+    return ok ? 0 : 1;
+}
+#else
 int main(void) { return 0; }
+#endif
 """)
-    run([sys.executable, "-B", ROOT / "tools" / "compile_game.py", game.name,
-         "--build", build.name], cwd=folder, check=True)
+    command = [sys.executable, "-B", ROOT / "tools" / "compile_game.py", game.name,
+               "--build", build.name]
+    run([*command, "--render-plan"], cwd=folder, check=True)
+    batch = (build / "assets" / "pair.n3m").read_bytes()
+    assert (build / "web/game/pilot.data").read_bytes() == b"level one" + batch
+    sizes = json.loads((build / "sizes.json").read_text())
+    assert sizes["batches"]["pair.n3m"]["indices"] == 6
+    assert "triangle.obj" not in sizes["assets"]
+    # Turning off the plan must also remove its link inputs from a reused web build.
+    run(command, cwd=folder, check=True)
     assert (build / "web/game/pilot.data").read_bytes() == b"level one"
     sizes = json.loads((build / "sizes.json").read_text())
     assert sizes["game"] == "pilot" and sizes["assets"] == {"level.txt": 9}

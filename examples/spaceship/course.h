@@ -32,6 +32,9 @@ bool spaceship_course_init(spaceship_course_t *course, draw_occluder_t *face);
 /* Populate a fresh scene using the retained resources. Replaces all node indices. */
 bool spaceship_course_place(spaceship_course_t *course, scene_t *scene);
 
+/* Add two moving rows of approach markers to each gate in the populated scene. */
+bool spaceship_course_beacons(const spaceship_course_t *course, scene_t *scene);
+
 /* Release uploaded geometry and its shared texture before the window closes. */
 void spaceship_course_deinit(spaceship_course_t *course);
 

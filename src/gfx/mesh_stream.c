@@ -6,12 +6,14 @@
 #include <string.h>
 
 #include "../mesh_stream_internal.h"
+#include "mesh_forecast.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/mesh_stream.h"
 
 struct mesh_stream {
     mesh_cache_t cache;
     mesh_worker_t *worker;
+    mesh_forecast_t *forecast;
     mesh_page_t *pages;
     size_t active;
     bool canceled;
@@ -40,7 +42,11 @@ static mesh_status_t mesh_stream_collect(mesh_stream_t *stream, const renderer_t
 static size_t mesh_stream_retire(mesh_stream_t *stream);
 
 /* Dispatch one eligible missing page, in ascending slot priority. */
-static void mesh_stream_dispatch(mesh_stream_t *stream, size_t budget);
+static void mesh_stream_dispatch(mesh_stream_t *stream, size_t budget,
+                                 mesh_stream_frame_t *frame);
+
+/* Use a matching prepared page only if today's upload is still available. */
+static void mesh_stream_start(mesh_stream_t *stream, size_t budget, mesh_stream_frame_t *frame);
 
 /* Consume a ready result without waiting for the worker. Always release CPU ownership. */
 static void mesh_stream_complete(mesh_stream_t *stream, size_t budget, mesh_stream_frame_t *frame);
@@ -121,10 +127,26 @@ mesh_stream_frame_t mesh_stream_step_ahead(mesh_stream_t *stream, const renderer
     return mesh_stream_service(stream, renderer, step);
 }
 
+mesh_forecast_frame_t mesh_stream_lookahead(mesh_stream_t *stream, const render_pass_t *pass,
+                                            uint64_t now_ns, float horizon_s)
+{
+    if (!stream || !pass || !pass->scene || !pass->camera ||
+        pass->scene->count > SCENE_MAX_NODES || pass->height_px <= 0 || pass->width_px <= 0)
+        return (mesh_forecast_frame_t){.status = MESH_ERR_ARG};
+    if (!stream->forecast) {
+        mesh_status_t status = mesh_forecast_create(&stream->forecast, &stream->cache,
+                                                     stream->pages);
+        if (status != MESH_OK)
+            return (mesh_forecast_frame_t){.status = status};
+    }
+    return mesh_forecast_step(stream->forecast, pass, now_ns, horizon_s);
+}
+
 void mesh_stream_destroy(mesh_stream_t *stream)
 {
     if (!stream)
         return;
+    mesh_forecast_destroy(stream->forecast);
     mesh_worker_destroy(stream->worker);
     for (size_t i = 0; i < stream->cache.count; ++i) {
         mesh_t old = mesh_cache_evict(&stream->cache, i);
@@ -151,7 +173,7 @@ static mesh_stream_frame_t mesh_stream_service(mesh_stream_t *stream, const rend
     if (stream->active != SIZE_MAX)
         mesh_stream_complete(stream, step.upload_bytes, &frame);
     if (stream->active == SIZE_MAX && step.upload_bytes)
-        mesh_stream_dispatch(stream, step.upload_bytes);
+        mesh_stream_dispatch(stream, step.upload_bytes, &frame);
     frame.pending = stream->active != SIZE_MAX;
     return frame;
 }
@@ -220,7 +242,8 @@ static size_t mesh_stream_retire(mesh_stream_t *stream)
     return previous - cache->used_bytes;
 }
 
-static void mesh_stream_dispatch(mesh_stream_t *stream, size_t budget)
+static void mesh_stream_dispatch(mesh_stream_t *stream, size_t budget,
+                                 mesh_stream_frame_t *frame)
 {
     assert(stream && stream->active == SIZE_MAX);
     const mesh_cache_t *cache = &stream->cache;
@@ -232,9 +255,32 @@ static void mesh_stream_dispatch(mesh_stream_t *stream, size_t budget)
             continue;
         stream->active = i;
         stream->canceled = false;
+        mesh_stream_start(stream, budget, frame);
+        return;
+    }
+}
+
+static void mesh_stream_start(mesh_stream_t *stream, size_t budget, mesh_stream_frame_t *frame)
+{
+    assert(stream && frame);
+    assert(stream->active < stream->cache.count);
+    mesh_page_t *page = &stream->pages[stream->active];
+    mesh_cpu_t cpu = {0};
+    bool used = frame->uploaded_bytes || frame->status != MESH_OK;
+    if (!mesh_forecast_take(stream->forecast, used ? NULL : &cpu, stream->active)) {
         mesh_worker_submit(stream->worker, &page->file);
         return;
     }
+    if (used) {
+        stream->active = SIZE_MAX;
+        return;
+    }
+    frame->status = mesh_stream_publish(stream, &cpu, budget);
+    if (frame->status == MESH_OK)
+        frame->uploaded_bytes = page->needed_bytes;
+    page->failed = frame->status != MESH_OK && frame->status != MESH_ERR_LIMIT;
+    mesh_cpu_deinit(&cpu);
+    stream->active = SIZE_MAX;
 }
 
 static void mesh_stream_complete(mesh_stream_t *stream, size_t budget, mesh_stream_frame_t *frame)

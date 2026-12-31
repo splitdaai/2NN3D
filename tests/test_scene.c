@@ -47,6 +47,9 @@ static void test_scene_material(scene_t *scene, size_t first);
 /* Invalid optical layers leave the borrowed scene's active material intact. */
 static void test_scene_finish(scene_t *scene, size_t first);
 
+/* Validate cell size and strength together, including disabled defaults. */
+static void test_scene_grain(scene_t *scene, size_t node);
+
 /* Bad arguments and bad links are reported, not applied. */
 static void test_scene_errors(void);
 
@@ -290,6 +293,26 @@ static void test_scene_finish(scene_t *scene, size_t first)
                material.transmission == 0, "uncoated defaults survive invalid assignment");
 }
 
+static void test_scene_grain(scene_t *scene, size_t node)
+{
+    scene_material_t ground = scene->nodes[node].material;
+    test_check(ground.grain.strength == 0, "grain defaults off");
+    ground.grain = (scene_grain_t){.cell_m = 0.001f, .strength = 1};
+    test_check(scene_set_material(scene, node, ground) == SCENE_OK, "minimum grain cell");
+    static const scene_grain_t invalid[] = {
+        {0, 1}, {0.0005f, 1}, {-1, 0}, {1025, 1}, {INFINITY, 1}, {NAN, 0},
+        {1, -1}, {1, 2}, {1, NAN}
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        ground.grain = invalid[i];
+        test_check(scene_set_material(scene, node, ground) == SCENE_ERR_ARG, "reject bad grain");
+    }
+    scene_grain_t saved = scene->nodes[node].material.grain;
+    test_check(saved.cell_m == 0.001f && saved.strength == 1, "failed updates preserve grain");
+    ground.grain = (scene_grain_t){.cell_m = 1024, .strength = 0};
+    test_check(scene_set_material(scene, node, ground) == SCENE_OK, "retain size when disabled");
+}
+
 static void test_scene_errors(void)
 {
     scene_t scene;
@@ -312,6 +335,7 @@ static void test_scene_errors(void)
     test_check(test_near_vec(scene.nodes[first].material.tint, vec_make(1, 1, 1)),
                "default material leaves texture colours unchanged");
     test_scene_material(&scene, first);
+    test_scene_grain(&scene, first);
     material.fog_per_m = NAN;
     scene_status_t status = scene_set_material(&scene, second, material);
     test_check(status == SCENE_ERR_ARG, "reject non-finite fog density");

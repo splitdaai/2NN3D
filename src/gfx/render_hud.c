@@ -5,6 +5,7 @@
 
 #include "gl.h"
 #include "nn3d/render.h"
+#include "render_metrics.h"
 
 /* Submits a batch using the flat program, restoring the previous depth-test state. */
 static void render_submit_hud(renderer_t *renderer, hud_batch_t batch, mat4_t clip, vec3_t color);
@@ -83,8 +84,8 @@ static void render_submit_hud(renderer_t *renderer, hud_batch_t batch, mat4_t cl
     glUniform3f(renderer->line_color, color.x, color.y, color.z);
     glBindVertexArray(renderer->line_vao);
     glBindBuffer(GL_ARRAY_BUFFER, renderer->line_vbo);
-    GLsizeiptr bytes = (GLsizeiptr)(batch.count * sizeof(*batch.vertices));
-    glBufferData(GL_ARRAY_BUFFER, bytes, batch.vertices, GL_STREAM_DRAW);
+    size_t bytes = batch.count * sizeof(*batch.vertices);
+    render_upload_lines(renderer, batch.vertices, bytes, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)batch.count);
     renderer->stats.hud_draws++;
     renderer->stats.hud_bytes += (uint64_t)bytes;

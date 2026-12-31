@@ -37,6 +37,12 @@ static void test_daylight_keys(void);
 /* Check the exact fog integral at known optical depths. */
 static void test_daylight_fog(void);
 
+/* Compare overhead transmission, grazing sunlight and a thinner high atmosphere. */
+static void test_daylight_air(void);
+
+/* Reject nonphysical atmosphere parameters without losing the previous sample. */
+static void test_daylight_air_errors(void);
+
 void test_daylight_run(void)
 {
     test_daylight_sun();
@@ -48,6 +54,58 @@ void test_daylight_run(void)
     test_daylight_config();
     test_daylight_keys();
     test_daylight_fog();
+    test_daylight_air();
+    test_daylight_air_errors();
+}
+
+static void test_daylight_air(void)
+{
+    daylight_atmosphere_t air = {.direction = {0, 1, 0}, .intensity = 2};
+    daylight_t noon = {0};
+    test_check(daylight_atmosphere(&noon, air) == DAYLIGHT_OK, "molecular sky");
+    vec3_t incident = vec_make(expf(-0.0464f), expf(-0.108f), expf(-0.2648f));
+    test_check(vec_near(noon.colors.sun, incident, DAYLIGHT_TEST_EPS), "vertical transmission");
+    daylight_t sunset = {0};
+    air.direction = vec_make(1, 0, 0);
+    test_check(daylight_atmosphere(&sunset, air) == DAYLIGHT_OK, "tangent sky");
+    vec3_t red = sunset.colors.sun;
+    test_check(red.x > 0.19f && red.x < 0.20f && red.z < 0.001f, "finite red horizon");
+    test_check(daylight_visibility(&sunset) == 0, "sunset visibility fade");
+    air.direction = noon.direction;
+    air.aerosol_depth = 0.25f;
+    daylight_t dust = {0};
+    test_check(daylight_atmosphere(&dust, air) == DAYLIGHT_OK, "aerosol sky");
+    test_check(vec_near(dust.colors.sun, vec_scale(incident, expf(-0.25f)), DAYLIGHT_TEST_EPS),
+               "aerosol adds achromatic optical depth");
+    air.altitude_m = 8000;
+    daylight_t high = {0};
+    test_check(daylight_atmosphere(&high, air) == DAYLIGHT_OK, "high sky");
+    test_check(high.optics.mie < 0.001f && high.colors.sun.z > noon.colors.sun.z &&
+               high.colors.zenith.z < noon.colors.zenith.z, "thinner air at altitude");
+}
+
+static void test_daylight_air_errors(void)
+{
+    daylight_t day = {.direction = {0, 1, 0}};
+    daylight_atmosphere_t air = {.direction = {1, 0, 0}, .intensity = 1};
+    air.altitude_m = NAN;
+    test_check(daylight_atmosphere(&day, air) == DAYLIGHT_ERR_ARG, "NaN observer");
+    air.altitude_m = -1;
+    test_check(daylight_atmosphere(&day, air) == DAYLIGHT_ERR_ARG, "negative altitude");
+    air.altitude_m = 80001;
+    test_check(daylight_atmosphere(&day, air) == DAYLIGHT_ERR_ARG, "observer above atmosphere");
+    air.altitude_m = 0;
+    air.aerosol_depth = 1.01f;
+    test_check(daylight_atmosphere(&day, air) == DAYLIGHT_ERR_ARG, "excess aerosol");
+    air.aerosol_depth = 0;
+    air.intensity = INFINITY;
+    test_check(daylight_atmosphere(&day, air) == DAYLIGHT_ERR_ARG, "infinite sun");
+    air.intensity = 1;
+    air.direction.x = 2;
+    test_check(daylight_atmosphere(&day, air) == DAYLIGHT_ERR_ARG, "non-unit sun");
+    test_check(day.direction.y == 1 && day.optics.rayleigh.x == 0, "unchanged daylight");
+    day.optics.mie = NAN;
+    test_check(!daylight_is_valid(&day), "invalid atmosphere in borrowed sample");
 }
 
 static void test_daylight_sun(void)

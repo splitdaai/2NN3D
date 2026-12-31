@@ -40,6 +40,9 @@ typedef struct {
      * tiles. Change it after edits to borrowed mesh buffers or cutout texture data,
      * sampling state or reuse of GL names. Poses and selected meshes are tracked. */
     uint64_t cache_revision;
+    /* With a nonzero revision, restrict depth updates to the projected area of
+     * changed casters inside each stable tile. The default redraws whole tiles. */
+    bool cache_regions;
 } shadow_cfg_t;
 
 typedef struct {

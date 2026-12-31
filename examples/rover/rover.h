@@ -113,6 +113,7 @@ typedef struct {
     mesh_stream_t *pages;
     bool stream_lod;
     bool predict_lod;
+    bool lookahead;
     bool lean_lod;
     gpu_schedule_t uploads;
     uint64_t warm_limit_ns; /* Zero when no optional work is left. */
@@ -134,6 +135,7 @@ typedef struct {
     render_post_t grayscale; /* Built on demand by the game. */
     indirect_field_t field;
     indirect_t indirect;
+    struct rover_bounce *bounce; /* Owned only in the moving lamp preview. */
     timestep_t timestep;
     demo_t demo;
     rover_pause_t pause;
@@ -154,7 +156,9 @@ typedef struct {
     bool interactive;
     bool camera_motion;
     bool planar;
+    bool hybrid_reflections;
     planar_preset_t planar_preset;
+    scene_grain_t grain;
 } rover_options_t;
 
 /* Opens the window and loads the demo. Interactive play captures the mouse and
@@ -172,6 +176,7 @@ rover_status_t rover_enable_multiplayer(rover_t *rover);
 rover_status_t rover_enable_grayscale(rover_t *rover);
 
 typedef struct {
+    bool probes;
     bool baked;
     bool live;
     bool reflection;

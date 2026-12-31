@@ -10,7 +10,7 @@ typedef enum {
     SCATTER_ERR_LIMIT
 } scatter_status_t;
 
-/* Two vec4 attributes. Scale is positive and uniform. The yaw is about world +Y. */
+/* Packed transform and linear RGB. Scale is positive and uniform. The yaw is about world +Y. */
 typedef struct {
     vec3_t position;
     float yaw_rad;

@@ -8,7 +8,13 @@
 
 #define GLSL_TEXT_IMPL(value) #value
 #define GLSL_TEXT(value) GLSL_TEXT_IMPL(value)
-#define GLSL_LOCAL_PREFIX "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n"
+#define GLSL_LAMBERT_PREFIX "#define FIXED_LAMBERT\n"
+#define GLSL_SCALAR_PREFIX "#define FIXED_MATERIAL\n"
+#define GLSL_FIXED_PREFIX GLSL_LAMBERT_PREFIX GLSL_SCALAR_PREFIX
+#define GLSL_HYBRID_PREFIX "#ifndef FIXED_MATERIAL\n#define HYBRID_REFLECTIONS\n#endif\n"
+#define GLSL_VARIANT_PREFIX GLSL_FIXED_PREFIX GLSL_HYBRID_PREFIX
+#define GLSL_LOCAL_PREFIX "#ifndef FIXED_MATERIAL\n" \
+                          "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n#endif\n"
 #define GLSL_GENERAL_PREFIX "#define GENERAL_MATERIAL\n"
 
 /* The renderer substitutes the queried palette capacity for the array bound.
@@ -24,8 +30,26 @@
     "           u_skin[j.z] * a_weights.z + u_skin[j.w] * a_weights.w;\n"          \
     "}\n"
 
+#ifdef NN3D_NO_INSTANCES
+#define GLSL_REPEAT "#define row_position(p) (p)\n"
+#else
+/* Constant attributes on the mesh VAO leave the full skin palette available. The
+ * original (and every ordinary non-instanced draw) never reads the row parameters. */
+#define GLSL_REPEAT                                                               \
+    "layout(location=14) in vec4 a_step_phase;\n"                                  \
+    "layout(location=15) in vec4 a_swing_stride;\n"                                \
+    "vec4 row_position(vec4 p) {\n"                                              \
+    "    if (gl_InstanceID == 0) return p;\n"                                     \
+    "    float i = float(gl_InstanceID);\n"                                       \
+    "    float wave = sin(a_step_phase.w + i * a_swing_stride.w);\n"              \
+    "    p.xyz += i * a_step_phase.xyz + wave * a_swing_stride.xyz;\n"            \
+    "    return p;\n"                                                            \
+    "}\n"
+#endif
+
 const char GLSL_MESH_VERT[] =
     GLSL_SKIN
+    GLSL_REPEAT
     "in vec3 a_position;\n"
     /* Singular blended transforms have no inverse. Keep the original normal. */
     "const float SKIN_MIN_DETERMINANT = 1e-8;\n"
@@ -60,6 +84,7 @@ const char GLSL_MESH_VERT[] =
     "            normal = transpose(inverse(basis)) * normal;\n"
     "        }\n"
     "    }\n"
+    "    position = row_position(position);\n"
     "    v_shadow = (u_shadow_clip * position).xyz * 0.5 + 0.5;\n"
     "    v_normal = u_normal * normal;\n"
     "    v_world = (u_model * position).xyz;\n"
@@ -90,7 +115,9 @@ const char GLSL_DAY_FRAG[] =
     "    f_color = vec4(sky_radiance(ray), 1.0);\n"
     "}\n";
 
-const char GLSL_LOCAL_FRAG[] =
+/* All programs share one source body. Each starts at its own feature prefix. */
+const char GLSL_LAMBERT_FRAG[] =
+    GLSL_VARIANT_PREFIX
     GLSL_LOCAL_PREFIX
     GLSL_GENERAL_PREFIX
     "#ifdef LOCAL_LIGHTS\n"
@@ -121,7 +148,8 @@ const char GLSL_LOCAL_FRAG[] =
     "in vec3 v_normal;\n"
     "in vec3 v_world;\n"
     "flat in vec3 v_tint;\n"
-    "uniform vec3 u_response;\n"
+    "uniform vec4 u_response;\n"
+    "uniform vec3 u_grain;\n"
     "uniform vec3 u_weights;\n"
     "uniform vec4 u_water;\n"
     "uniform float u_phase;\n"
@@ -138,18 +166,30 @@ const char GLSL_LOCAL_FRAG[] =
     "uniform mat4 u_planar_clip;\n"
     "uniform float u_planar_strength;\n"
     "uniform float u_occlusion_strength;\n"
+    "#ifdef FIXED_LAMBERT\n"
+    "const bool u_ggx = false;\n"
+    "#elif defined(FIXED_MATERIAL)\n"
+    "const bool u_ggx = true;\n"
+    "#else\n"
     "uniform bool u_ggx;\n"
+    "#endif\n"
     "uniform float u_metallic;\n"
     /* X roughness, Y clearcoat, Z coat roughness, W transmission. */
     "uniform vec4 u_finish;\n"
     "uniform vec3 u_emissive;\n"
     "uniform highp sampler2D u_emissive_map;\n"
+    "#ifdef FIXED_MATERIAL\n"
+    "const bool u_has_emissive = false;\n"
+    "const bool u_has_packed = false;\n"
+    "const bool u_has_normal = false;\n"
+    "#else\n"
     "uniform bool u_has_emissive;\n"
+    "uniform bool u_has_packed;\n"
+    "uniform bool u_has_normal;\n"
+    "#endif\n"
     "uniform float u_normal_scale;\n"
     "uniform highp sampler2D u_packed_map;\n"
     "uniform highp sampler2D u_normal_map;\n"
-    "uniform bool u_has_packed;\n"
-    "uniform bool u_has_normal;\n"
     "in vec2 v_uv;\n"
     "in vec3 v_shadow;\n"
     "uniform sampler2D u_albedo;\n"
@@ -164,6 +204,42 @@ const char GLSL_LOCAL_FRAG[] =
     GLSL_DAYLIGHT
     "out vec4 f_color;\n"
     GLSL_SHADOW_TEST
+    /* Hash the four wrapped corners together. Interpolate their signed heights
+     * and differentiate the cubic weights to get continuous X and Z slopes. */
+    "vec3 grain_band(vec2 p, float width)\n"
+    "{\n"
+    "    if (width >= 0.5) return vec3(0.0);\n"
+    "    const float period = " GLSL_TEXT(GLSL_GRAIN_CELLS) ".0;\n"
+    "    highp uvec4 cell = uvec4(mod(floor(p).xyxy + vec4(0,0,1,1), period));\n"
+    "    highp uvec4 h = cell.xzxz + cell.yyww * uint(period);\n"
+    "    h *= 0x9e3779b1u;\n"
+    "    h ^= h >> 16u;\n"
+    "    h *= 0x85ebca6bu;\n"
+    "    h ^= h >> 13u;\n"
+    "    vec4 v = vec4(h & uvec4(65535u)) * (2.0 / 65535.0) - 1.0;\n"
+    "    vec2 f = fract(p);\n"
+    "    vec2 w = f * f * (3.0 - 2.0 * f);\n"
+    "    vec2 d = 6.0 * f * (1.0 - f);\n"
+    "    vec2 pair = mix(v.xz, v.yw, w.x);\n"
+    "    float dx = mix(v.y - v.x, v.w - v.z, w.y);\n"
+    "    vec3 field = vec3(mix(pair.x, pair.y, w.y), d.x * dx, d.y * (pair.y - pair.x));\n"
+    "    return field * (1.0 - smoothstep(0.2, 0.5, width));\n"
+    "}\n"
+    /* Measure footprint before divergent flow. Drop each octave before its cells
+     * shrink below two pixels and fade where local floats lose sub-cell precision. */
+    "float grain_gain(inout vec3 normal)\n"
+    "{\n"
+    "    vec2 p = clamp(v_world.xz, -1e9, 1e9) * u_grain.z;\n"
+    "    vec2 span = fwidth(p);\n"
+    "    float width = max(span.x, span.y);\n"
+    "    float extent = max(abs(p.x), abs(p.y));\n"
+    "    if (extent >= 262144.0 || width >= 0.5) return 1.0;\n"
+    "    p += u_grain.xy;\n"
+    "    vec3 relief = grain_band(p, width) + 0.5 * grain_band(2.0 * p + 0.5, 2.0 * width);\n"
+    "    relief *= u_response.w * (1.0 - smoothstep(131072.0, 262144.0, extent));\n"
+    "    normal = normalize(normal - 0.1 * vec3(relief.y, 0.0, relief.z));\n"
+    "    return 1.0 + 0.35 * relief.x;\n"
+    "}\n"
     /* The sun's units are normalized to a white Lambert receiver at normal incidence.
      * Multiply the BRDF by pi to preserve that convention. The two square roots in
      * visibility are the height-correlated Smith masking and shadowing terms. */
@@ -303,6 +379,67 @@ const char GLSL_LOCAL_FRAG[] =
     "    float nv = clamp(dot(n, v), 0.0, 1.0);\n"
     "    return light * ((1.0 - u_response.z) * (1.0 - pow(1.0 - nv, 5.0)));\n"
     "}\n"
+    /* For perspective projection clip.w is eye distance along the view axis.
+     * Refine only the first crossing. Reject a silhouette discontinuity instead
+     * of sampling a foreground object that the reflected ray never touched. */
+    "#ifdef HYBRID_REFLECTIONS\n"
+    "uniform highp sampler2D u_screen_color;\n"
+    "uniform highp sampler2D u_screen_depth;\n"
+    "uniform mat4 u_screen_clip;\n"
+    "uniform vec2 u_depth_terms;\n"
+    "uniform vec3 u_plane_normal;\n"
+    "float edge_weight(vec2 uv)\n"
+    "{\n"
+    "    vec2 edge = min(uv, 1.0 - uv);\n"
+    "    return smoothstep(0.0, 0.04, min(edge.x, edge.y));\n"
+    "}\n"
+    "float depth_gap(vec4 p)\n"
+    "{\n"
+    "    vec2 uv = p.xy * (0.5 / p.w) + 0.5;\n"
+    "    float depth = textureLod(u_screen_depth, uv, 0.0).r;\n"
+    "    if (depth >= 1.0) return -1.0;\n"
+    "    return p.w - u_depth_terms.y / (2.0 * depth - 1.0 + u_depth_terms.x);\n"
+    "}\n"
+    "vec3 hybrid_reflection(vec3 n, vec3 ambient)\n"
+    "{\n"
+    "    vec3 view = normalize(u_eye - v_world);\n"
+    "    vec3 fallback = reflected_sky(view, n, 0.0, ambient);\n"
+    "    vec4 saved = u_planar_clip * vec4(v_world, 1.0);\n"
+    "    if (saved.w > abs(saved.z)) {\n"
+    "        vec2 uv = saved.xy * (0.5 / saved.w) + 0.5;\n"
+    "        float alignment = smoothstep(0.92, 1.0, dot(n, u_plane_normal));\n"
+    "        vec3 plane = textureLod(u_planar_map, uv, 0.0).rgb;\n"
+    "        fallback = mix(fallback, plane, alignment * edge_weight(uv));\n"
+    "    }\n"
+    "    vec4 start = u_screen_clip * vec4(v_world, 1.0);\n"
+    "    vec4 ray = u_screen_clip * vec4(reflect(-view, n), 0.0);\n"
+    "    if (ray.w <= 0.01 || start.w <= 0.0) return fallback;\n"
+    "    float lo = 0.0;\n"
+    "    for (int i = 1; i <= 32; ++i) {\n"
+    "        float f = float(i) / 32.0;\n"
+    "        float hi = 48.0 * f * f;\n"
+    "        vec4 p = start + hi * ray;\n"
+    "        if (any(greaterThanEqual(abs(p.xyz), vec3(p.w)))) break;\n"
+    "        if (depth_gap(p) < 0.0) {\n"
+    "            lo = hi;\n"
+    "            continue;\n"
+    "        }\n"
+    "        for (int j = 0; j < 6; ++j) {\n"
+    "            float mid = 0.5 * (lo + hi);\n"
+    "            if (depth_gap(start + mid * ray) < 0.0) lo = mid;\n"
+    "            else hi = mid;\n"
+    "        }\n"
+    "        p = start + hi * ray;\n"
+    "        float gap = depth_gap(p);\n"
+    "        if (gap > 0.06 || p.w - gap <= start.w + 0.01) break;\n"
+    "        vec2 uv = p.xy * (0.5 / p.w) + 0.5;\n"
+    "        vec3 hit = textureLod(u_screen_color, uv, 0.0).rgb;\n"
+    "        float weight = edge_weight(uv) * (1.0 - smoothstep(36.0, 48.0, hi));\n"
+    "        return mix(fallback, hit, weight);\n"
+    "    }\n"
+    "    return fallback;\n"
+    "}\n"
+    "#endif\n"
     /* Resolve material textures once, even when several emitters overlap. */
     "struct Surface { vec3 diffuse, f0, v; float a2; };\n"
     "float ggx_lobe(float a2, float nh, float nv, float nl)\n"
@@ -392,11 +529,14 @@ const char GLSL_LOCAL_FRAG[] =
     "        vec2 slope = 0.5 * u_water.w * cos(phase);\n"
     "        normal = normalize(normal + vec3(slope.x, 0.0, slope.y));\n"
     "    }\n"
+    "    float grain = 1.0;\n"
+    "    if (u_response.w > 0.0) grain = grain_gain(normal);\n"
     "    vec3 ambient = ambient_light(normal);\n"
     "    vec3 diffuse_light = ambient + indirect_diffuse(normal, travel);\n"
     "    vec3 sun = u_sun * u_weights.x;\n"
     "    vec4 texel = texture(u_albedo, v_uv);\n"
     "    vec3 albedo = texel.rgb * u_tint * v_tint * u_response.x * u_water.rgb;\n"
+    "    albedo *= grain;\n"
     "    vec3 base = shadow_tint(albedo, layer);\n"
     "    Surface surface = Surface(base, vec3(0.0), vec3(0.0), 1.0);\n"
     "    vec3 lit;\n"
@@ -466,12 +606,17 @@ const char GLSL_LOCAL_FRAG[] =
     /* The capture already contains fog along the reflected ray. Map the surface
      * point through the saved camera even if the current camera has turned. */
     "    if (u_planar_strength > 0.0) {\n"
+    "#ifdef HYBRID_REFLECTIONS\n"
+    "        vec3 reflection = hybrid_reflection(normal, ambient);\n"
+    "        f_color.rgb = mix(f_color.rgb, reflection, u_planar_strength);\n"
+    "#else\n"
     "        vec4 clip = u_planar_clip * vec4(v_world, 1.0);\n"
     "        if (clip.w > 0.0) {\n"
     "            vec2 uv = 0.5 + 0.5 * clip.xy / clip.w;\n"
     "            vec3 reflected = textureLod(u_planar_map, uv, 0.0).rgb;\n"
     "            f_color.rgb = mix(f_color.rgb, reflected, u_planar_strength);\n"
     "        }\n"
+    "#endif\n"
     "    }\n"
     "    if (u_opacity >= 0.0) f_color *= texel.a * u_opacity;\n"
     "}\n";
@@ -482,11 +627,12 @@ const char GLSL_LOCAL_FRAG[] =
 #define GLSL_SHADOW_POSITION                                                       \
     "    vec4 position = vec4(a_position, 1.0);\n"                                \
     "    if (u_skinned) position = skin_matrix() * position;\n"                   \
-    "    gl_Position = u_mvp * position;\n"                                      \
+    "    gl_Position = u_mvp * row_position(position);\n"                        \
     "    if (u_clamp_near) gl_Position.z = max(gl_Position.z, -gl_Position.w);\n"
 
 const char GLSL_CUTOUT_VERT[] =
     GLSL_SKIN
+    GLSL_REPEAT
     "in vec3 a_position;\n"
     "in vec2 a_uv;\n"
     "uniform mat4 u_mvp;\n"
@@ -507,11 +653,16 @@ const char GLSL_CUTOUT_FRAG[] =
     "    if (texture(u_albedo, v_uv).a < u_cutoff) discard;\n"
     "}\n";
 
+/* Each entry skips the definitions for features it does not need. */
+const char *const GLSL_SCALAR_FRAG = GLSL_LAMBERT_FRAG + (sizeof(GLSL_LAMBERT_PREFIX) - 1);
+const char *const GLSL_HYBRID_FRAG = GLSL_LAMBERT_FRAG + (sizeof(GLSL_FIXED_PREFIX) - 1);
+const char *const GLSL_LOCAL_FRAG = GLSL_LAMBERT_FRAG + (sizeof(GLSL_VARIANT_PREFIX) - 1);
+const char *const GLSL_MESH_FRAG =
+    GLSL_LAMBERT_FRAG + (sizeof(GLSL_VARIANT_PREFIX GLSL_LOCAL_PREFIX) - 1);
 /* Opaque views without extra layers omit those branches and both discards,
  * allowing the GPU to reject hidden samples before shading them. */
-const char *const GLSL_MESH_FRAG = GLSL_LOCAL_FRAG + (sizeof(GLSL_LOCAL_PREFIX) - 1);
 const char *const GLSL_OPAQUE_FRAG =
-    GLSL_LOCAL_FRAG + (sizeof(GLSL_LOCAL_PREFIX GLSL_GENERAL_PREFIX) - 1);
+    GLSL_LAMBERT_FRAG + (sizeof(GLSL_VARIANT_PREFIX GLSL_LOCAL_PREFIX GLSL_GENERAL_PREFIX) - 1);
 
 const char GLSL_SKY_VERT[] =
     "in vec3 a_position;\n"
@@ -536,6 +687,7 @@ const char GLSL_SKY_FRAG[] =
 
 const char GLSL_LINE_VERT[] =
     GLSL_SKIN
+    GLSL_REPEAT
     "in vec3 a_position;\n"
     "uniform mat4 u_mvp;\n"
     "uniform bool u_clamp_near;\n"

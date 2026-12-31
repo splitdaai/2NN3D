@@ -110,8 +110,12 @@ render_status_t render_parts_finish(render_parts_t *parts, render_resident_t *ou
         return status;
     glBindVertexArray(out->vao);
     glBindBuffer(GL_ARRAY_BUFFER, parts->tints);
-    glVertexAttribPointer(INSTANCE_SCALE, INSTANCE_COMPONENTS, GL_FLOAT, GL_FALSE, 0, NULL);
+    GLsizei stride = (GLsizei)sizeof(part_color_t);
+    glVertexAttribPointer(INSTANCE_SCALE, 1, GL_FLOAT, GL_FALSE, stride, NULL);
+    glVertexAttribPointer(INSTANCE_TINT, INSTANCE_RGB, GL_FLOAT, GL_FALSE, stride,
+                          (const void *)offsetof(part_color_t, tint));
     glVertexAttribDivisor(INSTANCE_SCALE, 0);
+    glVertexAttribDivisor(INSTANCE_TINT, 0);
     glBindVertexArray(0);
     if (!render_device_is_ok()) {
         render_resident_deinit(out);

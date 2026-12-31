@@ -2,6 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createScene, scenes} from './scenes.mjs';
 
+test('the city color stream preserves all five pose fields across the full route', () => {
+    const city = createScene('city', 16/9);
+    const marked = city.batches.filter(b => b.tintOnly);
+    assert.equal(marked.length, 1);
+    const [windows] = marked;
+    const start = windows.data.slice();
+    let changed = false;
+    for (let frame = 1; frame < 640; ++frame) {
+        city.update(frame);
+        const current = windows.data;
+        for (let i = 0; i < current.length; i += 8) {
+            for (let field = 0; field < 5; ++field)
+                if (start[i+field] !== current[i+field]) assert.fail('moving pose marked color-only');
+            if (current[i+5] !== start[i+5]) changed = true;
+        }
+    }
+    assert.ok(changed);
+});
+
 function validateMesh({vertices: v, indices}) {
     assert.equal(v.length % 6, 0);
     assert.equal(indices.length % 3, 0);

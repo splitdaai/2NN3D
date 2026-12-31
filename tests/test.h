@@ -46,6 +46,7 @@ void test_shadow_run(void);
 /* Check renderbuffer sample selection with synthetic colour and depth limits. */
 void test_render_graph_run(void);
 void test_render_samples_run(void);
+void test_calibration_run(void);
 void test_planar_run(void);
 void test_color_run(void);
 void test_appearance_run(void);

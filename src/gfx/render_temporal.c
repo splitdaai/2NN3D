@@ -10,6 +10,7 @@
 
 enum {
     TEMPORAL_PHASES = 4,
+    SUPERSAMPLE_PHASES = 16,
     TEMPORAL_Z = 2,
     TEMPORAL_W = 3,
     TEMPORAL_XX = 0,
@@ -23,6 +24,15 @@ enum {
 /* Rotated grid offsets in clip coordinates multiplied by the viewport size. */
 static const float TEMPORAL_OFFSETS[TEMPORAL_PHASES][2] = {
     {-0.75f, -0.25f}, {0.25f, -0.75f}, {0.75f, 0.25f}, {-0.25f, 0.75f}
+};
+
+/* Stratify both axes into sixteen strips and visit each 4 by 4 cell once.
+ * Phase one follows the centred reset. Opposite pairs keep the mean centred. */
+static const float SUPERSAMPLE_OFFSETS[SUPERSAMPLE_PHASES][2] = {
+    { 0.5625f,  0.0625f}, {-0.3125f, -0.8125f}, { 0.3125f,  0.8125f}, {-0.9375f,  0.1875f},
+    { 0.9375f, -0.1875f}, {-0.4375f,  0.4375f}, { 0.4375f, -0.4375f}, {-0.6875f, -0.5625f},
+    { 0.6875f,  0.5625f}, {-0.1875f, -0.3125f}, { 0.1875f,  0.3125f}, {-0.8125f,  0.9375f},
+    { 0.8125f, -0.9375f}, {-0.0625f,  0.6875f}, { 0.0625f, -0.6875f}, {-0.5625f, -0.0625f}
 };
 
 /* History alpha is log2(view depth) over 32 stops. Zero marks uncovered pixels
@@ -39,7 +49,9 @@ static const char TEMPORAL_FRAGMENT[] =
     "#endif\n"
     "uniform mat4 u_transform;\n"
     "uniform vec4 u_clip;\n"
-    "uniform bool u_reuse;\n"
+    /* Negative discards history, zero selects the ordinary filter and positive
+     * values supply its replacement weight at stationary pixels. */
+    "uniform float u_reuse;\n"
     "out vec4 f_color;\n"
     "float encode_depth(float z) { return 0.5 + log2(z) / 32.0; }\n"
     "void main() {\n"
@@ -58,7 +70,7 @@ static const char TEMPORAL_FRAGMENT[] =
     "    float code = encode_depth(z);\n"
     "    if (!(code > 0.0 && code < 1.0)) return;\n"
     "    f_color.a = code;\n"
-    "    if (!u_reuse) return;\n"
+    "    if (u_reuse < 0.0) return;\n"
     "    vec2 uv;\n"
     "    float expected;\n"
     "#ifdef OBJECT_MOTION\n"
@@ -91,6 +103,10 @@ static const char TEMPORAL_FRAGMENT[] =
     "    vec3 bounded = clamp(past, lo, hi);\n"
     "    float delta = length(current - bounded) / (1.0 + length(current));\n"
     "    float weight = 0.75 - 0.375 * smoothstep(0.15, 0.7, delta);\n"
+    "    if (u_reuse > 0.0) {\n"
+    "        float travel = length((uv - v_uv) * vec2(size));\n"
+    "        weight = mix(u_reuse, weight, smoothstep(0.0, 0.75, travel));\n"
+    "    }\n"
     "    f_color.rgb = mix(current, bounded, weight);\n"
     "}\n";
 
@@ -102,6 +118,9 @@ static render_status_t render_temporal_link(render_post_t *resolve,
 /* Bind a temporal input or detach it after sampling, without retaining a scene target. */
 static void render_temporal_texture(renderer_t *renderer, int32_t sampler, GLint unit,
                                      GLuint texture);
+
+/* Advance the borrowed view's capped history count to compute its stationary blend. */
+static float render_temporal_weight(render_temporal_t *state);
 
 render_status_t render_temporal_init(render_temporal_t *state, bool vectors)
 {
@@ -131,7 +150,8 @@ mat4_t render_temporal_project(renderer_t *renderer, const render_pass_t *pass, 
     nn_ref_t camera = pass->camera->node;
     const render_target_t *scene = &renderer->scene_target;
     mat4_t world = mat_identity();
-    state->used = state->valid && camera.generation == state->camera.generation &&
+    state->used = state->valid && state->supersample == pass->supersample &&
+                  camera.generation == state->camera.generation &&
                   camera.slot == state->camera.slot && scene->width_px == state->width_px &&
                   scene->height_px == state->height_px &&
                   state->projection.m[TEMPORAL_ZZ] == projection.m[TEMPORAL_ZZ] &&
@@ -141,20 +161,21 @@ mat4_t render_temporal_project(renderer_t *renderer, const render_pass_t *pass, 
     state->width_px = scene->width_px;
     state->height_px = scene->height_px;
     state->reproject = mat_mul(state->previous, world);
+    state->supersample = pass->supersample;
+    if (!state->used)
+        state->phase = 0;
+    const float *offset = state->supersample ? SUPERSAMPLE_OFFSETS[state->phase]
+                                             : TEMPORAL_OFFSETS[state->phase];
     if (pass->motion_vectors) {
         render_motion_t *motion = state->motion;
         motion->previous = state->previous;
-        const float *shift = TEMPORAL_OFFSETS[state->phase];
-        motion->offset_x = shift[0] * 0.5f / (float)scene->width_px;
-        motion->offset_y = shift[1] * 0.5f / (float)scene->height_px;
+        motion->offset_x = offset[0] * 0.5f / (float)scene->width_px;
+        motion->offset_y = offset[1] * 0.5f / (float)scene->height_px;
     }
     state->previous = mat_mul(projection, view);
     state->projection = projection;
-    if (!state->used) {
-        state->phase = 0;
+    if (!state->used)
         return projection;
-    }
-    const float *offset = TEMPORAL_OFFSETS[state->phase];
     projection.m[TEMPORAL_ZX] += offset[0] / (float)scene->width_px;
     projection.m[TEMPORAL_ZY] += offset[1] / (float)scene->height_px;
     return projection;
@@ -180,7 +201,7 @@ uint32_t render_temporal_draw(renderer_t *renderer, uint32_t source)
     if (vectors)
         render_temporal_texture(renderer, inputs->velocity, RENDER_UNIT_PACKED,
                                 motion->target.color);
-    glUniform1i(inputs->reuse, state->used);
+    glUniform1f(inputs->reuse, render_temporal_weight(state));
     const float *m = state->projection.m;
     glUniform4f(inputs->clip, m[TEMPORAL_XX], m[TEMPORAL_YY], m[TEMPORAL_ZZ], m[TEMPORAL_WZ]);
     glUniformMatrix4fv(inputs->transform, 1, GL_FALSE, state->reproject.m);
@@ -190,7 +211,8 @@ uint32_t render_temporal_draw(renderer_t *renderer, uint32_t source)
     if (vectors)
         render_temporal_texture(renderer, inputs->velocity, RENDER_UNIT_PACKED, 0);
     state->valid = true;
-    state->phase = (state->phase + 1) % TEMPORAL_PHASES;
+    unsigned phases = state->supersample ? SUPERSAMPLE_PHASES : TEMPORAL_PHASES;
+    state->phase = (state->phase + 1) % phases;
     return output->color;
 }
 
@@ -222,4 +244,19 @@ static void render_temporal_texture(renderer_t *renderer, int32_t sampler, GLint
     render_bind_texture(renderer, GL_TEXTURE_2D, texture);
     if (texture)
         glUniform1i(sampler, unit);
+}
+
+static float render_temporal_weight(render_temporal_t *state)
+{
+    assert(state && state->samples <= SUPERSAMPLE_PHASES);
+    if (!state->used) {
+        state->samples = state->supersample ? 1 : 0;
+        return -1;
+    }
+    if (!state->supersample)
+        return 0;
+    assert(state->samples);
+    if (state->samples < SUPERSAMPLE_PHASES)
+        state->samples++;
+    return 1.0f - 1.0f / (float)state->samples;
 }
