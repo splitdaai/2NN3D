@@ -48,7 +48,7 @@ export async function setup(canvas, gl, w, stream) {
         return m._bench_end(instances, +dynamic);
     }
     function addBatch(b, instances, upload = m._bench_add) {
-        const counts = copy([b.vertices.length/6, b.indices.length, b.data.length/8, +b.dynamic], true);
+        const counts = copy([b.vertices.length/6, b.indices.length, b.data.length/8, +b.dynamic, +!!b.tintOnly], true);
         const v = vertices(b), ix = copy(b.indices, true);
         const ok = upload(counts, v, ix, instances);
         m._free(counts);

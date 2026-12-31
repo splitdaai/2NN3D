@@ -1,6 +1,7 @@
 /* Tracks submitted work and asynchronous elapsed-time queries without nesting them. */
 
 #include <assert.h>
+#include <math.h>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/html5_webgl.h>
@@ -11,7 +12,7 @@
 #include "render_metrics.h"
 #include "render_units.h"
 
-enum { RENDER_TRIANGLE_INDICES = 3 };
+enum { RENDER_TRIANGLE_INDICES = 3, RENDER_ROW_STEP = 14, RENDER_ROW_SWING = 15 };
 
 /* Select the WebGL extension tokens only after enabling the extension on the current context. */
 #ifdef __EMSCRIPTEN__
@@ -22,9 +23,19 @@ enum { RENDER_TRIANGLE_INDICES = 3 };
 #define RENDER_COUNTER_BITS GL_QUERY_COUNTER_BITS
 #endif
 
+/* Submit a bound index range, with one timer per draw and a byte offset into the mesh. */
+static void render_submit_range(renderer_t *renderer, const render_bindings_t *bindings,
+                                mesh_t mesh, uintptr_t offset);
+
 /* Bind changes to the active surface. All arguments refer to live resources. */
 static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
                              texture_t texture);
+
+#ifndef NN3D_NO_INSTANCES
+/* Submit a validated row. The bound mesh VAO leaves both row attributes disabled. */
+static void render_submit_row(renderer_t *renderer, mesh_t mesh, const scene_repeat_t *repeat,
+                              float time_s);
+#endif
 
 /* Record one draw of the supplied mesh, repeated count times in that draw. */
 static void render_count_draw(renderer_t *renderer, mesh_t mesh, size_t count);
@@ -32,14 +43,14 @@ static void render_count_draw(renderer_t *renderer, mesh_t mesh, size_t count);
 /* Allocates a reusable query only when the elapsed-time counter has usable bits. */
 static void render_timer_probe(render_timer_t *timer);
 
-/* Discard every pending interval on WebGL disjoint, otherwise poll just this query. */
-static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer);
-
 /* Polls a timer, returns whether another interval started, and reports freshness separately. */
 static bool render_measure_start(renderer_t *renderer, render_timer_t *timer,
                                  perf_stage_t *sample, bool *fresh);
 
 #ifdef __EMSCRIPTEN__
+/* Invalidate all renderer queries after a context-wide timing discontinuity. */
+static void render_timer_reset_all(renderer_t *renderer);
+
 /* Discard invalid samples from a borrowed timer without releasing its query. */
 static void render_timer_reset(render_timer_t *timer);
 #endif
@@ -48,7 +59,8 @@ void render_submit_color(renderer_t *renderer, render_bindings_t *bindings, mesh
                          render_surface_t surface)
 {
     assert(renderer && bindings && surface.clip);
-    if (!mesh.meshlets) {
+    /* A row has multiple transforms, so its base meshlet bounds are insufficient. */
+    if (!mesh.meshlets || (bindings->repeat && bindings->repeat->count)) {
         render_submit(renderer, bindings, mesh, surface.texture);
         return;
     }
@@ -61,8 +73,7 @@ void render_submit_color(renderer_t *renderer, render_bindings_t *bindings, mesh
         assert(range.end > range.first && range.end <= (uint32_t)INT32_MAX);
         mesh.index_count = (int32_t)(range.end - range.first);
         uintptr_t offset = (uintptr_t)range.first * sizeof(uint32_t);
-        glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, (void *)offset);
-        render_count_mesh(renderer, mesh);
+        render_submit_range(renderer, bindings, mesh, offset);
     }
 }
 
@@ -70,8 +81,36 @@ void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mes
                    texture_t texture)
 {
     render_bind_mesh(renderer, bindings, mesh, texture);
-    glDrawElements(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, 0);
-    render_count_mesh(renderer, mesh);
+    render_submit_range(renderer, bindings, mesh, 0);
+}
+
+static void render_submit_range(renderer_t *renderer, const render_bindings_t *bindings,
+                                mesh_t mesh, uintptr_t offset)
+{
+    assert(renderer && bindings && mesh_is_live(mesh));
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, bindings->kind, mesh.vao, bindings->node);
+#endif
+#ifdef NN3D_NO_INSTANCES
+    (void)bindings;
+#else
+    if (bindings->repeat && bindings->repeat->count) {
+        render_submit_row(renderer, mesh, bindings->repeat, bindings->time_s);
+    } else
+#endif
+    {
+        GLsizei count = (GLsizei)mesh.index_count;
+        if (renderer->submission == CALIBRATION_SINGLE_INSTANCE) {
+            glDrawElementsInstanced(GL_TRIANGLES, count, GL_UNSIGNED_INT, (void *)offset, 1);
+            renderer->submission_used = true;
+        } else {
+            glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, (void *)offset);
+        }
+        render_count_mesh(renderer, mesh);
+    }
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
 }
 
 static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
@@ -90,10 +129,44 @@ static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, 
     }
 }
 
+#ifndef NN3D_NO_INSTANCES
+static void render_submit_row(renderer_t *renderer, mesh_t mesh, const scene_repeat_t *repeat,
+                              float time_s)
+{
+    static const double tau = 6.283185307179586;
+    assert(renderer && repeat && repeat->count > 1 && repeat->count <= SCENE_MAX_REPEATS);
+    vec3_t step = repeat->step_m;
+    vec3_t swing = repeat->excursion_m;
+    /* Reduce before uploading so even large finite time and speed cannot overflow. */
+    float phase = (float)fmod((double)time_s * (double)repeat->speed_rad_s, tau);
+    float stride = (float)fmod((double)repeat->stride_rad, tau);
+    glVertexAttrib4f(RENDER_ROW_STEP, step.x, step.y, step.z, phase);
+    glVertexAttrib4f(RENDER_ROW_SWING, swing.x, swing.y, swing.z, stride);
+    glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)mesh.index_count, GL_UNSIGNED_INT, NULL,
+                            (GLsizei)repeat->count);
+    render_count_instances(renderer, mesh, repeat->count);
+}
+#endif
+
+void render_upload_lines(renderer_t *renderer, const void *vertices, size_t bytes, GLenum usage)
+{
+    assert(renderer && vertices && bytes && bytes <= PTRDIFF_MAX);
+    if (renderer->submission == CALIBRATION_REUSE_LINES && bytes <= renderer->line_capacity_bytes) {
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)bytes, vertices);
+        renderer->submission_used = true;
+    } else {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, vertices, usage);
+        renderer->line_capacity_bytes = bytes;
+    }
+}
+
 void render_bind_program(renderer_t *renderer, shader_t shader)
 {
     assert(renderer != NULL);
     shader_use(shader);
+#ifdef NN3D_DRAW_TRACE
+    renderer->trace.bound_program = shader.program;
+#endif
     renderer->stats.program_binds++;
 }
 
@@ -229,19 +302,14 @@ static void render_timer_probe(render_timer_t *timer)
         glGenQueries(1, &timer->query);
 }
 
-static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
+bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 {
     assert(renderer != NULL && timer != NULL && timer->query != 0);
 #ifdef __EMSCRIPTEN__
     GLboolean disjoint = GL_FALSE;
     glGetBooleanv(GL_GPU_DISJOINT_EXT, &disjoint);
     if (disjoint) {
-        /* Reading the disjoint flag consumes it for the context, not just this query. */
-        render_timer_reset(&renderer->timer);
-        for (size_t i = 0; i < PERF_POST_GROUPS; i++) {
-            render_timer_reset(&renderer->stage_timers[i]);
-            renderer->stats.stages[i] = (perf_stage_t){0};
-        }
+        render_timer_reset_all(renderer);
         return false;
     }
 #else
@@ -270,6 +338,20 @@ static bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 }
 
 #ifdef __EMSCRIPTEN__
+static void render_timer_reset_all(renderer_t *renderer)
+{
+    assert(renderer != NULL);
+    /* Reading the disjoint flag consumes it for the context, not just this query. */
+    render_timer_reset(&renderer->timer);
+#ifdef NN3D_DRAW_TRACE
+    render_timer_reset(&renderer->trace_timer);
+#endif
+    for (size_t i = 0; i < PERF_POST_GROUPS; i++) {
+        render_timer_reset(&renderer->stage_timers[i]);
+        renderer->stats.stages[i] = (perf_stage_t){0};
+    }
+}
+
 static void render_timer_reset(render_timer_t *timer)
 {
     assert(timer != NULL);

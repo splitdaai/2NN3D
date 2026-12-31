@@ -9,6 +9,7 @@
 #include "nn3d/host.h"
 #include "nn3d/mesh_batch.h"
 #include "nn3d/mesh_gpu.h"
+#include "nn3d/mesh_recipe.h"
 #include "nn3d/path.h"
 
 typedef struct {
@@ -40,7 +41,7 @@ static bool course_capture_hull(spaceship_course_t *course, const mesh_cpu_t *bo
                                 const mesh_cpu_t *wings);
 #endif
 
-/* Bake the rails into one reusable gate in its local XY plane. */
+/* Upload the local gate from the recipe or its compiled mesh. */
 static bool course_build_gate(spaceship_course_t *course, const mesh_cpu_t *rail);
 
 /* Place an illuminated octagon around one checkpoint. */
@@ -112,6 +113,36 @@ bool spaceship_course_place(spaceship_course_t *course, scene_t *scene)
     for (size_t gate = 0; gate < SPACESHIP_GATE_COUNT; ++gate) {
         if (!course_add_gate(scene, course, course->route.records[gate]))
             return false;
+    }
+    return true;
+}
+
+bool spaceship_course_beacons(const spaceship_course_t *course, scene_t *scene)
+{
+    /* Along the +Z approach, the 0.25 m scale yields markers 3 m apart with
+     * 0.75 m of vertical travel each way. The crest moves toward the gate. */
+    static const scene_detail_t row = {
+        .repeat = {.step_m = {0, 0, 12}, .excursion_m = {0, 3, 0},
+                   .speed_rad_s = 3, .stride_rad = 0.7f, .count = 14}
+    };
+    static const vec3_t offsets[] = {{-7, -3, 2}, {7, -3, 2}};
+    assert(course && scene);
+    course_mesh_t marker = {
+        .mesh = course->rail, .texture = course->white,
+        .scale = {0.25f, 0.25f, 0.25f}, .material = scene_material_default()
+    };
+    marker.material.tint = vec_make(0.04f, 0.6f, 1);
+    marker.material.emissive = marker.material.tint;
+    marker.material.emissive_strength = 1;
+    for (size_t gate = 0; gate < SPACESHIP_GATE_COUNT; ++gate) {
+        vec3_t center = course->route.records[gate].center;
+        for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+            marker.position = vec_add(center, offsets[i]);
+            size_t node = NN_NONE;
+            if (!course_add_mesh(scene, &node, &marker) ||
+                scene_set_detail(scene, node, &row) != SCENE_OK)
+                return false;
+        }
     }
     return true;
 }
@@ -221,34 +252,24 @@ static bool course_capture_hull(spaceship_course_t *course, const mesh_cpu_t *bo
 
 static bool course_build_gate(spaceship_course_t *course, const mesh_cpu_t *rail)
 {
-    enum { COURSE_GATE_SIDES = 8 };
-    static const float rail_width_m = 0.24f;
-    static const float side_rad = 0.78539816f;
-    static const float tangent_rad = 1.57079633f;
+#ifdef NN3D_RENDER_PLAN
+    (void)rail;
+#endif
     assert(course && rail);
     scene_material_t material = scene_material_default();
     material.tint = vec_make(0.80f, 0.35f, 0.06f);
     material.emissive = vec_make(0.50f, 0.17f, 0.03f);
     material.emissive_strength = 1;
     course->gate_material = material;
-    float apothem_m = SPACESHIP_GATE_RADIUS_M * cosf(side_rad / 2);
-    float half_side_m = SPACESHIP_GATE_RADIUS_M * sinf(side_rad / 2);
-    vec3_t scale = vec_make(half_side_m, rail_width_m, rail_width_m);
-    mesh_part_t parts[COURSE_GATE_SIDES];
-    for (size_t side = 0; side < COURSE_GATE_SIDES; ++side) {
-        float angle = (float)side * side_rad;
-        vec3_t offset = vec_make(apothem_m * cosf(angle), apothem_m * sinf(angle), 0);
-        quat_t tangent = quat_from_euler(vec_make(0, 0, angle + tangent_rad));
-        parts[side] = (mesh_part_t){
-            .mesh = rail, .texture = course->white, .material = &course->gate_material,
-            .local = quat_matrix_trs(offset, tangent, scale)
-        };
-    }
     mesh_cpu_t ring = {0};
-    size_t used = 0;
-    if (mesh_batch_next(&ring, &used, parts, COURSE_GATE_SIDES) != MESH_OK)
+#ifdef NN3D_RENDER_PLAN
+    if (!course_load_mesh(&ring, "assets/meshes/gate.n3m"))
         return false;
-    bool uploaded = used == COURSE_GATE_SIDES && mesh_upload(&course->gate, &ring) == MESH_OK;
+#else
+    if (game_build_mesh(&ring, rail, "meshes/gate.n3m") != MESH_OK)
+        return false;
+#endif
+    bool uploaded = mesh_upload(&course->gate, &ring) == MESH_OK;
     mesh_cpu_deinit(&ring);
     return uploaded;
 }

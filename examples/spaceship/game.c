@@ -17,6 +17,7 @@
 #include "nn3d/quality.h"
 #include "nn3d/window.h"
 
+#include "signal_colors.h"
 #include "view.h"
 #ifdef SPACESHIP_WEB_CHART
 #include "chart.h"
@@ -63,6 +64,10 @@ static const float FLIGHT_CUT_S = 0.25f;
 static const double FLIGHT_NS_TO_S = 1e-9;
 static const float FLIGHT_TEST_MIN_SPEED_MPS = 10;
 static const float FLIGHT_TEST_MIN_TRAVEL_M = 2;
+static const float FLIGHT_ATMOSPHERE_TOP_M = 80000;
+static const float FLIGHT_AEROSOL_DEPTH = 0.055f;
+static const float FLIGHT_SOLAR_INTENSITY = 3;
+static const vec3_t FLIGHT_SUN = {0.32f, 0.34f, -1};
 static const vec3_t FLIGHT_NOZZLES[FLIGHT_JETS] = {
     {-1.25f, 0, 1.3f}, {1.25f, 0, 1.3f}
 };
@@ -95,6 +100,7 @@ static const render_env_t FLIGHT_LIGHT = {
 /* Pixel counts from separate screen regions, with the framebuffer origin at bottom left. */
 typedef struct {
     bool monochrome;
+    bool atmosphere;
     size_t hull;
     size_t peer;
     size_t sky;
@@ -121,7 +127,9 @@ struct game {
 #ifndef __EMSCRIPTEN__
     spaceship_wings_t wings;
 #endif
+    draw_commands_t *commands;
     light_t *lamps;
+    spaceship_signals_t *signals;
     nn_ref_t lamp_origin;
     bool clustered;
     render_post_t grayscale;
@@ -136,6 +144,7 @@ struct game {
     quality_t resolution;
     bool temporal;
     bool motion_vectors;
+    bool supersample;
     bool reset_history;
     particle_gpu_t *exhaust;
     double exhaust_s;
@@ -143,8 +152,11 @@ struct game {
     render_post_t comparison;
     bool split;
     bool filtered;
+    bool beacons;
     bool monochrome;
+    bool atmosphere;
     bool expect_peer;
+    bool specialize_materials;
     size_t test_frames;
 #ifdef SPACESHIP_TESTS
     scenario_t scenario;
@@ -156,13 +168,31 @@ struct game {
     bool title_ready;
     bool self_test;
     bool renderer_ready;
+#ifdef NN3D_DRAW_TRACE
+    bool profile_draws;
+#endif
+    bool calibrate;
 };
+
+typedef struct {
+    game_t *game;
+    const render_pass_t *pass;
+    hud_view_t hud;
+} flight_picture_t;
 
 /* List the accepted visual modes for this build. */
 static void flight_usage(void);
 
 /* Validate a single display or regression mode and an optional final --self-test. */
 static bool flight_options(game_t *game, int argc, char **argv);
+
+#ifdef NN3D_DRAW_TRACE
+/* Print the observed peaks in submission cost, streamed bytes and sampled GPU duration. */
+static void flight_profile(render_trace_t *trace);
+#endif
+
+/* Configure the optional drawing and diagnostic paths for a single mode. */
+static bool flight_effect(game_t *game, const char *mode);
 
 /* Apply one display mode or self-test scenario after stripping common options. */
 static bool flight_mode(game_t *game, const char *mode);
@@ -198,6 +228,9 @@ static bool flight_preview(game_t *game, render_pass_t *pass);
 /* Release or recreate graphics without resetting the simulation or loading audio. */
 static bool flight_context(void *user, bool restored);
 
+/* Share program selection between context preparation and each flight pass. */
+static render_pass_t flight_features(const game_t *game);
+
 /* Build the renderer and course with optional saved windsock motion. */
 static bool flight_graphics(game_t *game, const windsock_t *saved);
 
@@ -227,8 +260,14 @@ static bool flight_exhaust(game_t *game);
 static bool flight_desktop_pass(game_t *game, render_pass_t *pass);
 #endif
 
+/* Place the interpolated ship with any lamps and jets in the displayed scene. */
+static bool flight_present(game_t *game, spaceship_frame_t frame);
+
 /* Render the interpolated ship and its chase view. */
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px);
+
+/* Sample the sky at the camera's height and borrow the result for this draw. */
+static bool flight_atmosphere(render_pass_t *pass, daylight_t *day);
 
 /* Submit the configured view with optional comparison stages and draw the overlay. */
 static bool flight_submit(game_t *game, render_pass_t *pass);
@@ -236,8 +275,20 @@ static bool flight_submit(game_t *game, render_pass_t *pass);
 /* Handle one inspection command against the completed flight pass. */
 static bool flight_inspect(game_t *game, const render_pass_t *pass);
 
+/* Submit the course. In command test mode, replay the opening view before advancing. */
+static bool flight_course_draw(game_t *game, const render_pass_t *pass);
+
+/* Replay one frozen view and its instruments without advancing the pilot. */
+static bool flight_render(void *context);
+
+/* Run the opt-in device trial once. Exclude loading time from the flight clock. */
+static void flight_calibrate(flight_picture_t *picture);
+
 /* Overlay the flight instruments after the optional grayscale pass. */
 static bool flight_hud(game_t *game, hud_view_t view);
+
+/* Check that the selected mode reached its expected rendering path. */
+static bool flight_check_effect(const game_t *game);
 
 /* Verify the visible ship, HUD and camera after the scripted frames. */
 static bool flight_check(game_t *game, int32_t width_px, int32_t height_px);
@@ -340,7 +391,9 @@ void game_destroy(game_t *game)
 #endif
     flight_context(game, false);
     window_destroy(game->window);
+    free(game->commands);
     free(game->lamps);
+    free(game->signals);
     free(game->course.depth);
     free(game);
 }
@@ -348,8 +401,15 @@ void game_destroy(game_t *game)
 static void flight_usage(void)
 {
     fputs("Run spaceship [--grayscale | --compare-grayscale | --gate-lights | --clustered "
-          "| --lacquer | --exhaust | --occlusion | --depth-pyramid "
-          "| --adaptive | --temporal | --motion-vectors | --adaptive-temporal "
+#ifndef NN3D_NO_INSTANCES
+          "| --beacons | --signal-colors "
+#endif
+#ifdef NN3D_DRAW_TRACE
+          "| --profile-draws "
+#endif
+          "| --specialize-materials | --atmosphere | --calibrate "
+          "| --commands | --lacquer | --exhaust | --occlusion | --depth-pyramid "
+          "| --adaptive | --temporal | --motion-vectors | --supersample | --adaptive-temporal "
 #ifndef __EMSCRIPTEN__
           "| --preview | --wing-morph "
 #endif
@@ -388,6 +448,32 @@ static bool flight_options(game_t *game, int argc, char **argv)
     return flight_mode(game, argv[1]);
 }
 
+static bool flight_effect(game_t *game, const char *mode)
+{
+    assert(game && mode);
+#ifndef NN3D_NO_INSTANCES
+    if (strcmp(mode, "--signal-colors") == 0) {
+        game->signals = calloc(1, sizeof(*game->signals));
+        return game->signals != NULL;
+    }
+    game->beacons = strcmp(mode, "--beacons") == 0;
+#endif
+#ifdef NN3D_DRAW_TRACE
+    if (strcmp(mode, "--profile-draws") == 0) {
+        game->profile_draws = true;
+        return true;
+    }
+#endif
+    if (strcmp(mode, "--commands") == 0) {
+        game->commands = calloc(1, sizeof(*game->commands));
+        return game->commands != NULL;
+    }
+    game->specialize_materials = strcmp(mode, "--specialize-materials") == 0;
+    game->atmosphere = strcmp(mode, "--atmosphere") == 0;
+    game->calibrate = strcmp(mode, "--calibrate") == 0;
+    return game->beacons || game->specialize_materials || game->atmosphere || game->calibrate;
+}
+
 static bool flight_mode(game_t *game, const char *mode)
 {
     assert(game && mode);
@@ -401,7 +487,8 @@ static bool flight_mode(game_t *game, const char *mode)
         return game->course.depth != NULL;
     }
     bool both = strcmp(mode, "--adaptive-temporal") == 0;
-    game->motion_vectors = strcmp(mode, "--motion-vectors") == 0;
+    game->supersample = strcmp(mode, "--supersample") == 0;
+    game->motion_vectors = game->supersample || strcmp(mode, "--motion-vectors") == 0;
     game->temporal = both || game->motion_vectors || strcmp(mode, "--temporal") == 0;
     if (both || strcmp(mode, "--adaptive") == 0)
         return quality_init(&game->resolution, FLIGHT_BUDGET) == QUALITY_OK;
@@ -421,7 +508,7 @@ static bool flight_mode(game_t *game, const char *mode)
         return true;
     }
 #endif
-    return false;
+    return flight_effect(game, mode);
 }
 
 #ifndef __EMSCRIPTEN__
@@ -553,6 +640,10 @@ static bool flight_context(void *user, bool restored)
             particle_gpu_destroy(game->exhaust);
             game->exhaust = NULL;
             render_post_deinit(&game->comparison);
+#ifndef NN3D_NO_INSTANCES
+            if (game->signals)
+                render_tints_deinit(&game->signals->tints);
+#endif
             render_post_deinit(&game->grayscale);
             spaceship_course_deinit(&game->course);
             render_deinit(&game->renderer);
@@ -564,17 +655,34 @@ static bool flight_context(void *user, bool restored)
     return flight_graphics(game, &wind);
 }
 
+static render_pass_t flight_features(const game_t *game)
+{
+    assert(game);
+    return (render_pass_t){
+        .env = FLIGHT_LIGHT,
+        .specialize_materials = game->specialize_materials,
+        .clustered_lights = game->clustered,
+        .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
+        .temporal = game->temporal, .motion_vectors = game->motion_vectors,
+        .supersample = game->supersample
+    };
+}
+
 static bool flight_graphics(game_t *game, const windsock_t *saved)
 {
     if (render_init(&game->renderer) != RENDER_OK)
         return false;
     game->renderer_ready = true;
-    render_pass_t features = {
-        .env = FLIGHT_LIGHT,
-        .clustered_lights = game->clustered,
-        .local_lights = {.count = game->lamps ? FLIGHT_LAMPS : 0},
-        .temporal = game->temporal, .motion_vectors = game->motion_vectors
-    };
+    game->reset_history = true;
+#ifdef NN3D_DRAW_TRACE
+    game->renderer.trace.enabled = game->profile_draws;
+#endif
+    if (game->commands)
+        memset(game->commands, 0, sizeof(*game->commands));
+    render_pass_t features = flight_features(game);
+    daylight_t day = {0};
+    features.daylight = game->atmosphere ? &day : NULL;
+    features.batch_count = game->signals ? 1 : 0;
     if (render_prepare(&game->renderer, &features) != RENDER_OK)
         return false;
     if (game->self_test &&
@@ -650,6 +758,8 @@ static bool flight_scene(game_t *game, const windsock_t *saved)
     assert(game);
     if (!spaceship_view_init(&game->view) ||
         !spaceship_course_place(&game->course, &game->view.scene))
+        return false;
+    if (game->beacons && !spaceship_course_beacons(&game->course, &game->view.scene))
         return false;
     if (saved)
         game->course.wind = *saved;
@@ -781,41 +891,52 @@ static bool flight_exhaust(game_t *game)
     return particle_gpu_set(game->exhaust, jets, FLIGHT_JETS) == PARTICLE_GPU_OK;
 }
 
+static bool flight_present(game_t *game, spaceship_frame_t frame)
+{
+    assert(game);
+    return spaceship_view_present(&game->view, &game->course, &game->pilot, frame) &&
+           (!game->lamps || flight_lamps(game)) &&
+           (!game->exhaust || flight_exhaust(game));
+}
+
 static bool flight_draw(game_t *game, int32_t width_px, int32_t height_px)
 {
     assert(game);
     spaceship_view_t *view = &game->view;
     spaceship_frame_t frame = {&game->controller, timestep_alpha(&game->clock)};
-    if (!spaceship_view_present(view, &game->course, &game->pilot, frame))
-        return false;
-    if (game->lamps && !flight_lamps(game))
-        return false;
-    if (game->exhaust && !flight_exhaust(game))
+    if (!flight_present(game, frame))
         return false;
     const render_stage_t comparison[] = {
         {.program = &game->grayscale, .divisor = 1},
         {.program = &game->comparison, .input = RENDER_DISPLAY, .divisor = 1, .secondary = 1}
     };
-    render_pass_t pass = {
-        .stages = game->split ? comparison : NULL,
-        .stage_count = game->split ? sizeof(comparison) / sizeof(comparison[0]) : 0,
-        .particles = game->exhaust,
-        .scene = &view->display, .camera = &view->camera, .env = FLIGHT_LIGHT,
-        .clustered_lights = game->clustered,
-        .local_lights = {.lights = game->lamps, .count = game->lamps ? FLIGHT_LAMPS : 0},
-        .depth_pyramid = game->course.depth,
-        .post = game->monochrome ? &game->grayscale : NULL,
-        .temporal = game->temporal, .motion_vectors = game->motion_vectors,
-        .occluder = game->occlusion ? &game->face : NULL,
-        .width_px = width_px, .height_px = height_px
-    };
+    render_pass_t pass = flight_features(game);
+    pass.scene = &view->display;
+    pass.camera = &view->camera;
+    pass.width_px = width_px;
+    pass.height_px = height_px;
+    pass.stages = game->split ? comparison : NULL;
+    pass.stage_count = game->split ? sizeof(comparison) / sizeof(comparison[0]) : 0;
+    pass.particles = game->exhaust;
+    pass.commands = game->commands;
+    pass.depth_pyramid = game->course.depth;
+    pass.post = game->monochrome ? &game->grayscale : NULL;
+    pass.occluder = game->occlusion ? &game->face : NULL;
 #ifndef __EMSCRIPTEN__
     if (!flight_desktop_pass(game, &pass))
         return false;
 #endif
     if (scene_world_position(pass.scene, &pass.env.shadow.center, game->course.ship) != SCENE_OK)
         return false;
+    if (game->beacons) {
+        pass.time_s = (float)game->pilot.run.elapsed_s;
+        if (pass.time_s > 0 && game->pilot.run.next < SPACESHIP_GATE_COUNT)
+            pass.time_s -= (1 - frame.alpha) * SHIP_CLOCK.step_s;
+    }
     pass.env.shadow.filtered = game->filtered;
+    daylight_t day = {0};
+    if (game->atmosphere && !flight_atmosphere(&pass, &day))
+        return false;
     return flight_submit(game, &pass);
 }
 
@@ -837,11 +958,21 @@ static bool flight_submit(game_t *game, render_pass_t *pass)
 {
     assert(game && pass);
     hud_view_t hud = {pass->width_px, pass->height_px, window_display_scale(game->window)};
+#ifndef NN3D_NO_INSTANCES
+    if (game->signals && !spaceship_signals_bind(game->signals, &game->course, &game->pilot, pass))
+        return false;
+#endif
     pass->reset_history = game->reset_history;
     game->reset_history = false;
-    if (render_draw_adaptive(&game->renderer, pass, &game->resolution, false) != RENDER_OK ||
-        !flight_hud(game, hud))
+    flight_picture_t picture = {game, pass, hud};
+    if (game->calibrate)
+        flight_calibrate(&picture);
+    if (!flight_render(&picture))
         return false;
+#ifdef NN3D_DRAW_TRACE
+    if (game->profile_draws)
+        flight_profile(&game->renderer.trace);
+#endif
 #ifdef SPACESHIP_TESTS
     if (game->scenario == SCENARIO_FLIGHT &&
         !scenario_check(game->frames, &game->pilot, &game->course, pass)) {
@@ -868,6 +999,71 @@ static bool flight_inspect(game_t *game, const render_pass_t *pass)
     return render_draw_inspector(&game->renderer, &game->inspector, pass, step) == RENDER_OK;
 }
 
+static bool flight_course_draw(game_t *game, const render_pass_t *pass)
+{
+    assert(game && pass);
+    bool paused = !game->self_test && game->input.suspended;
+    if (render_draw_adaptive(&game->renderer, pass, &game->resolution, paused) != RENDER_OK)
+        return false;
+    if (!game->commands || !game->self_test || game->frames != 0)
+        return true;
+    uint64_t before = game->commands->replays;
+    return render_draw(&game->renderer, pass) == RENDER_OK &&
+           game->commands->replays == before + 1;
+}
+
+static bool flight_atmosphere(render_pass_t *pass, daylight_t *day)
+{
+    assert(pass && pass->scene && pass->camera && day);
+    size_t node = NN_NONE;
+    vec3_t eye = {0};
+    if (scene_resolve_ref(pass->scene, &node, pass->camera->node) != SCENE_OK ||
+        scene_world_position(pass->scene, &eye, node) != SCENE_OK)
+        return false;
+    daylight_atmosphere_t air = {
+        .direction = vec_normalize(FLIGHT_SUN),
+        .altitude_m = vec_clampf(eye.y, 0, FLIGHT_ATMOSPHERE_TOP_M),
+        .aerosol_depth = FLIGHT_AEROSOL_DEPTH, .intensity = FLIGHT_SOLAR_INTENSITY
+    };
+    if (daylight_atmosphere(day, air) != DAYLIGHT_OK)
+        return false;
+    pass->daylight = day;
+    return true;
+}
+
+static bool flight_render(void *context)
+{
+    const flight_picture_t *picture = context;
+    assert(picture && picture->game && picture->pass);
+    return flight_course_draw(picture->game, picture->pass) &&
+           flight_hud(picture->game, picture->hud);
+}
+
+static void flight_calibrate(flight_picture_t *picture)
+{
+    static const char *const paths[] = {"default", "single instance", "reuse lines"};
+    assert(picture && picture->game && picture->pass);
+    game_t *game = picture->game;
+    render_calibration_t frame = {
+        .width_px = picture->pass->width_px, .height_px = picture->pass->height_px,
+        .draw = flight_render, .context = picture
+    };
+    game->calibrate = false;
+    calibration_report_t report;
+    calibration_path_t path = render_calibrate(&game->renderer, &frame, &report);
+    printf("Calibration selected %s. Matched %u/%d frames in %" PRIu64 " ns.\n",
+           paths[path], report.matched_frames, CALIBRATION_FRAMES, report.duration_ns);
+    if (game->self_test && report.matched_frames == CALIBRATION_FRAMES) {
+        for (size_t i = 0; i < CALIBRATION_PATHS; i++) {
+            printf("%s (ns)", paths[i]);
+            for (size_t j = 0; j < CALIBRATION_ROUNDS; j++)
+                printf(" %" PRIu64, report.elapsed_ns[i][j]);
+            putchar('\n');
+        }
+    }
+    game->last_ns = host_ticks_ns();
+}
+
 static bool flight_hud(game_t *game, hud_view_t view)
 {
     static const hud_text_style_t style = {18, 18, 2, {1, 1, 1}};
@@ -884,9 +1080,11 @@ static bool flight_hud(game_t *game, hud_view_t view)
     if (game->resolution.budget_ns || game->temporal) {
         size_t room = sizeof(line) - (size_t)bytes;
         const render_target_t *scene = &game->renderer.scene_target;
+        const char *mode = game->temporal ? "TAA " : "";
         int extra = snprintf(line + bytes, room, "  %s%s%" PRId32 "X%" PRId32,
                              game->resolution.budget_ns ? "AUTO " : "",
-                             game->temporal ? "TAA " : "", scene->width_px, scene->height_px);
+                             game->supersample ? "TAA16 " : mode,
+                             scene->width_px, scene->height_px);
         if (extra <= 0 || (size_t)extra >= room)
             return false;
     }
@@ -899,6 +1097,36 @@ static bool flight_hud(game_t *game, hud_view_t view)
     }
 #endif
     return render_draw_hud_text(&game->renderer, view, line, style) == RENDER_OK;
+}
+
+static bool flight_check_effect(const game_t *game)
+{
+    assert(game);
+    if (game->specialize_materials && (!game->renderer.mesh_program ||
+        game->renderer.mesh_program != game->renderer.scalar_ggx.mesh.shader.program)) {
+        fputs("Spaceship did not select its scalar GGX program.\n", stderr);
+        return false;
+    }
+#ifndef NN3D_NO_INSTANCES
+    if (game->signals && (!game->renderer.stats.instances_drawn ||
+                          !spaceship_signals_check(game->signals, game->frames)))
+        return false;
+#endif
+    if (game->beacons) {
+        const perf_render_t *stats = &game->renderer.stats;
+        printf("Beacon instances across passes %" PRIu64 ".\n", stats->instances_drawn);
+        if (!stats->instances_drawn || stats->stream_bytes)
+            return false;
+    }
+    if (game->lamps && !game->clustered) {
+        const light_clusters_t *clusters = &game->renderer.light_clusters;
+        uint64_t total = clusters->queries * FLIGHT_LAMPS;
+        if (!clusters->candidates || clusters->candidates >= total)
+            return false;
+        printf("Gate lighting tested %" PRIu64 " of %" PRIu64 " candidates.\n",
+               clusters->candidates, total);
+    }
+    return true;
 }
 
 static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
@@ -924,14 +1152,8 @@ static bool flight_check(game_t *game, int32_t width_px, int32_t height_px)
                 (double)game->pilot.state.motion.position.z);
         return false;
     }
-    if (game->lamps && !game->clustered) {
-        const light_clusters_t *clusters = &game->renderer.light_clusters;
-        uint64_t total = clusters->queries * FLIGHT_LAMPS;
-        if (!clusters->candidates || clusters->candidates >= total)
-            return false;
-        printf("Gate lighting tested %" PRIu64 " of %" PRIu64 " candidates.\n",
-               clusters->candidates, total);
-    }
+    if (!flight_check_effect(game))
+        return false;
     puts("Spaceship self-test passed.");
     return true;
 }
@@ -942,7 +1164,7 @@ static bool flight_picture(const game_t *game, const uint8_t *pixels, hud_view_t
     size_t width = (size_t)view.width_px;
     if (game->monochrome && !flight_is_gray(pixels, width * (size_t)view.height_px))
         return false;
-    flight_pixels_t counts = {.monochrome = game->monochrome};
+    flight_pixels_t counts = {.monochrome = game->monochrome, .atmosphere = game->atmosphere};
     for (int32_t y = 0; y < view.height_px; ++y) {
         const uint8_t *row = pixels + (size_t)y * width * FLIGHT_RGBA;
         size_t half = width / FLIGHT_HALF_DIV;
@@ -974,7 +1196,9 @@ static void flight_measure_row(flight_pixels_t *counts, const uint8_t *row, hud_
         if (hud && (float)x <= (float)FLIGHT_HUD_END_X * view.scale &&
             red > FLIGHT_HUD_WHITE && green > FLIGHT_HUD_WHITE && blue > FLIGHT_HUD_WHITE)
             ++counts->hud;
-        if (top && blue < FLIGHT_HULL_BLUE_MIN)
+        bool sky = counts->atmosphere ? blue > red && blue > FLIGHT_HULL_BLUE_MIN
+                                      : blue < FLIGHT_HULL_BLUE_MIN;
+        if (top && sky)
             ++counts->sky;
         if (!ships || blue <= FLIGHT_HULL_BLUE_MIN)
             continue;
@@ -996,3 +1220,15 @@ static bool flight_is_gray(const uint8_t *pixels, size_t count)
     }
     return true;
 }
+
+#ifdef NN3D_DRAW_TRACE
+static void flight_profile(render_trace_t *trace)
+{
+    enum { FLIGHT_REPORT_PERIOD = 120 };
+    assert(trace && trace->enabled);
+    if (trace->frame != FLIGHT_TEST_FRAMES && trace->frame % FLIGHT_REPORT_PERIOD)
+        return;
+    render_trace_print(trace);
+    trace->reset = true;
+}
+#endif

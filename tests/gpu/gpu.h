@@ -115,6 +115,12 @@ struct game {
     uint64_t last_present_ns;
     gpu_timer_check_t timer_check;
     size_t timer_check_frames;
+    struct gpu_field *field; /* Owns the grass fixture between upload checks. */
+    bool field_done;
+#ifdef NN3D_DRAW_TRACE
+    size_t trace_checks;
+    bool trace_done;
+#endif
     vec3_t overlay_vertices[GPU_OVERLAY_VERTICES];
     bool strict;
     bool write_golden;
@@ -155,9 +161,18 @@ size_t gpu_count_msaa_objects(render_msaa_t target);
 /* Draws the same fixed view as gpu_capture, without a synchronous readback. */
 gpu_status_t gpu_draw_scene(game_t *game, unsigned effects, unsigned divisor);
 
+/* Check exact image parity and reject an intentionally changed calibration frame. */
+gpu_status_t gpu_check_calibration(game_t *game);
+
 /* Advances timer assertions by one callback on the borrowed game fixture.
  * Returns GPU_ERR_RUN if results do not arrive within the callback limit. */
 gpu_status_t gpu_check_timer(game_t *game);
+#ifdef NN3D_DRAW_TRACE
+
+/* Check submit identity, stream totals, pixels and asynchronous GPU attribution.
+ * Advance one callback and set trace_done on success, or return the failed check. */
+gpu_status_t gpu_check_trace(game_t *game);
+#endif
 
 /* Move the block up-light until scene_update restores its pose.
  * Missing fixture resources return GPU_ERR_SCENE. */
@@ -189,6 +204,9 @@ gpu_status_t gpu_check_appearance(game_t *game);
 
 /* Validate history, disocclusion, scene resizing and full-size output. */
 gpu_status_t gpu_check_temporal(game_t *game);
+
+/* Compare world-locked procedural grain during camera movement and origin shifts. */
+gpu_status_t gpu_check_grain(game_t *game);
 
 /* Check reflected pixels, reprojection, clip rejection and attachment lifetimes. */
 gpu_status_t gpu_check_planar(game_t *game);
@@ -231,8 +249,12 @@ gpu_status_t gpu_check_depth(game_t *game);
 gpu_status_t gpu_check_stream(void);
 #endif
 
-/* Measures instanced grass and checks placement, wind, culling and shadow reception. */
+/* Check grass and advance the upload test by one host frame until field_done.
+ * Return GPU_ERR_RUN if no completed slot can be reused within the frame limit. */
 gpu_status_t gpu_check_field(game_t *game);
+
+/* Release a partial grass check before the fixture's GL context is destroyed. */
+void gpu_field_deinit(game_t *game);
 
 /* Check a single quad in opaque and grass batches using the fixture's scratch frames. */
 gpu_status_t gpu_check_instances(game_t *game);

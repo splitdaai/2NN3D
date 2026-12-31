@@ -47,6 +47,9 @@ static bool indirect_lambert(game_t *game, render_pass_t pass, indirect_t *light
 /* Compare interpolated samples of a bake with an off-axis emitter. */
 static bool indirect_asymmetric(game_t *game, render_pass_t pass);
 
+/* The remote lamp affects the quad only through a newly published diffuse field. */
+static bool indirect_dynamic(game_t *game, render_pass_t pass);
+
 /* Move an attached green bounce from the centre towards the right sample. */
 static bool indirect_motion(game_t *game, render_pass_t pass, scene_t *scene);
 
@@ -87,7 +90,7 @@ static bool indirect_views(game_t *game, gpu_quad_t *quad, bool local)
     scene_material_t matte = {.tint = {1, 1, 1}};
     if (scene_set_material(&quad->scene, quad->surface, matte) != SCENE_OK ||
         !indirect_lambert(game, pass, &lights) || !indirect_asymmetric(game, pass) ||
-        !indirect_motion(game, pass, &quad->scene))
+        !indirect_dynamic(game, pass) || !indirect_motion(game, pass, &quad->scene))
         return false;
     if (scene_set_material(&quad->scene, quad->surface, POLISHED) != SCENE_OK)
         return false;
@@ -132,6 +135,35 @@ static bool indirect_asymmetric(game_t *game, render_pass_t pass)
     int red = frame->pixels[INDIRECT_RIGHT][0];
     return red > frame->pixels[INDIRECT_UP][0] + INDIRECT_CONTRAST &&
            red > frame->pixels[INDIRECT_LEFT][0] + INDIRECT_CONTRAST;
+}
+
+static bool indirect_dynamic(game_t *game, render_pass_t pass)
+{
+    indirect_source_t source = {
+        .grid = GRID,
+        .scene = {.count = 1, .spheres = {{.center.z = -1, .radius_m = 0.5f, .albedo.y = 1}}},
+        .light_count = 1,
+        .lights = {{.position.z = -2, .color = {1, 1, 1}, .intensity = 1, .range_m = 3}}
+    };
+    indirect_probes_t probes = {0};
+    indirect_t lights = {.baked = 1, .field = &probes.field};
+    pass.indirect = &lights;
+    pass.env.sun_intensity = 0;
+    gpu_frame_t *frame = &game->candidate;
+    const uint8_t *center = frame->pixels[INDIRECT_CENTER];
+    if (indirect_refresh(&probes, &source, INDIRECT_PROBES) != INDIRECT_OK ||
+        gpu_read_pass(&game->renderer, frame, &pass) != GPU_OK)
+        return false;
+    int green = center[1];
+    if (center[0] || green < INDIRECT_CONTRAST || center[2] ||
+        frame->pixels[INDIRECT_OUTSIDE][1])
+        return false;
+    source.lights[0] = REMOTE_POINT;
+    if (indirect_refresh(&probes, &source, INDIRECT_PROBES - 1) != INDIRECT_OK ||
+        gpu_read_pass(&game->renderer, frame, &pass) != GPU_OK || center[1] != green)
+        return false;
+    return indirect_refresh(&probes, &source, 1) == INDIRECT_OK &&
+           gpu_read_pass(&game->renderer, frame, &pass) == GPU_OK && !center[1];
 }
 
 static bool indirect_motion(game_t *game, render_pass_t pass, scene_t *scene)

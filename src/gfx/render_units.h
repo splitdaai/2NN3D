@@ -12,6 +12,8 @@ enum {
     RENDER_UNIT_PLANAR = 6,
     RENDER_UNIT_IBL = 7,
     RENDER_UNIT_FORWARD = 12,
+    RENDER_UNIT_SCREEN_COLOR = 13,
+    RENDER_UNIT_SCREEN_DEPTH = 14,
     /* Fullscreen passes reuse both units after the last mesh has been drawn. */
     RENDER_UNIT_SCENE = RENDER_UNIT_ALBEDO,
     RENDER_UNIT_DETAIL = RENDER_UNIT_SHADOW

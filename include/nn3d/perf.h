@@ -53,6 +53,8 @@ typedef struct {
     uint64_t instances_drawn;
     uint64_t cells_visible;
     uint64_t stream_bytes; /* Vertex and instance bytes streamed during render_draw. */
+    uint64_t stream_rotations; /* Opt-in draws from a fresh or completed upload buffer. */
+    uint64_t stream_fallbacks; /* Opt-in draws that required ordinary streaming instead. */
     uint64_t hud_draws;    /* Separate from draw_calls, reset by the next render_draw. */
     uint64_t hud_bytes;    /* HUD vertex bytes submitted since that render_draw. */
 } perf_render_t;

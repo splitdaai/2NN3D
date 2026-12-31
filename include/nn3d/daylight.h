@@ -41,10 +41,28 @@ typedef struct {
     float end_y_m;
 } daylight_ray_t;
 
+/* Clear-air model for a locally level view. direction is a unit vector towards
+ * the sun. altitude_m is the absolute eye elevation above sea level in [0,80000].
+ * aerosol_depth is the vertical Mie optical depth at sea level in [0,1].
+ * intensity is the unattenuated intensity in the renderer's linear units. */
+typedef struct {
+    vec3_t direction;
+    float altitude_m;
+    float aerosol_depth;
+    float intensity;
+} daylight_atmosphere_t;
+
+/* Vertical optical depths above the observer. All zero selects the authored sky. */
+typedef struct {
+    vec3_t rayleigh;
+    float mie;
+} daylight_optics_t;
+
 /* A presentation sample. The unit vector points from the viewer towards the sun. */
 typedef struct {
     daylight_colors_t colors;
     vec3_t direction;
+    daylight_optics_t optics;
 } daylight_t;
 
 /* Unit direction towards the sun, rising at +X and setting at -X twelve hours later.
@@ -56,6 +74,10 @@ vec3_t daylight_sun(float hour, float sunrise_hour, float tilt_rad);
  * must be unique in [0, 24). The caller owns the clock and table. A single key is constant.
  * Returns DAYLIGHT_ERR_ARG on invalid input and leaves the destination untouched. */
 daylight_status_t daylight_sample(const daylight_cfg_t *cfg, daylight_t *out, float hour);
+
+/* Prepare single scattering for the sky, surfaces and direct sun. Invalid parameters,
+ * negative intensity or a NULL destination return DAYLIGHT_ERR_ARG without writing. */
+daylight_status_t daylight_atmosphere(daylight_t *out, daylight_atmosphere_t air);
 
 /* Checks a manually supplied sample for a unit sun direction and valid colour parameters. */
 bool daylight_is_valid(const daylight_t *day);

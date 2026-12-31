@@ -118,6 +118,8 @@ function city(s) {
     towers.keepSource = true; // Sample tower centres from the CPU on each update.
     const lights = batch(s, box(0.33, 0.33, 0.33), 256, true);
     const windows = batch(s, box(2.7, 0.4, 0.05), 256*4*8, true);
+    // All adapters receive the same packed poses. Only RGB changes after initialization.
+    windows.tintOnly = true;
     for (let i = 0; i < 256; i++) {
         const x = (i%16 - 7.5)*6, z = (floor(i/16) - 7.5)*6;
         const scale = 0.35 + 1.05*random(i+1);

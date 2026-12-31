@@ -13,6 +13,10 @@ verify the software limit.
 
 `nn3d_core_test` links only the core library. Its module suites write small fixtures into the directory passed on the command line. Use `-DNN3D_HEADLESS=ON` to build without SDL or OpenGL, or use `ctest -LE gpu` to skip window tests in a full build.
 
+With `-DNN3D_DRAW_TRACE=ON`, `nn3d_trace_test` runs even in a headless build. A
+deterministic timer checks all 100 draws of a long view interleaved with shorter
+views, then checks that sampling restarts when the long view disappears.
+
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
 The renderer check starts a second renderer with three programs and prepares shadows,
@@ -78,6 +82,12 @@ Two sky probes check daylight ray directions at full and half resolution. Adapti
 draws verify that target replacement, pauses, stage profiling and cuts clear timing
 evidence, including a pending GPU query from the resize.
 
+For supersampling, a sloped edge crosses one column in sixteen rows. Its exact
+pixel coverage equals its width at each row's midpoint. The harness decodes the
+displayed sRGB values and compares both temporal modes against that area over
+sixteen frames after warmup. It also checks rigid motion, target reuse and a
+fresh frame when switching back to the shorter pattern.
+
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
 samples may be rounded up to four. A format with no shared count bypasses multisampling.
@@ -129,7 +139,10 @@ Both passes submit the same cutout triangle. A second quad receives light throug
 its gap and a shadow under the solid board. The same fixed and fitted views must
 match byte for byte with no caster draws on a cache hit. Moving the fixed cube
 away removes the caster draw. Changing only the far cascade refreshes one tile,
-preserves the near tile and matches a forced redraw of both. The headless checks
+preserves the near tile and matches a forced redraw of both. With subregions enabled,
+an off-camera caster moves its shadow across the gap and then disappears. Each
+filtered frame must match a full redraw byte for byte, preserve the board shadow
+and skip a distant caster in the same tile. The headless checks
 cover projection changes, moved and removed casters, skins, mesh selection,
 cutouts, atlas layout and explicit resource revisions.
 See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
@@ -142,7 +155,10 @@ per-frame samples, triangle counts and matched image checks.
 The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
 motion, repeatable captures, shadow reception and fully culled batches. It compares
 resident and streamed spans across views, replaces both a subrange and a whole buffer,
-and checks that returning from opaque rendering restores alpha cutouts. Compare the
+and checks that returning from opaque rendering restores alpha cutouts. It also checks
+fallbacks with sync disabled and fills all rotating upload slots. On later game frames
+it draws different cells and requires slot reuse within 32 frames, comparing every
+pixel with ordinary uploads. Compare the
 `Grass off` and `Grass on` lines from the same run on desktop or WebGL 2. Each reports
 the mean of 32 frames at 320 × 180 with a single final readback and no swap. Use **G**
 in [Rover](../examples/rover/README.md#grass-preview) to watch the cell counts change.
@@ -394,8 +410,9 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
 - The other native window checks cover the hull and HUD, scripted flight and reset,
-  desktop preview with F5, grayscale rendering, clustered gate lights, hull occlusion
-  and adaptive scaling with temporal antialiasing. Multiplayer checks cover two pilots
+  desktop preview with F5, grayscale rendering, clustered gate lights, hull occlusion,
+  adaptive scaling with temporal antialiasing, rigid motion vectors and temporal
+  supersampling. Multiplayer checks cover two pilots
   switching seats on a loopback link and delayed reconciliation with historical queries.
 
 Without a display, exclude the windowed checks and the flight replay with `-LE gpu`.

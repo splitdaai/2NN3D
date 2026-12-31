@@ -292,6 +292,12 @@ render_status_t render_target_begin(renderer_t *renderer, int32_t *out_destinati
     if (status == RENDER_OK && planar)
         status = render_post_fit(renderer, &renderer->planar.target, &scene,
                                  renderer->scene_target.floating);
+    bool hybrid = planar && pass->hybrid_reflections;
+    if (status == RENDER_OK && hybrid)
+        status = render_post_fit(renderer, &renderer->planar.snapshot, &scene,
+                                 renderer->scene_target.floating);
+    if (!hybrid && renderer->planar.snapshot.framebuffer)
+        render_target_deinit(renderer, &renderer->planar.snapshot);
     if (!planar && renderer->planar.target.framebuffer) {
         render_target_deinit(renderer, &renderer->planar.target);
         renderer->planar.captured = (planar_view_t){0};
@@ -366,6 +372,7 @@ void render_output_deinit(renderer_t *renderer)
     render_post_deinit(&renderer->temporal.resolve);
     renderer->temporal = (render_temporal_t){0};
     render_target_deinit(renderer, &renderer->planar.target);
+    render_target_deinit(renderer, &renderer->planar.snapshot);
     render_target_deinit(renderer, &renderer->post_target);
     render_target_deinit(renderer, &renderer->scene_target);
     render_post_deinit(&renderer->downsample);
@@ -399,11 +406,12 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
                                          const render_pass_t *pass, bool floating)
 {
     assert(renderer != NULL && target != NULL && pass != NULL);
-    bool depth = target == &renderer->scene_target && pass->temporal;
+    bool depth = (target == &renderer->scene_target && pass->temporal) ||
+                 target == &renderer->planar.snapshot;
     if (target->depth_texture == depth &&
         render_is_target_match(target, render_plan_target(pass, 1, floating)))
         return RENDER_OK;
-    bool scene = target == &renderer->scene_target || target == &renderer->planar.target;
+    bool scene = target == &renderer->scene_target || target == &renderer->planar.target || depth;
     render_target_t replacement = {.floating = floating, .depth_texture = depth};
     render_status_t status = render_post_allocate(renderer, &replacement, pass, scene);
     if (status != RENDER_OK) {
@@ -812,7 +820,13 @@ void render_post_draw_triangle(renderer_t *renderer, const render_post_t *post,
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_SCENE);
     render_bind_texture(renderer, GL_TEXTURE_2D, texture);
     glUniform1i(post->scene_sampler, RENDER_UNIT_SCENE);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, RENDER_TRACE_POST, 0, NN_REF_NONE);
+#endif
     glDrawArrays(GL_TRIANGLES, 0, RENDER_POST_TRIANGLE_VERTICES);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     renderer->stats.draw_calls++;
     renderer->stats.triangles++;
 }

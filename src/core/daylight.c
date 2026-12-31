@@ -12,6 +12,16 @@ static const double DAYLIGHT_TAU = 6.2831853071795864769;
 static const double DAYLIGHT_MAX_TILT_RAD = DAYLIGHT_TAU / 4;
 static const float DAYLIGHT_HORIZON_SINE = 0.1f;
 static const float DAYLIGHT_DIRECTION_EPS = 1e-4f;
+/* Vertical sea-level optical depths for red, green and blue wavelengths.
+ * The directional sky shader uses the same two exponential scale heights. */
+static const vec3_t DAYLIGHT_MOLECULES = {0.0464f, 0.108f, 0.2648f};
+static const float DAYLIGHT_RAYLEIGH_M = 8000;
+static const float DAYLIGHT_MIE_M = 1200;
+static const float DAYLIGHT_MAX_ELEVATION_M = 80000;
+static const float DAYLIGHT_RADIUS_M = 6371000;
+static const float DAYLIGHT_CURVATURE_PER_M = (float)(4 / (DAYLIGHT_TAU * DAYLIGHT_RADIUS_M));
+static const float DAYLIGHT_GROUND_ALBEDO = 0.16f;
+static const float DAYLIGHT_DIFFUSE_SHARE = 0.5f;
 /* At optical depth exp(3) opacity already rounds to one in binary32. */
 static const double DAYLIGHT_LOG_OPAQUE = 3;
 
@@ -41,6 +51,15 @@ static float daylight_lerp(float a, float b, double t);
 
 /* Blend linear RGB without gamma encoding. */
 static vec3_t daylight_mix(vec3_t a, vec3_t b, double t);
+
+/* Check a borrowed sample's vertical depths, including the all-zero palette mode. */
+static bool daylight_is_optics_valid(daylight_optics_t optics);
+
+/* Approximate slant path length in vertical columns, including a finite tangent. */
+static float daylight_air_mass(float elevation_sine, float height_m);
+
+/* Compute direct RGB transmission from optical depths at the observer. */
+static vec3_t daylight_transmission(daylight_optics_t optics, float elevation_sine);
 
 vec3_t daylight_sun(float hour, float sunrise_hour, float tilt_rad)
 {
@@ -75,9 +94,36 @@ daylight_status_t daylight_sample(const daylight_cfg_t *cfg, daylight_t *out, fl
     return DAYLIGHT_OK;
 }
 
+daylight_status_t daylight_atmosphere(daylight_t *out, daylight_atmosphere_t air)
+{
+    daylight_t day = {.direction = air.direction, .colors = {.intensity = air.intensity}};
+    if (!out || !daylight_is_valid(&day) || !isfinite(air.altitude_m) ||
+        air.altitude_m < 0 || air.altitude_m > DAYLIGHT_MAX_ELEVATION_M ||
+        !isfinite(air.aerosol_depth) || air.aerosol_depth < 0 || air.aerosol_depth > 1)
+        return DAYLIGHT_ERR_ARG;
+    float density = expf(-air.altitude_m / DAYLIGHT_RAYLEIGH_M);
+    day.optics.rayleigh = vec_scale(DAYLIGHT_MOLECULES, density);
+    day.optics.mie = air.aerosol_depth * expf(-air.altitude_m / DAYLIGHT_MIE_M);
+    day.colors.sun = daylight_transmission(day.optics, air.direction.y);
+    /* Approximate the diffuse hemispheres for lighting. The shader evaluates each
+     * actual sky ray separately, including the directional phase functions. */
+    float flux = air.intensity * daylight_visibility(&day);
+    vec3_t white = vec_make(1, 1, 1);
+    vec3_t vertical = daylight_transmission(day.optics, 1);
+    vec3_t tangent = daylight_transmission(day.optics, 0);
+    day.colors.zenith = vec_scale(vec_sub(white, vertical), flux * DAYLIGHT_DIFFUSE_SHARE);
+    day.colors.horizon = vec_scale(vec_sub(white, tangent), flux * DAYLIGHT_DIFFUSE_SHARE);
+    day.colors.ground = vec_scale(day.colors.sun, flux * DAYLIGHT_GROUND_ALBEDO);
+    assert(daylight_is_valid(&day));
+    assert(day.optics.rayleigh.x > 0);
+    *out = day;
+    return DAYLIGHT_OK;
+}
+
 bool daylight_is_valid(const daylight_t *day)
 {
     return day != NULL && daylight_has_valid_colors(day->colors) &&
+           daylight_is_optics_valid(day->optics) &&
            fabsf(vec_dot(day->direction, day->direction) - 1) <= DAYLIGHT_DIRECTION_EPS;
 }
 
@@ -199,4 +245,34 @@ static vec3_t daylight_mix(vec3_t a, vec3_t b, double t)
 {
     return vec_make(daylight_lerp(a.x, b.x, t), daylight_lerp(a.y, b.y, t),
                     daylight_lerp(a.z, b.z, t));
+}
+
+static bool daylight_is_optics_valid(daylight_optics_t optics)
+{
+    vec3_t depth = optics.rayleigh;
+    if (depth.x == 0 && depth.y == 0 && depth.z == 0)
+        return optics.mie == 0;
+    return depth.x > 0 && depth.x <= 1 && depth.y > 0 && depth.y <= 1 &&
+           depth.z > 0 && depth.z <= 1 && optics.mie >= 0 && optics.mie <= 1;
+}
+
+static float daylight_air_mass(float elevation_sine, float height_m)
+{
+    assert(isfinite(elevation_sine));
+    assert(height_m > 0);
+    /* Match the exponential atmosphere's tangent integral sqrt(pi R / 2H)
+     * at the horizon and the plane-parallel limit towards the zenith. */
+    float sine = vec_clampf(elevation_sine, 0, 1);
+    float curvature = DAYLIGHT_CURVATURE_PER_M * height_m;
+    return 1 / sqrtf(curvature + (1 - curvature) * sine * sine);
+}
+
+static vec3_t daylight_transmission(daylight_optics_t optics, float elevation_sine)
+{
+    assert(daylight_is_optics_valid(optics));
+    assert(isfinite(elevation_sine));
+    float molecules = daylight_air_mass(elevation_sine, DAYLIGHT_RAYLEIGH_M);
+    float dust = optics.mie * daylight_air_mass(elevation_sine, DAYLIGHT_MIE_M);
+    vec3_t depth = vec_scale(optics.rayleigh, molecules);
+    return vec_make(expf(-depth.x - dust), expf(-depth.y - dust), expf(-depth.z - dust));
 }

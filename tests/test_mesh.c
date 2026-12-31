@@ -125,6 +125,15 @@ static void test_meshlet_visibility(void);
 /* Check triangles straddling the eye plane, including a reflection and large clip values. */
 static void test_meshlet_crossing(void);
 
+/* Multiple draws must still stop at the final triangle of a short meshlet. */
+static void test_meshlet_tail(void);
+
+/* Keep the larger hidden gap when only two intervals are affordable. */
+static void test_meshlet_gaps(void);
+
+/* Preserve a near-plane box when large coordinates cancel in clip space. */
+static void test_meshlet_rounding(void);
+
 /* A full draw budget can retain extra triangles but never drop a visible range. */
 static void test_meshlet_budget(void);
 
@@ -154,6 +163,9 @@ void test_mesh_run(const char *dir)
     test_mesh_pages();
     test_meshlet_visibility();
     test_meshlet_crossing();
+    test_meshlet_tail();
+    test_meshlet_gaps();
+    test_meshlet_rounding();
     test_meshlet_budget();
     test_meshlet_errors();
 }
@@ -631,6 +643,69 @@ static void test_meshlet_crossing(void)
     test_check(runs.count == 0, "drop a triangle completely behind the eye");
     runs = meshlet_select(mesh, mat_translate(vec_make(0, FLT_MAX, 0)));
     test_check(runs.count == 1, "preserve geometry when float clipping can overflow");
+    meshlet_destroy(mesh.meshlets);
+}
+
+static void test_meshlet_tail(void)
+{
+    enum { INDICES = MESHLET_INDICES + MESH_TRIANGLE_CORNERS };
+    mesh_vertex_t vertices[] = {{.px = -1}, {.px = 1}, {.py = 1}};
+    uint32_t indices[INDICES];
+    for (uint32_t i = 0; i < INDICES; i++)
+        indices[i] = i % MESH_TRIANGLE_CORNERS;
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 3,
+                      .indices = indices, .index_count = INDICES};
+    mesh_t mesh = {.index_count = INDICES};
+    if (!test_check(meshlet_create(&mesh.meshlets, &cpu, 2) == MESH_OK, "short final meshlet"))
+        return;
+    meshlet_runs_t runs = meshlet_select(mesh, mat_identity());
+    test_check(runs.count == 1 && runs.ranges[0].first == 0 && runs.ranges[0].end == INDICES,
+               "adjacent visible meshlets end at the last index in the buffer");
+    meshlet_destroy(mesh.meshlets);
+}
+
+static void test_meshlet_gaps(void)
+{
+    enum { INDICES = 6 * MESHLET_INDICES };
+    mesh_vertex_t vertices[] = {{.px = 0}, {.px = 4}};
+    const uint32_t hidden[] = {0, 1, 0, 1, 1, 0};
+    uint32_t indices[INDICES];
+    for (size_t i = 0; i < INDICES; i++)
+        indices[i] = hidden[i / MESHLET_INDICES];
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 2,
+                      .indices = indices, .index_count = INDICES};
+    mesh_t mesh = {.index_count = INDICES};
+    if (!test_check(meshlet_create(&mesh.meshlets, &cpu, 2) == MESH_OK, "unequal hidden gaps"))
+        return;
+    meshlet_runs_t runs = meshlet_select(mesh, mat_identity());
+    test_check(runs.count == 2 && runs.ranges[0].first == 0 &&
+               runs.ranges[0].end == 3 * MESHLET_INDICES &&
+               runs.ranges[1].first == 5 * MESHLET_INDICES && runs.ranges[1].end == INDICES,
+               "bridge one hidden meshlet and skip the two-meshlet gap");
+    meshlet_destroy(mesh.meshlets);
+}
+
+static void test_meshlet_rounding(void)
+{
+    const float origin = 4096;
+    float outside = nextafterf(origin + 1, FLT_MAX);
+    mesh_vertex_t vertices[] = {
+        {.px = outside, .py = origin}, {.px = outside + 1, .py = origin},
+        {.px = outside, .py = origin - 1}
+    };
+    uint32_t indices[] = {0, 1, 2};
+    mesh_cpu_t cpu = {.vertices = vertices, .vertex_count = 3,
+                      .indices = indices, .index_count = 3};
+    mesh_t mesh = {.index_count = 3};
+    if (!test_check(meshlet_create(&mesh.meshlets, &cpu, 2) == MESH_OK, "large mesh extent"))
+        return;
+    /* The nearest x - y lies one source float step beyond the right clip plane. */
+    mat4_t clip = mat_scale(vec_make(1, 1 / (2 * origin), 1));
+    clip.m[MAT_ORDER] = -1;
+    meshlet_runs_t runs = meshlet_select(mesh, clip);
+    test_check(runs.count == 1, "keep a box inside the rounding margin at large coordinates");
+    runs = meshlet_select(mesh, mat_replace_translation(clip, vec_make(1, 0, 0)));
+    test_check(runs.count == 0, "cull the same box well beyond the rounding margin");
     meshlet_destroy(mesh.meshlets);
 }
 

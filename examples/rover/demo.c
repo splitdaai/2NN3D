@@ -1091,7 +1091,12 @@ static demo_status_t demo_add_terrain(demo_t *demo)
         .texture = demo->terrain_tex
     };
 
-    return demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look);
+    DEMO_TRY(demo_add_drawn(demo, &demo->terrain_node, NN_NONE, look));
+    if (demo->host.grain.strength == 0)
+        return DEMO_OK;
+    scene_material_t ground = DEMO_OUTDOOR;
+    ground.grain = demo->host.grain;
+    return demo_from_scene(scene_set_material(demo->host.scene, demo->terrain_node, ground));
 }
 
 static demo_status_t demo_add_marker(demo_t *demo)

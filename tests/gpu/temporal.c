@@ -1,18 +1,31 @@
 /* Measure linear history blending at a one-pixel edge and exercise lifetime changes. */
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "gpu.h"
+#include "nn3d/color.h"
 #include "nn3d/mesh_gpu.h"
 
 enum {
     CENTRE = GPU_HEIGHT / 2 * GPU_WIDTH + GPU_WIDTH / 2,
     /* At 90 degrees vertically a unit half-width at depth 3 spans exactly 30 pixels. */
     EDGE = CENTRE + GPU_HEIGHT / 6 - 1,
+    EDGE_ROWS = 16,
+    SETTLE_FRAMES = 16,
     TOLERANCE = 2
 };
+
+/* Compare both temporal modes in the borrowed fixture against analytic edge coverage. */
+static bool temporal_supersample(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Measure one cycle after warmup in the borrowed game. Return false on draw or reuse errors. */
+static bool temporal_cycle(game_t *game, float *out_error, render_pass_t pass);
+
+/* Integrate the sloping edge across one column in the borrowed image. */
+static float temporal_error(const gpu_frame_t *frame, float intensity);
 
 /* Follow an independently moving surface at a new depth. */
 static bool temporal_motion(game_t *game, gpu_quad_t *quad, render_pass_t pass);
@@ -28,6 +41,9 @@ static bool temporal_edge(game_t *game, gpu_quad_t *quad, render_pass_t pass);
 
 /* Subpixel coverage can accumulate at a silhouette without contaminating open sky. */
 static bool temporal_silhouette(game_t *game, gpu_quad_t *quad, render_pass_t pass);
+
+/* Switching from replay to temporal sampling must preserve all four jitter phases. */
+static bool temporal_commands(game_t *game, gpu_quad_t *quad, render_pass_t pass);
 
 /* Match a fresh reference after cuts, rejected draws and disocclusion. */
 static bool temporal_reset(game_t *game, render_pass_t pass);
@@ -58,8 +74,9 @@ gpu_status_t gpu_check_temporal(game_t *game)
         .scene = &quad->scene, .camera = &quad->camera, .force_rgba8 = true,
         .env = {.light_dir = {0, 0, -1}, .ambient = 0.2f, .exposure = 1, .tone = RENDER_TONE_NONE}
     };
-    if (status == GPU_OK && !temporal_motion(game, quad, pass)) {
-        fprintf(stderr, "FAIL rigid motion vectors or node replacement\n");
+    if (status == GPU_OK &&
+        (!temporal_supersample(game, quad, pass) || !temporal_motion(game, quad, pass))) {
+        fprintf(stderr, "FAIL temporal edge reconstruction or motion vectors\n");
         status = GPU_ERR_PICTURE;
     }
     if (status == GPU_OK && !temporal_edge(game, quad, pass)) {
@@ -70,8 +87,9 @@ gpu_status_t gpu_check_temporal(game_t *game)
         fprintf(stderr, "FAIL temporal reset\n");
         status = GPU_ERR_PICTURE;
     }
-    if (status == GPU_OK && !temporal_silhouette(game, quad, pass)) {
-        fprintf(stderr, "FAIL temporal silhouette coverage\n");
+    if (status == GPU_OK &&
+        (!temporal_silhouette(game, quad, pass) || !temporal_commands(game, quad, pass))) {
+        fprintf(stderr, "FAIL temporal silhouette coverage or command bypass\n");
         status = GPU_ERR_PICTURE;
     }
     if (status == GPU_OK)
@@ -81,6 +99,84 @@ gpu_status_t gpu_check_temporal(game_t *game)
     mesh_deinit(&quad->mesh);
     free(quad);
     return status;
+}
+
+static bool temporal_supersample(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    assert(game && quad);
+    pass.supersample = true;
+    pass.temporal = false;
+    if (render_prepare(&game->renderer, &pass) != RENDER_ERR_ARG ||
+        render_draw(&game->renderer, &pass) != RENDER_ERR_ARG)
+        return false;
+    pass.temporal = true;
+    if (!temporal_motion(game, quad, pass))
+        return false;
+    /* Scale by cos(angle) to place the right edge at x = 30 - y / EDGE_ROWS. */
+    float angle = atanf(1.0f / (float)EDGE_ROWS);
+    quat_t tilt = quat_from_euler(vec_make(0, 0, angle));
+    if (scene_set_rotation(&quad->scene, quad->surface, tilt) != SCENE_OK ||
+        scene_set_scale(&quad->scene, quad->surface, vec_make(cosf(angle), 1, 1)) != SCENE_OK)
+        return false;
+    scene_update(&quad->scene);
+    pass.supersample = false;
+    float original = 0;
+    if (!temporal_cycle(game, &original, pass))
+        return false;
+    size_t targets = game->renderer.target_objects;
+    pass.supersample = true;
+    float improved = 0;
+    if (!temporal_cycle(game, &improved, pass) || game->renderer.target_objects != targets)
+        return false;
+    printf("Edge coverage mean absolute error: four %.4f, sixteen %.4f\n", original, improved);
+    if (scene_set_rotation(&quad->scene, quad->surface, quat_identity()) != SCENE_OK ||
+        scene_set_scale(&quad->scene, quad->surface, vec_make(1, 1, 1)) != SCENE_OK)
+        return false;
+    scene_update(&quad->scene);
+    return improved < 0.065f && improved < 0.8f * original;
+}
+
+static bool temporal_cycle(game_t *game, float *out_error, render_pass_t pass)
+{
+    assert(game && out_error && pass.temporal);
+    renderer_t *renderer = &game->renderer;
+    if (gpu_read_pass(renderer, &game->baseline, &pass) != GPU_OK || renderer->temporal.used)
+        return false;
+    for (size_t i = 0; i < SETTLE_FRAMES; ++i) {
+        if (render_draw(renderer, &pass) != RENDER_OK || !renderer->temporal.used)
+            return false;
+    }
+    float error = 0;
+    for (size_t i = 0; i < SETTLE_FRAMES; ++i) {
+        if (gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK)
+            return false;
+        error += temporal_error(&game->candidate, pass.env.ambient);
+    }
+    *out_error = error / (float)SETTLE_FRAMES;
+    if (!pass.supersample)
+        return true;
+    /* Switch back from a phase beyond the old four-entry table. */
+    for (size_t i = 0; i < 6; ++i) {
+        if (render_draw(renderer, &pass) != RENDER_OK)
+            return false;
+    }
+    pass.supersample = false;
+    return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
+           !renderer->temporal.used &&
+           !memcmp(&game->candidate, &game->baseline, sizeof(game->candidate));
+}
+
+static float temporal_error(const gpu_frame_t *frame, float intensity)
+{
+    assert(frame && intensity > 0);
+    float error = 0;
+    for (size_t row = 0; row < EDGE_ROWS; ++row) {
+        /* A straight line crossing one column covers its midpoint width in each row. */
+        float expected = 1 - ((float)row + 0.5f) / (float)EDGE_ROWS;
+        float shown = (float)frame->pixels[EDGE + row * GPU_WIDTH][0] / UINT8_MAX;
+        error += fabsf(color_srgb_to_linear(shown) / intensity - expected);
+    }
+    return error / (float)EDGE_ROWS;
 }
 
 static bool temporal_motion(game_t *game, gpu_quad_t *quad, render_pass_t pass)
@@ -259,6 +355,22 @@ static bool temporal_silhouette(game_t *game, gpu_quad_t *quad, render_pass_t pa
     scene_update(&quad->scene);
     return gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
            !renderer->temporal.used;
+}
+
+static bool temporal_commands(game_t *game, gpu_quad_t *quad, render_pass_t pass)
+{
+    renderer_t *renderer = &game->renderer;
+    pass.commands = calloc(1, sizeof(*pass.commands));
+    if (!pass.commands)
+        return false;
+    pass.temporal = false;
+    bool replayed = render_draw(renderer, &pass) == RENDER_OK &&
+                    render_draw(renderer, &pass) == RENDER_OK && pass.commands->replays == 1;
+    pass.temporal = true;
+    bool covered = replayed && temporal_silhouette(game, quad, pass) &&
+                   pass.commands->replays == 1 && !renderer->queue.recording;
+    free(pass.commands);
+    return covered;
 }
 
 static bool temporal_resize(game_t *game, render_pass_t pass)

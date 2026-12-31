@@ -14,6 +14,7 @@ const run = (cmd, args, input) => execFileSync(cmd, args, { input, maxBuffer:32<
 // the same constant-white shader selected by the optimized C renderer.
 const args = process.argv.slice(2);
 const full = args.includes('--full-scene');
+const split = args.includes('--split-tints');
 const textured = args.includes('--textured');
 if (textured && !args.includes('--orbit')) throw Error('--textured requires --orbit.');
 if (['--original','--shared-white','--textured'].filter(mode => args.includes(mode)).length > 1)
@@ -52,9 +53,16 @@ if (textured) {
     writeFileSync('build/grit.rgba', pixels);
 }
 const [vertex, fragment, faceVertex, faceFragment, shadowTest] = run('build/shaders', []).toString().split('\0');
-writeFileSync('build/shaders.mjs', 'export const vertex=' + JSON.stringify(vertex) +
+// Keep both JS controls on their original packed scale/RGB attribute and identical arithmetic.
+function packedVertex(source) {
+    const fields = 'layout(location = 7) in float a_scale;\nlayout(location = 8) in vec3 a_tint;';
+    if (!source.includes(fields)) throw Error('Unexpected instance shader layout.');
+    return source.replace(fields, 'layout(location = 7) in vec4 a_scale_tint;')
+        .replaceAll(/\ba_scale\b/g, 'a_scale_tint.x').replaceAll(/\ba_tint\b/g, 'a_scale_tint.yzw');
+}
+writeFileSync('build/shaders.mjs', 'export const vertex=' + JSON.stringify(packedVertex(vertex)) +
     ',fragment=' + JSON.stringify(fragment) +
-    ',faceVertex=' + JSON.stringify(shared ? faceVertex : null) +
+    ',faceVertex=' + JSON.stringify(shared ? packedVertex(faceVertex) : null) +
     ',shadowTest=' + JSON.stringify(full ? shadowTest : null) +
     ',faceFragment=' + JSON.stringify(shared ? faceFragment : null) + ';\n');
 
@@ -63,7 +71,7 @@ function compile(source, stream) {
     const gfx = source + '/src/gfx';
     const core = source + '/src/core';
     run('emcc', [
-        ...(stream ? ['-DBENCH_STREAM'] : []),
+        ...(stream ? ['-DBENCH_STREAM'] : split ? ['-DBENCH_SPLIT_TINTS'] : []),
         ...(textured ? ['-DBENCH_GRIT_SIZE='+GRIT_SIZE] : []),
         '-std=c11', '-Wall', '-Wextra', '-Wconversion', '-Wshadow', '-Werror', '-O3', '-flto', '-DNDEBUG',
         '-I'+source+'/include', '-I'+source+'/third_party', '-I'+gfx, 'adapter.c',
@@ -71,7 +79,8 @@ function compile(source, stream) {
             'glsl', 'mesh_gpu', 'texture', 'shader', ...(stream ? [] : ['render_parts', 'render_faces'])]
             .map(n => gfx + '/' + n + '.c'),
         ...['mesh','mat','scatter','vec','scene','light','appearance'].map(n => core + '/' + n + '.c'),
-        ...[core+'/meshlets.c', gfx+'/light_tiles.c', gfx+'/render_forward.c'].filter(existsSync),
+        ...[core+'/meshlets.c', gfx+'/light_tiles.c', gfx+'/render_forward.c',
+            gfx+'/render_tints.c'].filter(existsSync),
         '-sMIN_WEBGL_VERSION=2', '-sMAX_WEBGL_VERSION=2', '-sMODULARIZE', '-sEXPORT_ES6',
         '-sENVIRONMENT=web', '-sFILESYSTEM=0', '-sINITIAL_HEAP=524288', '-sALLOW_MEMORY_GROWTH',
         '-sEXPORTED_RUNTIME_METHODS=GL,HEAPF32,HEAPU32',
@@ -82,7 +91,7 @@ function compile(source, stream) {
 }
 
 // An optional local Git revision supplies the unmodified engine for the streaming control.
-const ref = args.find(arg => !['--full-scene','--shared-white','--original','--orbit','--separate','--shared-indices','--textured'].includes(arg));
+const ref = args.find(arg => !['--split-tints','--full-scene','--shared-white','--original','--orbit','--separate','--shared-indices','--textured'].includes(arg));
 let baseline = null;
 if (ref) {
     baseline = run('git', ['rev-parse','--verify','--end-of-options', ref+'^{commit}']).toString().trim();
@@ -98,7 +107,7 @@ if (ref) {
     compile(root, true);
 }
 compile(root, false);
-const manifest = { baseline, ...(full && {pipeline:'full-scene-v1'}), rigid:separate ? 'separate' : 'grouped',
+const manifest = { baseline, ...(split && {splitTints:true}), ...(full && {pipeline:'full-scene-v1'}), rigid:separate ? 'separate' : 'grouped',
     faceIndices:sameIndices ? 'shared' : 'renderer',
     shader:textured ? 'shared-grit' : shared ? 'shared-white' : 'white-vs-solid',
     versions: JSON.parse(readFileSync('package.json')).dependencies,

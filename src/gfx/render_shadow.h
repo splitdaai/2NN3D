@@ -10,6 +10,10 @@ uint32_t render_shadow_tiles(renderer_t *renderer, const render_pass_t *pass);
 /* Fixed volumes clip on all six planes. Fitted slices accept distant up-light casters. */
 bool render_shadow_visible(mat4_t clip, float radius_m, bool fitted);
 
+/* Conservatively bound a posed local sphere in one orthographic tile.
+ * Uncertain projections cover the whole tile. */
+render_shadow_region_t render_shadow_bounds(mat4_t clip, float radius_m, int32_t side);
+
 /* Renders occupied casters to a depth map. Disabled passes allocate nothing.
  * Borrows validated arguments. Restores framebuffer bindings and leaves
  * the completed map on the shared shadow texture unit. */

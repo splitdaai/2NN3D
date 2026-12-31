@@ -237,8 +237,16 @@ static void test_camera_display(camera_test_rig_t *rig, scene_t *view);
 /* Exercise each presentation correction separately and together on a second graph. */
 static void test_camera_display_motion(camera_test_rig_t *rig, bool shift, bool follow);
 
+/* Forecast moving and turning through the yaw seam. */
+static void test_camera_forecast_motion(void);
+
+/* Suppress discontinuities, bad inputs and unbounded motion. */
+static void test_camera_forecast_cuts(void);
+
 void test_camera_run(void)
 {
+    test_camera_forecast_motion();
+    test_camera_forecast_cuts();
     test_camera_timed_cases();
     test_camera_near_wall();
     test_camera_interpolated_wall(0);
@@ -255,6 +263,71 @@ void test_camera_run(void)
     test_camera_ridge();
     test_camera_obstacles();
     test_camera_trigger();
+}
+
+static void test_camera_forecast_motion(void)
+{
+    camera_forecast_t path = {0};
+    mat4_t start = mat_rotate_y(CAMERA_TEST_PI - 0.1f);
+    mat4_t turn = mat_rotate_y(-CAMERA_TEST_PI + 0.1f);
+    mat4_t current = mat_replace_translation(turn, vec_make(1, 2, 3));
+    test_check(camera_forecast(&path, start, 0, 0.2f) == CAMERA_OK && !path.count,
+               "first forecast learns the camera pose");
+    if (!test_check(camera_forecast(&path, current, 100000000, 0.2f) == CAMERA_OK &&
+                    path.count == 2, "two future samples from a continuous camera"))
+        return;
+    mat4_t middle = {0};
+    mat4_t end = {0};
+    test_check(mat_rigid_inverse(&middle, path.views[0]) == MAT_OK &&
+               vec_near(mat_translation(middle), vec_make(2, 4, 6), CAMERA_TEST_POSE_EPS) &&
+               vec_near(mat_forward(middle), mat_forward(mat_rotate_y(-CAMERA_TEST_PI + 0.3f)),
+                        CAMERA_TEST_POSE_EPS), "half horizon follows the shortest arc");
+    test_check(mat_rigid_inverse(&end, path.views[1]) == MAT_OK &&
+               vec_near(mat_translation(end), vec_make(3, 6, 9), CAMERA_TEST_POSE_EPS) &&
+               vec_near(mat_forward(end), mat_forward(mat_rotate_y(-CAMERA_TEST_PI + 0.5f)),
+                        CAMERA_TEST_POSE_EPS), "turn and translation advance together");
+    test_check(camera_forecast(&path, current, 200000000, 0.2f) == CAMERA_OK && !path.count,
+               "stationary camera has no speculative work");
+}
+
+static void test_camera_forecast_cuts(void)
+{
+    camera_forecast_t path = {0};
+    mat4_t eye = mat_identity();
+    mat4_t turn = mat_replace_translation(mat_rotate_z(0.1f), vec_make(1, 0, 0));
+    mat4_t end = {0};
+    test_check(camera_forecast(&path, eye, 0, 0.5f) == CAMERA_OK &&
+               camera_forecast(&path, turn, 1, 0.5f) == CAMERA_OK && path.count == 2 &&
+               mat_rigid_inverse(&end, path.views[1]) == MAT_OK &&
+               vec_near(mat_translation(end), vec_make(25, 0, 0), CAMERA_TEST_POSE_EPS) &&
+               vec_near(mat_right(end), mat_right(mat_rotate_z(1.1f)), CAMERA_TEST_POSE_EPS),
+               "one nanosecond samples clamp both displacement and roll");
+    test_check(camera_forecast(&path, eye, 1, 0.2f) == CAMERA_OK && !path.count &&
+               camera_forecast(&path, turn, 300000000, 0.2f) == CAMERA_OK && !path.count,
+               "repeated and stale timestamps start a fresh path");
+    mat4_t jump = mat_translate(vec_make(100, 0, 0));
+    mat4_t reverse = mat_replace_translation(mat_rotate_x(CAMERA_TEST_PI), vec_make(100, 0, 0));
+    test_check(camera_forecast(&path, jump, 310000000, 0.2f) == CAMERA_OK && !path.count &&
+               camera_forecast(&path, reverse, 320000000, 0.2f) == CAMERA_OK && !path.count,
+               "teleports and hard turns have no forecast");
+    /* Unlike a half turn, this rotation has a well-defined axis. */
+    camera_forecast_t yaw = {0};
+    test_check(camera_forecast(&yaw, eye, 0, 0.2f) == CAMERA_OK &&
+               camera_forecast(&yaw, mat_rotate_y(0.6f), 10000000, 0.2f) == CAMERA_OK &&
+               !yaw.count, "turn over half a radian cuts the forecast");
+    test_check(camera_forecast(&yaw, mat_rotate_y(0.7f), 20000000, 0.2f) == CAMERA_OK &&
+               yaw.count == CAMERA_FORECAST_VIEWS, "resume from the new pose after a turn cut");
+    mat4_t scaled = mat_scale(vec_make(1, 2, 1));
+    test_check(camera_forecast(&path, scaled, 330000000, 0.2f) == CAMERA_ERR_ARG &&
+               !path.primed && camera_forecast(&path, eye, 340000000, NAN) == CAMERA_ERR_ARG &&
+               camera_forecast(&path, eye, 350000000, 0.2f) == CAMERA_OK && !path.count,
+               "invalid pose or horizon drops the previous trajectory");
+    vec3_t huge = vec_make(FLT_MAX, FLT_MAX, 0);
+    mat4_t far = mat_translate(huge);
+    mat4_t rolled = mat_replace_translation(mat_rotate_z(0.1f), huge);
+    test_check(camera_forecast(&path, far, 360000000, 0.2f) == CAMERA_OK &&
+               camera_forecast(&path, rolled, 460000000, 0.2f) == CAMERA_ERR_DEGENERATE &&
+               !path.count, "overflow in the inverse translation cannot emit an invalid view");
 }
 
 static void test_camera_flight(void)

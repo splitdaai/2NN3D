@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "nn3d/light.h"
 #include "nn3d/scene.h"
 
 /* Stringified into the fragment shader. All distances are world metres. */
@@ -12,6 +13,7 @@
 #define INDIRECT_GRID_SIDE 3
 #define INDIRECT_CHANNELS 3
 enum {
+    INDIRECT_MAX_LIGHTS = 4,
     INDIRECT_PROBES = INDIRECT_GRID_SIDE * INDIRECT_GRID_SIDE * INDIRECT_GRID_SIDE,
     INDIRECT_ROWS = INDIRECT_PROBES * INDIRECT_CHANNELS,
     INDIRECT_TERMS = 4,
@@ -55,6 +57,27 @@ typedef struct {
     float coefficients[INDIRECT_COEFFICIENTS];
 } indirect_field_t;
 
+/* Input for a sweep of the grid. Resolve attached spheres before submitting.
+ * Only the first light_count entries are used. Positions follow the proxy bounds,
+ * color and intensity each use the bake sun range. */
+typedef struct {
+    indirect_bake_t grid;
+    indirect_scene_t scene;
+    size_t light_count;
+    light_t lights[INDIRECT_MAX_LIGHTS];
+} indirect_source_t;
+
+/* Zero-initialize before use. All members are read-only to callers. The field
+ * stays valid during the next sweep. Its spacing is zero until the first publish.
+ * Zero the whole cache to drop both snapshots on a cut or scene reset. */
+typedef struct {
+    indirect_field_t field;
+    indirect_field_t pending;
+    indirect_source_t source;
+    uint64_t key;
+    size_t next_probe;
+} indirect_probes_t;
+
 /* Strengths are independent, finite and in [0,1]. Only baked needs a field.
  * live and reflection share the current spheres. They may differ from the bake input. */
 typedef struct {
@@ -73,6 +96,14 @@ indirect_status_t indirect_resolve(const indirect_t *input, const scene_t *scene
  * Invalid inputs return INDIRECT_ERR_ARG without changing out. No retained references. */
 indirect_status_t indirect_bake(indirect_field_t *out, const indirect_scene_t *scene,
                                 indirect_bake_t config);
+
+/* Advance at most budget probes of one snapshot. Both pointers required. Invalid
+ * input returns INDIRECT_ERR_ARG without changing the cache. A zero budget pauses.
+ * New lighting is sampled at the next sweep boundary so continuous motion cannot
+ * starve progress. Moving or resizing the grid discards both snapshots immediately
+ * on the next nonzero budget. An unchanged finished sweep costs no ray tests. */
+indirect_status_t indirect_refresh(indirect_probes_t *probes, const indirect_source_t *source,
+                                   size_t budget);
 
 /* NULL and a zeroed configuration both disable indirect lighting. */
 bool indirect_is_valid(const indirect_t *indirect);

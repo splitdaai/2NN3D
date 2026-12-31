@@ -253,6 +253,9 @@ static void turf_bind_materials(turf_t *turf, const demo_t *demo)
     grass->mesh = turf->tuft.mesh;
     grass->texture = turf->tuft.texture;
     grass->grass = true;
+#ifdef NN3D_ROVER_ROTATE_UPLOADS
+    grass->rotate_uploads = true;
+#endif
     grass->material.blend = SCENE_CUTOUT;
     grass->material.cutoff = GRASS_CUTOFF;
 }
@@ -260,6 +263,8 @@ static void turf_bind_materials(turf_t *turf, const demo_t *demo)
 static void turf_cache_instances(turf_t *turf)
 {
     assert(turf && turf->items);
+    if (turf->batches[TURF_GRASS].rotate_uploads)
+        return;
     for (size_t i = 0; i < TURF_KINDS; ++i) {
         render_batch_t *batch = &turf->batches[i];
         if (batch->count) {

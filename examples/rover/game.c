@@ -49,16 +49,21 @@ static const char GAME_TRUCK_TEST_FLAG[] = "--truck-test";
 static const char GAME_REWIND_FLAG[] = "--rewind";
 static const char GAME_LOGIN_FLAG[] = "--dogeos-offline";
 static const char GAME_MOTION_FLAG[] = "--camera-motion";
+static const char GAME_HYBRID_FLAG[] = "--hybrid-reflections";
 static const char GAME_PLANAR_FLAG[] = "--planar";
 static const char GAME_PLANAR_PREFIX[] = "--planar=";
 static const char GAME_WARM_FLAG[] = "--warm-detail";
 static const char GAME_WET_FLAG[] = "--wet-track";
 static const char GAME_IBL_FLAG[] = "--ibl";
+static const char GAME_GRAIN_FLAG[] = "--grain";
+static const scene_grain_t GAME_TRACK_GRAIN = {.cell_m = 0.0625f, .strength = 0.6f};
 static const char GAME_GRAYSCALE_FLAG[] = "--grayscale";
+static const char GAME_PROBE_FLAG[] = "--probe-bounce";
 static const char GAME_BAKED_FLAG[] = "--baked-bounce";
 static const char GAME_LIVE_FLAG[] = "--live-bounce";
 static const char GAME_REFLECTION_FLAG[] = "--local-reflections";
 static const char GAME_SELF_TEST_FLAG[] = "--self-test";
+static const char GAME_LOOKAHEAD_FLAG[] = "--lookahead";
 static const char GAME_STREAM_FLAG[] = "--lod=stream";
 static const char GAME_PREDICT_FLAG[] = "--lod=predict";
 static const char GAME_FULL_FLAG[] = "--lod=full";
@@ -107,10 +112,12 @@ typedef struct {
     bool quality_check;
     bool self_test;
     bool planar;
+    bool hybrid_reflections;
     planar_preset_t planar_preset;
     bool warm_detail;
     bool wet_track;
     bool ibl;
+    scene_grain_t grain;
     bool grayscale;
     rover_indirect_t indirect;
     bool multiplayer;
@@ -120,6 +127,7 @@ typedef struct {
     bool lean;
     bool stream;
     bool predict;
+    bool lookahead;
     bool run;
     size_t hold;
     bool rewind;
@@ -220,13 +228,13 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     rover_options_t options = {
         .meshlets = args.meshlets,
         .truck = args.truck,
+        .grain = args.grain,
         .interactive = interactive,
-        .planar = args.planar,
-        .planar_preset = args.planar_preset,
+        .planar = args.planar, .planar_preset = args.planar_preset,
+        .hybrid_reflections = args.hybrid_reflections,
         .camera_motion = args.motion && interactive && !args.multiplayer
     };
-    rover_status_t opened = rover_init(&game->rover, options);
-    if (opened != ROVER_OK) {
+    if (rover_init(&game->rover, options) != ROVER_OK) {
         free(game);
         return GAME_ERR;
     }
@@ -352,7 +360,14 @@ static void game_parse_run(game_args_t *args, const char *arg)
 {
     assert(args && arg);
     size_t prefix = sizeof(GAME_HOLD_FLAG) - 1;
-    if (game_parse_planar(&args->planar_preset, arg)) {
+    if (strcmp(arg, GAME_PROBE_FLAG) == 0) {
+        args->indirect.probes = true;
+    } else if (strcmp(arg, GAME_GRAIN_FLAG) == 0) {
+        args->grain = GAME_TRACK_GRAIN;
+    } else if (strcmp(arg, GAME_HYBRID_FLAG) == 0) {
+        args->planar = true;
+        args->hybrid_reflections = true;
+    } else if (game_parse_planar(&args->planar_preset, arg)) {
         args->planar = true;
     } else if (strcmp(arg, GAME_IBL_FLAG) == 0) {
         args->ibl = true;
@@ -368,6 +383,8 @@ static void game_parse_run(game_args_t *args, const char *arg)
         args->lean = strcmp(arg, GAME_LEAN_FLAG) == 0;
     } else if (strcmp(arg, GAME_MESHLETS_FLAG) == 0) {
         args->meshlets = true;
+    } else if (strcmp(arg, GAME_LOOKAHEAD_FLAG) == 0) {
+        args->lookahead = true;
     } else if (strcmp(arg, GAME_RUN_FLAG) == 0) {
         args->run = true;
     } else if (strncmp(arg, GAME_HOLD_FLAG, prefix) == 0) {
@@ -546,10 +563,11 @@ static game_status_t game_start(game_t *game)
 #endif
     if (status == ROVER_OK && game->args.grayscale)
         status = rover_enable_grayscale(&game->rover);
-    rover_indirect_t indirect = game->args.indirect;
-    if (status == ROVER_OK && (indirect.baked || indirect.live || indirect.reflection))
-        status = rover_enable_indirect(&game->rover, indirect);
     if (status != ROVER_OK)
+        return GAME_ERR;
+    rover_indirect_t indirect = game->args.indirect;
+    if ((indirect.baked || indirect.live || indirect.probes || indirect.reflection) &&
+        rover_enable_indirect(&game->rover, indirect) != ROVER_OK)
         return GAME_ERR;
     if (game->args.wet_track) {
         game->rover.demo.wet_track = true;
@@ -559,15 +577,15 @@ static game_status_t game_start(game_t *game)
     game->rover.lean_lod = game->args.lean;
     game->rover.stream_lod = game->args.stream;
     game->rover.predict_lod = game->args.predict;
+    game->rover.lookahead = game->args.lookahead;
     game->rover.demo.show_queue = game->args.preview;
-    if (game->args.run) {
-        lod_status_t started = lod_create(&game->tour, &game->rover, game->args.hold);
-        if (started != LOD_OK) {
-            fprintf(stderr, "rover: LOD tour unavailable (status %d)\n", (int)started);
-            return GAME_ERR;
-        }
-    }
-    return GAME_OK;
+    if (!game->args.run)
+        return GAME_OK;
+    lod_status_t started = lod_create(&game->tour, &game->rover, game->args.hold);
+    if (started == LOD_OK)
+        return GAME_OK;
+    fprintf(stderr, "rover: LOD tour unavailable (status %d)\n", (int)started);
+    return GAME_ERR;
 }
 
 static game_status_t game_tour(lod_t *tour)

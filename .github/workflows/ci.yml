@@ -75,7 +75,7 @@ jobs:
           ctest --test-dir build-headless --output-on-failure
       - name: Compile the full engine, examples and native drive harness
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN3D_DRAW_TRACE=ON \
             -DCMAKE_PROJECT_INCLUDE="$PWD/tests/benchmark/drive.cmake"
           cmake --build build --parallel
           cmake --build build --target orbit_drive --parallel

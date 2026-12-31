@@ -17,6 +17,13 @@ Run `spaceship --lacquer` for a clearcoat highlight over the blue hull. The hull
 transmits a fifth of its dielectric base lighting from the flat sky colour.
 The ordinary flight keeps its original opaque material.
 
+For per-draw diagnostics, configure with `-DNN3D_DRAW_TRACE=ON`, rebuild and launch
+`./build/examples/spaceship/spaceship --profile-draws`. Add `--self-test` for one short
+flight. The console reports peaks since the last report at frames 24, 120, 240 and so on.
+This keeps startup costs separate from later spikes. Each row
+identifies a view, draw, pass, program and, for scene geometry, a node and its generation.
+GPU timing needs a completed hardware query. See the [trace limits](../../src/gfx/README.md#draw-tracing).
+
 For a local browser build, activate the Emscripten SDK first.
 
 ```sh
@@ -74,6 +81,11 @@ Run `spaceship --depth-pyramid` to use the ship's opaque hull faces for
 [current-view occlusion](../../src/gfx/README.md#depth-pyramid). The hull follows
 the interpolated flight pose. Small or partially covered gates stay in the draw list.
 
+In a full build, run `spaceship --signal-colors` to mark each gate. The next marker
+turns from orange to green as you reach cruising speed. After the six transforms and
+colours are uploaded, acceleration changes just one RGB triple per frame. Add
+`--self-test` to check the upload count. The small release profile omits instances.
+
 Run `spaceship --gate-lights` to illuminate the course with 48 blue point lights, eight
 around each checkpoint. Add `--self-test` to check the flight and report how many
 candidate lights reached the exact sphere test on the last frame.
@@ -86,6 +98,10 @@ Try `spaceship --occlusion` to use the first hull triangle as an opaque occluder
 The renderer skips a colour draw only if that face hides the entire mesh bound.
 The hull is small, so most views still submit every visible object.
 
+Run `spaceship --atmosphere` to fly toward a low sun. The camera height and the sun
+direction determine the sky, direct sunlight and haze over distant gates. Add
+`--self-test` to run the scripted flight and check the rendered frame.
+
 Dragging turns the displayed hull and chase camera on the next frame, even between
 simulation steps. The 120 Hz pilot applies the drag once on its next step.
 
@@ -93,6 +109,25 @@ Flight pauses while the window is unfocused or the tab is hidden. Press the cont
 again after returning. If WebGL stops working, Spaceship waits for the browser to restore
 graphics and resumes with the same speed and gate progress. Choose **Reload game** to
 restart from the beginning if graphics do not return.
+
+Run `spaceship --commands` to reuse the course draw list while the camera and ship
+are stationary. Flight or a change of camera rebuilds it. Add `--self-test` to draw
+the opening view twice, require a command replay and run the usual flight test.
+
+Run `spaceship --specialize-materials` to let the renderer specialize the hull and
+gates for GGX with scalar material properties. Add `--self-test` to check that the
+course actually selects the specialized program and the ship remains visible.
+
+In a full build, run `spaceship --beacons` for two rows of blue markers at each gate.
+Each row uses one rail mesh, one draw per pass and no streamed instance matrices.
+The wave follows the interpolated race clock, so restarting resets the motion.
+
+Run `spaceship --calibrate` or open [the calibration view](http://127.0.0.1:8000/spaceship.html?calibrate=1)
+to try [submission calibration](../../src/gfx/README.md#optional-startup-calibration).
+It replays the first flight view and instruments before presenting them. The console
+reports the selected path, matching frames and time spent. Add `--self-test` on desktop
+to print all six paired samples per path when the run completes. This option leaves
+the flight clock and graphics quality unchanged.
 
 The [route, meshes, shader and camera cue](assets/README.md) ship beside the executable. The web build
 packs them in `spaceship.data`. Serve it alongside the HTML, JavaScript and WebAssembly files.
@@ -124,6 +159,15 @@ each is served separately with gzip level 9. Serve the HTML, JS, Wasm and data
 files together. The [compiler guide](../../tools/compilation.md) describes how to
 set up another game and how to compile individual assets.
 
+To move gate assembly from game startup to the host compiler, run
+`python3 -B tools/compile_game.py spaceship --render-plan --build build-web/baked`.
+The compiler uses the [same eight-rail recipe](gate_mesh.c) and packages the
+finished mesh once for all six checkpoints. The rail still ships for the tail.
+This removes runtime gate assembly at startup and after graphics recovery.
+It leaves the in-flight draw count unchanged. The extra mesh can outweigh the
+smaller Wasm file after gzip. Compare the two `sizes.json` reports before
+choosing the profile for your download budget.
+
 ## Preview local edits
 
 Run `./build/examples/spaceship/spaceship --preview` on desktop. While flying, edit the
@@ -147,10 +191,13 @@ at launch. The HUD then shows the active mode and the scene's pixel dimensions.
 | `--adaptive` | `?render=adaptive` | Adjust scene resolution to the measured rendering load. |
 | `--temporal` | `?render=temporal` | Accumulate subpixel samples at full resolution. |
 | `--motion-vectors` | `?render=motion-vectors` | Also follow moving opaque meshes at full resolution. |
+| `--supersample` | `?render=supersample` | Use 16 subpixel phases with rigid motion vectors. |
 | `--adaptive-temporal` | `?render=adaptive-temporal` | Enable both. |
 
 Try [both modes locally](http://127.0.0.1:8000/spaceship.html?render=adaptive-temporal).
 Press C or R to start a fresh view without blending the previous image.
+With `--supersample`, hold the camera still to see fine gate edges settle. The
+HUD displays `TAA16` and stays outside the temporal filter.
 
 The example budgets 6.94 ms for drawing, excluding the HUD and presentation. This
 does not guarantee 144 Hz gameplay. At least 24 over-budget samples in a 32-sample

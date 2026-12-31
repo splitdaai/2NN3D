@@ -86,11 +86,12 @@ The moving daylight preview still uses its own sky.
 
 ## Proxy lighting
 
-Start with one flag at a time or combine all three. In a browser use the matching query
+Start with one flag at a time or combine them. In a browser use the matching query
 parameters, for example `?baked-bounce=1&live-bounce=1&local-reflections=1`.
 
 ```sh
 ./build/examples/rover/rover --baked-bounce
+./build/examples/rover/rover --vehicle=cybertruck --probe-bounce
 ./build/examples/rover/rover --live-bounce
 ./build/examples/rover/rover --local-reflections
 ./build/examples/rover/rover --baked-bounce --live-bounce --local-reflections
@@ -102,11 +103,23 @@ sun on the crate. Local reflections start with the metal finish enabled. Orbit t
 to follow the cool highlight across the roof or use **M** to compare the matte finish.
 The lamp and crate approximations only affect lighting.
 
+With `--probe-bounce` or `?vehicle=cybertruck&probe-bounce=1`, drive towards the
+push crate. A white work light moves with the vehicle. The orange proxy for the crate
+bounces that light onto nearby meshes in the starting lane. Move the crate or drive
+away to see the reflected light change. Three of the 27 probes update per draw.
+Adding `--baked-bounce` includes the amber emitter in the same starting-lane grid.
+
 For a wet course, run `./build/examples/rover/rover --wet-track`. The terrain receives
 a blue water tint and moving ripples. The rover keeps its paint response. Lane lamps
 and scattered props start enabled. Toggle **L** to check the light on the ground and
 stones, **G** to hide ground cover, and **M** to inspect the paint under the same light.
 The preset changes presentation only. Omit the flag for the usual dry course.
+
+Run `./build/examples/rover/rover --vehicle=cybertruck --grain` or open
+`rover.html?vehicle=cybertruck&grain=1` to see fine terrain relief. Drive slowly
+and orbit the camera. The pattern stays on the ground and fades towards the horizon.
+Add `--wet-track` to see how the same relief breaks up specular highlights.
+Omit `--grain` for the original surface. The truck, course geometry and grip stay the same.
 
 ## Physical controller checks
 
@@ -269,6 +282,14 @@ back to hear the click alone. Camera switching also works without a playback dev
 
 ## Shadow filtering
 
+Build with `-DNN3D_ROVER_SHADOW_REGIONS=ON` to update only the changing part of the
+shadow map. Drive past the stationary crate with the default fixed light volume.
+The wheels and body move through the scene while static geometry outside their
+projected bounds keeps its depth. Streamed detail uses full refreshes because
+a new mesh page can reuse a GPU name. With this option the Cybertruck self-test
+draws before and after braking and reports the updated rectangle. Compare the
+saved picture against a default build with the same vehicle and display settings.
+
 Press **V** once to fit three shadow maps to the first 50 metres of the view.
 Press it again to tint the near, middle and far layers red, green and blue. Drive forward
 and watch each boundary follow the camera. A third press restores the fixed map.
@@ -306,6 +327,13 @@ The Quality preset reprojects rotations up to 0.35 pixels. Use `--planar=perform
 for 0.75 pixels or `--planar=ultra` for a fresh capture on every visible draw.
 Browser builds accept `?planar=quality`, `?planar=performance` and `?planar=ultra`.
 All three use a full-size target. Leave the option out for the ordinary course.
+
+Run `rover --vehicle=cybertruck --hybrid-reflections --wet-track` to see the panel
+trace reflections across the wet surface. In the browser, add
+`hybrid-reflections=1&wet-track=1` to the query string. The hybrid option enables
+the panel and works with any of the three refresh presets. Objects outside the
+camera view can still appear through the planar capture. Its edges fade toward the
+reflection probe or sky lighting.
 
 ## Adaptive graphics
 
@@ -499,6 +527,9 @@ counts at each tick.
 
 ## Grass preview
 
+Configure with `-DNN3D_ROVER_ROTATE_UPLOADS=ON` to exercise completion-based upload
+rotation on the grass in this preview. Stones use ordinary streaming in this mode.
+
 Press **G** to scatter grass and small stones over the course. The first press uploads
 one tuft and reuses the existing box mesh with the rock texture. Spawn and prop positions
 stay clear. Walk close to see the grass tips bend in the wind while the opaque stones stay
@@ -603,6 +634,13 @@ Try `./build/examples/rover/rover --vehicle=cybertruck --lod=predict` to prefetc
 one page while driving. The chase view uses the vehicle's velocity to look 0.4 seconds
 ahead. Pausing or switching to the free camera restores demand-only streaming.
 The detail thresholds and byte limits stay the same.
+
+On desktop add `--lookahead` to `--lod=stream` to prepare detail as you turn or
+move. The preview samples the next 125 and 250 milliseconds. A second worker can
+hold up to two decoded crate pages in 44 KiB of CPU payload, excluding temporary
+decode memory. It drops stale predictions on a camera cut. While active, camera
+lookahead takes precedence over `--lod=predict`. Only the main view and reflection
+can request uploads. The same upload and GPU limits apply.
 
 For a dedicated browser package, activate Emscripten and run
 

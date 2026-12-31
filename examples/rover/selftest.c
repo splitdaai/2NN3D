@@ -79,6 +79,12 @@ static selftest_status_t selftest_strafe(rover_t *rover);
 /* Use the shipped keys to turn right, check the four local axles and brake. */
 static selftest_status_t selftest_truck(rover_t *rover);
 
+/* Publish a changed grid within one sweep, with warm reflected light at spawn. */
+static selftest_status_t selftest_bounce(rover_t *rover, uint64_t previous);
+
+/* Draw the collider view, verify any staged work, then leave a normal frame for capture. */
+static selftest_status_t selftest_draw(rover_t *rover, uint64_t initial, bool warm);
+
 /* Check the turn, wheel rotation and steering after the scripted drive. */
 static selftest_status_t selftest_axles(rover_t *rover);
 
@@ -168,6 +174,11 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     if ((rover->indirect.live > 0 || rover->indirect.reflection > 0) &&
         rover_attach_push_proxy(rover, &rover->indirect) != ROVER_OK)
         return SELFTEST_ERR_RUN;
+    uint64_t initial = 0;
+    if (rover->bounce) {
+        SELFTEST_TRY(selftest_bounce(rover, 0));
+        initial = indirect_revision(&rover->indirect);
+    }
     SELFTEST_TRY(selftest_forward(rover));
     if (!rover->demo.host.truck) {
         SELFTEST_TRY(selftest_strafe(rover));
@@ -177,13 +188,8 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
     SELFTEST_TRY(selftest_push(rover));
     if (rover->demo.host.truck)
         SELFTEST_TRY(selftest_truck(rover));
-    if (rover_draw(rover, true) != ROVER_OK)
-        return SELFTEST_ERR_RUN;
     bool warm = rover->warm_limit_ns != 0;
-    if (warm)
-        SELFTEST_TRY(selftest_warm_detail(rover));
-    if (rover_draw(rover, false) != ROVER_OK)
-        return SELFTEST_ERR_RUN;
+    SELFTEST_TRY(selftest_draw(rover, initial, warm));
     SELFTEST_TRY(selftest_picture(rover, frame_path));
     SELFTEST_TRY(selftest_shadow_toggle(rover));
     if (rover->quality.level == QUALITY_LOW)
@@ -346,6 +352,55 @@ static selftest_status_t selftest_axles(rover_t *rover)
     return SELFTEST_OK;
 }
 
+static selftest_status_t selftest_draw(rover_t *rover, uint64_t initial, bool warm)
+{
+    assert(rover);
+    if (rover_draw(rover, true) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+    const render_shadow_history_t *history = &rover->renderer.shadow_history;
+    if (rover->demo.host.truck && history->revision && !history->cascades &&
+        !rover->demo.daylight_active) {
+        if (history->region_mask != 1)
+            return SELFTEST_ERR_RUN;
+        render_shadow_region_t r = history->regions[0];
+        fprintf(stderr, "truck shadow: %" PRId32 " x %" PRId32 " of %" PRIu32 " square\n",
+                r.right - r.left, r.top - r.bottom, history->tile_px);
+    }
+#endif
+    if (rover->bounce)
+        SELFTEST_TRY(selftest_bounce(rover, initial));
+    if (warm)
+        SELFTEST_TRY(selftest_warm_detail(rover));
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    if (rover->demo.host.hybrid_reflections &&
+        (!rover->renderer.planar.captures || !rover->renderer.planar.snapshot.framebuffer))
+        return SELFTEST_ERR_RUN;
+    return SELFTEST_OK;
+}
+
+static selftest_status_t selftest_bounce(rover_t *rover, uint64_t previous)
+{
+    for (size_t i = 0; i < INDIRECT_PROBES; ++i) {
+        if (rover_draw(rover, false) != ROVER_OK)
+            return SELFTEST_ERR_RUN;
+        if (rover->indirect.field && indirect_revision(&rover->indirect) != previous)
+            break;
+    }
+    const indirect_field_t *field = rover->indirect.field;
+    if (!field || rover->indirect.baked == 0 || indirect_revision(&rover->indirect) == previous)
+        return SELFTEST_ERR_RUN;
+    if (previous)
+        return SELFTEST_OK;
+    /* A white work lamp on the orange crate should give more red than blue. */
+    for (size_t i = 0; i < INDIRECT_COEFFICIENTS; i += INDIRECT_CHANNELS * INDIRECT_TERMS) {
+        if (field->coefficients[i] > field->coefficients[i + 2 * INDIRECT_TERMS])
+            return SELFTEST_OK;
+    }
+    return SELFTEST_ERR_RUN;
+}
+
 static selftest_status_t selftest_truck(rover_t *rover)
 {
     SELFTEST_TRY(selftest_reset(rover));
@@ -359,6 +414,11 @@ static selftest_status_t selftest_truck(rover_t *rover)
         input_end_frame(input);
     }
     SELFTEST_TRY(selftest_axles(rover));
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+    /* Prime the cache in motion so the saved frame exercises a partial refresh. */
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+#endif
     input_feed_key(input, INPUT_KEY_W, false);
     input_feed_key(input, INPUT_KEY_D, false);
     input_feed_key(input, INPUT_KEY_LSHIFT, true);

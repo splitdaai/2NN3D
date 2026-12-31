@@ -291,8 +291,14 @@ static void crowd_draw(const crowd_t *group, renderer_t *renderer,
     glActiveTexture(GL_TEXTURE0 + RENDER_UNIT_ALBEDO);
     render_bind_texture(renderer, GL_TEXTURE_2D, group->albedo.id);
     glBindVertexArray(group->vao);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_begin(renderer, RENDER_TRACE_CROWD, group->vao, NN_REF_NONE);
+#endif
     glDrawElementsInstanced(GL_TRIANGLES, group->mesh.index_count, GL_UNSIGNED_INT, NULL,
                             (GLsizei)group->count);
+#ifdef NN3D_DRAW_TRACE
+    render_trace_end(renderer);
+#endif
     glBindVertexArray(0);
     render_count_instances(renderer, group->mesh, group->count);
 }
