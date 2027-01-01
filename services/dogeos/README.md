@@ -7,7 +7,7 @@ one configured chain per game. Contract accounts are unsupported.
 
 The service owns challenges and authorizes sessions. The [shared web page](web/README.md)
 owns the SDK and wallet UI. The native adapter owns its private code and bearer token. Only
-the display code, connected account, chain and verified player ID belong in
+the display code, account, chain, verified player ID and optional cosmetic ID belong in
 [game events](../../src/dogeos/README.md).
 A local event cannot authorize protected actions. The engine and its offline fixture run
 independently of this service.
@@ -188,6 +188,75 @@ deadline for redemption. Refusal, invalid proof, browser logout, an account mism
 approval or a replacement challenge in the claiming browser all yield 403 `denied` on
 the next eligible poll before expiry. That poll consumes the denial.
 
+### Optional purchases
+
+A game can offer one non-consumable item independently of match admission.
+Leave `AUTH_SHOP_CONFIG` unset for ordinary sign-in. To enable the Trail badge,
+use [Rover's game file](../../examples/rover/dogeos.json), set `AUTH_SHOP_DATABASE` to
+a private, persistent SQLite file and set `AUTH_SHOP_CONFIG` to a separate server-only
+JSON file. Replace the placeholders with your own testnet settings before starting the service.
+
+```json
+{
+  "itemId": "trail-badge",
+  "name": "Trail badge",
+  "chainId": 6281971,
+  "rpcUrl": "https://rpc.testnet.dogeos.com/",
+  "recipient": "<merchant EVM address>",
+  "valueWei": "10000000000000000",
+  "confirmations": 3
+}
+```
+
+Use an address that accepts native DOGE with data. The sample price is 0.01 DOGE plus
+network fees. Set the price as a positive decimal string in wei. The item ID must match
+the game file and use 1–32 lowercase ASCII letters, digits or hyphens starting with a letter.
+The chain must match the game. Use a trusted HTTPS RPC for that chain. The server has
+no signing key. To also require current ownership of a specific ERC-721, add
+`"token": {"contract": "<contract address>", "tokenId": "7"}` to the private policy.
+The service reads `ownerOf` for the verified account before offering or granting the item
+and on subsequent access checks. Transferring the token suspends access without deleting
+the payment. Only the original buyer can regain access by meeting the requirement again.
+
+Keep the database outside the web root, restrict file permissions and back it up.
+Each database belongs to one game and item policy. Restarting preserves open orders,
+submitted hashes and purchases. Policy changes require an explicit migration. Never
+discard pending payments or issue a fresh database to change a price in place.
+Sign-in sessions are still process-local. Sign in again after restarting.
+
+The web verification response advertises `shopItem` when enabled. Each route below
+requires the verified web cookie, the matching Account and `itemId`. Reject extra fields.
+
+| POST route | Additional input | Effect |
+| --- | --- | --- |
+| `/auth/shop/item` | None | Check ownership and resume any pending settlement |
+| `/auth/shop/order` | None | Create or reuse a quote for the signed player |
+| `/auth/shop/claim` | `orderId`, `hash` | Record the submitted transaction and check it on the configured RPC |
+
+Responses include the account, item ID, name, action, recipient, price in `valueWei`,
+confirmation count, status and any existing `orderId`. Only `ready` can be reviewed for
+payment. The [wallet page](web/README.md#optional-purchase) shows these fields and asks for
+a separate approval. The only action is a native transfer with the 32-byte order ID as
+transaction data. Keep the wallet request and transaction hash out of gameplay.
+
+A hash alone leaves the order `pending`. The service checks chain, sender, recipient,
+amount, order data, successful receipt, transaction inclusion in the canonical block
+and the configured confirmation count including the containing block. The unique paid
+row is the grant. Identical claims return the original result. Only a confirmed revert
+of the matching transfer gives `failed`, allowing a fresh order on explicit review.
+RPC errors leave the record intact. A missing receipt can stay `pending` indefinitely.
+An unrelated confirmed transaction gives `mismatch` and leaves the same order open.
+While waiting or after a mismatch, the same signed-in player can submit a corrected
+or replacement hash for that order. Late replies for a superseded hash cannot finalize
+it. If a transfer was dropped and no replacement is available, reconcile it with the
+merchant before attempting another payment.
+
+Only `owned` authorizes use. `available` indicates no active order and `ineligible`
+indicates an unmet requirement. Desktop redemption and session checks can finish a
+previous web submission and include `itemId` only while authorized. An inconclusive
+desktop lookup hides the item and leaves sign-in usable. The HUD is display state.
+For any protected action check the entitlement again on the service.
+
 ### Match passes
 
 Set `AUTH_MATCH_KEYS` on the auth service to a JSON object mapping each match name
@@ -241,6 +310,11 @@ Route names below omit the `/auth/` prefix. Browser and desktop session routes a
 
 | HTTP | `error` | Routes | Meaning |
 | --- | --- | --- | --- |
+| 400 | `invalid_order` / `invalid_payment` | Shop | Extra fields or malformed order or transaction identifier |
+| 401 | `unauthorized` / `account_changed` | Shop | No active web session or mismatched account |
+| 404 | `unknown_item` | Shop | Item outside this game's catalog |
+| 409 | `order_conflict` | Shop | Wrong account, replaced order or a different hash on a finalized order |
+| 503 | `shop_unavailable` | Shop | Ownership or settlement could not be verified. Retry the status check |
 | 400 | `bad_cookie` | Browser | Malformed or repeated game cookie |
 | 400 | `bad_json` | All | Invalid UTF-8, JSON or non-object body |
 | 400 | `invalid_account` | `challenge` | Missing or invalid address or wrong chain |

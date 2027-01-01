@@ -2,8 +2,9 @@
 addToLibrary({
   $dogeosBinding: null,
   dogeos_web_attach__deps: ['$dogeosBinding', '$withStackSave', '$stringToUTF8OnStack',
-                            'dogeos_web_begin', 'dogeos_web_progress', 'dogeos_web_finish'],
-  dogeos_web_attach(session, playerLimit, addressLength) {
+                            'dogeos_web_begin', 'dogeos_web_progress', 'dogeos_web_finish',
+                            'dogeos_set_item'],
+  dogeos_web_attach(session, playerLimit, addressLength, itemLimit) {
     const host = Module['dogeos'];
     if (!host || dogeosBinding || typeof host.attach !== 'function' ||
         typeof host.detach !== 'function') return 0;
@@ -26,6 +27,12 @@ addToLibrary({
         signedIn(player) {
           return typeof player === 'string' && player.length <= playerLimit &&
             /^[a-zA-Z0-9_-]+$/.test(player) && progress(0, player);
+        },
+        item(value) {
+          if (dogeosBinding !== binding || typeof value !== 'string' ||
+              value.length > itemLimit || !/^[a-zA-Z0-9_-]*$/.test(value)) return false;
+          return withStackSave(() =>
+            _dogeos_set_item(session, id, stringToUTF8OnStack(value)) === 0);
         },
         finish(reason) {
           if (dogeosBinding !== binding || typeof reason !== 'string' ||

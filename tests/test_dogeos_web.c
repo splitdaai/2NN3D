@@ -66,6 +66,7 @@ int main(void)
     CHECK(dogeos_poll(&session, &event) == DOGEOS_OK);
     CHECK(event.kind == DOGEOS_SIGNED_IN && event.request == connected);
     CHECK(strcmp(event.text, "player_7") == 0);
+    CHECK(dogeos_has_item(&session, "item_1"));
     dogeos_web_deinit(&session);
     CHECK(dogeos_web_init(&session) == DOGEOS_OK);
     CHECK(test_reuse());

@@ -392,6 +392,15 @@ After **JOIN FAILED**, sign out and back in for a fresh pass. This mode demonstr
 remote match membership while driving locally. Use `--multiplayer` separately for
 the local convoy.
 
+### Optional Trail badge
+
+Enable [the game service's shop](../../services/dogeos/README.md#optional-purchases)
+to offer a cosmetic HUD badge. Review and approve it on the signed-in
+[web game page](../../services/dogeos/web/README.md#optional-purchase).
+After verification, **TRAIL BADGE** appears beside the sign-in status. Desktop checks
+the same account on login and every 30 seconds. Loss of ownership or logout hides
+the badge. It has no effect on driving or match admission.
+
 ### Offline DogeOS sign-in
 
 Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.

@@ -128,13 +128,11 @@ void desktop_run(const desktop_job_t *job)
     attempt_t attempt = {.job = job, .event.request = job->request};
     dogeos_kind_t kind = pair(&attempt);
     if (kind == DOGEOS_SIGNED_IN) {
-        attempt.event.kind = kind;
-        desktop_publish(job, &attempt.event);
         monitor(&attempt);
         kind = DOGEOS_EXPIRED;
     }
     dogeos_event_t closed = {.request = job->request, .kind = kind};
-    desktop_publish(job, &closed);
+    desktop_publish(job, &closed, "");
     if (attempt.token[0] || attempt.device[0]) {
         bool session = attempt.token[0] != 0;
         response_t end = post(&attempt, session ? "logout" : "cancel",
@@ -331,6 +329,8 @@ static dogeos_kind_t redeem(attempt_t *attempt, const response_t *response)
     if (desktop_now() >= attempt->deadline)
         return DOGEOS_EXPIRED;
     erase(attempt->device, sizeof(attempt->device));
+    attempt->event.kind = DOGEOS_SIGNED_IN;
+    desktop_publish(attempt->job, &attempt->event, field(data, "itemId"));
     return DOGEOS_SIGNED_IN;
 }
 
@@ -349,7 +349,7 @@ static dogeos_kind_t pair(attempt_t *attempt)
         return DOGEOS_FAILED;
     if (desktop_now() >= attempt->deadline)
         return DOGEOS_EXPIRED;
-    desktop_publish(attempt->job, &attempt->event);
+    desktop_publish(attempt->job, &attempt->event, "");
     uint64_t backoff = 0;
     for (;;) {
         uint64_t wait = response.retry > attempt->interval ? response.retry : attempt->interval;
@@ -411,6 +411,11 @@ static void monitor(attempt_t *attempt)
             uint64_t until = deadline(&response, SESSION_SECONDS);
             if (until < attempt->deadline)
                 attempt->deadline = until;
+        }
+        /* Keep sign-in on transient errors, but only show a freshly verified item. */
+        if (desktop_now() < attempt->deadline && (valid || transient(response.status))) {
+            const char *item = valid ? field(response.data, "itemId") : "";
+            desktop_publish(attempt->job, &attempt->event, item);
         }
         json_object_put(response.data);
         if (!valid && !transient(response.status))

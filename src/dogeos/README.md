@@ -20,6 +20,15 @@ calls, signs no messages and stores no credentials.
    `dogeos_logout`. The host must also cancel the operation or revoke the session on the
    service. Stop delivering updates before `dogeos_deinit`.
 
+## Cosmetic display
+
+After a live sign-in, the host can call `dogeos_set_item` with that request ID and
+one [service-verified item](../../services/dogeos/README.md#optional-purchases).
+Use an empty string to clear it. The host copies at most `DOGEOS_ITEM_MAX` ASCII letters,
+digits, hyphens or underscores. An update leaves the sign-in event queue unchanged.
+Call `dogeos_has_item` on the game thread to draw the cosmetic. Logout and expiry clear
+it. An offline fixture cannot receive one. The service owns purchase authorization.
+
 ## Host updates
 
 | Event | Public data | Meaning |

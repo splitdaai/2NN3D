@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 
 export async function bundle({ gameFile, script, origin, clientId, outdir, fixture = false }) {
-  const { id, name, chainId, webPath, pairPath, network } = JSON.parse(await readFile(gameFile, 'utf8'));
-  const game = { name, chainId, webPath, pairPath, network };
+  const { id, name, chainId, webPath, pairPath, network, itemId } =
+    JSON.parse(await readFile(gameFile, 'utf8'));
+  if (itemId !== undefined && (typeof itemId !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(itemId)))
+    throw new Error('Invalid optional item identifier');
+  const game = { name, chainId, webPath, pairPath, network, itemId };
   if (!clientId || !origin?.startsWith('https://') || new URL(origin).origin !== origin) {
     throw new Error('Set DOGEOS_CLIENT_ID and a canonical HTTPS AUTH_ORIGIN');
   }

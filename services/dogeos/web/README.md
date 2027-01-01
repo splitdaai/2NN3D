@@ -51,6 +51,27 @@ After signing, compare the verified address and code, then approve or deny. The 
 receives no desktop credential. The desktop redeems approval through the
 [desktop endpoints](../README.md#desktop).
 
+## Optional purchase
+
+With [the shop enabled](../README.md#optional-purchases), sign in on the game page and
+choose **Review purchase**. Check the item, transfer amount, network, recipient, order
+and confirmation requirement. Only **Approve in wallet** opens the
+[DogeOS transaction prompt](https://docs.dogeos.com/en/sdk/guides/transactions).
+Declining keeps the game session. Desktop pairing never asks for a payment. A desktop
+player can buy on the game page with the same verified account and return to driving.
+
+Before opening the wallet, the page saves an order marker scoped to the player,
+chain and item. If storage is blocked, enable it before paying. The page retries
+a submitted hash after reconnecting. If the wallet response is lost, check the wallet
+history against the displayed order ID. Paste the transaction hash into **Existing
+transaction hash** and choose **Verify existing payment**. While waiting for confirmation
+or after a mismatch, use the same field to correct a typo or provide the new hash
+after speeding up the transfer. Verification never sends money. Only clear an uncertain
+marker if you have confirmed that no payment was sent. Once a hash is recorded, the
+page does not offer another transfer while waiting or after a mismatch. If you cannot
+find a payment for this order, contact the merchant. A fresh sign-in on either target
+can finish verification without another transfer.
+
 ## Use with another game
 
 - Link `nn3d_dogeos_web` in the Emscripten build. Bind, poll and detach the
@@ -85,6 +106,8 @@ WSS admission and logout test. Tests use disposable
 loopback TLS certificates. Tests open the published SDK chooser on both pages with
 external traffic blocked. The other tests bundle a simulated wallet, use a temporary local
 signer and exercise the real service. The production command has no fixture option.
+The shop tests use a local wallet response and simulated settlement. They exercise
+approval, rejection, recovery and ownership changes without a funded account.
 
 For an optional Sandbox check, register the HTTPS origin and use its Sandbox client ID.
 For local HTTPS, add the exact origin (for example `https://localhost:8443`) under

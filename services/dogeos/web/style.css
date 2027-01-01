@@ -27,7 +27,7 @@ body {
 }
 #wallet strong { margin-right: auto; font-size: 1.25rem; }
 #wallet header span { color: #a8b3c0; font-size: .85rem; }
-#wallet header > button, #panel :is(.card, .actions) > button {
+#wallet header > button, #panel :is(.card, .actions, .shop) > button {
   border: none;
   background: #ffd16b;
   color: #281c0b;
@@ -87,8 +87,12 @@ body {
   text-transform: uppercase;
   letter-spacing: .12em;
 }
-#panel :is(.card, .actions) > button { width: 100%; margin-top: .5rem; padding: .8rem; }
-#panel .actions > .secondary { background: #303c4c; color: white; }
+#panel :is(.card, .actions, .shop) > button { width: 100%; margin-top: .5rem; padding: .8rem; }
+#panel .shop { border-block: 1px solid #394555; padding: 1rem 0; margin: 1rem 0 .5rem; }
+#panel .shop p { margin: .5rem 0; }
+#panel .shop code { font-size: .85rem; margin-bottom: .5rem; }
+#panel .shop input { font: 1rem monospace; text-transform: none; letter-spacing: normal; }
+#panel :is(.actions, .shop) > .secondary { background: #303c4c; color: white; }
 #panel .card > .back { color: #ccd5e0; background: none; padding-bottom: 0; }
 #wallet button:hover { filter: brightness(1.12); }
 #wallet button:disabled { cursor: default; opacity: .5; }

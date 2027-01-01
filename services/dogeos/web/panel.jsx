@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from 'react';
 import { Provider, useWallet } from 'wallet-adapter';
 import { createFlow } from './flow.js';
+import { Shop } from './shop.jsx';
 
 const { game } = __GAME_CONFIG__;
 const status = {
@@ -111,6 +112,7 @@ function Panel({ begin, open, setSigned }) {
       <button className="secondary" onClick={() => flow.stop('cancelled', 'Sign-in cancelled.')}>
         Cancel
       </button>}
+    {state.shop && <Shop session={state.shop} />}
     {phase === 'signed' &&
       <button className="secondary" onClick={() => flow.stop('logout', 'Signed out.')}>
         Sign out
