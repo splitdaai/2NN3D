@@ -120,6 +120,10 @@ texture_status_t ktx_read_image(ktx_image_t *out, const void *data, size_t bytes
     status = ktx_select_codec(&image, header.format, space);
     if (status != TEXTURE_OK)
         return status;
+    /* WebGL permits partial BC3 blocks in the smaller mips only. */
+    if (image.format == KTX_BC3 &&
+        (header.width < KTX_BLOCK_SIDE || header.height < KTX_BLOCK_SIDE))
+        return TEXTURE_ERR_UNSUPPORTED;
     const uint8_t *source = data;
     if (!ktx_has_layout(&header, bytes, image.format) ||
         !ktx_has_descriptor(source + header.descriptor, image.format, space) ||

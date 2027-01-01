@@ -30,6 +30,7 @@ typedef struct {
     size_t joint_count;
     bool sequential; /* The element stream is exactly 0, 1, ... index_count-1. */
     bool part_tints; /* This scene VAO supplies a constant RGB per rigid part. */
+    uint16_t vertex_revision; /* Advance on in-place edits and rebind every scene copy. */
     uint32_t split_vertices; /* Nonzero when UVs and tangents follow all positions and normals. */
     struct meshlet_set *meshlets; /* Optional bounds, shared with the GPU buffers. */
 } mesh_t;

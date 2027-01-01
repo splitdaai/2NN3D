@@ -15,7 +15,7 @@
 #define GLSL_VARIANT_PREFIX GLSL_FIXED_PREFIX GLSL_HYBRID_PREFIX
 #define GLSL_LOCAL_PREFIX "#ifndef FIXED_MATERIAL\n" \
                           "#define LOCAL_LIGHTS " GLSL_TEXT(LIGHTS_PER_DRAW) "\n#endif\n"
-#define GLSL_GENERAL_PREFIX "#define GENERAL_MATERIAL\n"
+#define GLSL_MASK_PREFIX "#define MESH_DISCARD\n"
 
 /* The renderer substitutes the queried palette capacity for the array bound.
  * Attribute locations are shared with the separate stream in mesh_gpu.c. */
@@ -50,6 +50,7 @@
 const char GLSL_MESH_VERT[] =
     GLSL_SKIN
     GLSL_REPEAT
+    "invariant gl_Position;\n"
     "in vec3 a_position;\n"
     /* Singular blended transforms have no inverse. Keep the original normal. */
     "const float SKIN_MIN_DETERMINANT = 1e-8;\n"
@@ -58,10 +59,8 @@ const char GLSL_MESH_VERT[] =
     "in vec4 a_tangent;\n"
     "uniform mat4 u_model;\n"
     "out vec3 v_world;\n"
-#ifndef NN3D_NO_INSTANCES
     /* INSTANCE_SCALE carries (unit scale, RGB) on an assembled scene mesh. */
     "layout(location=7) in vec4 a_part;\n"
-#endif
     "flat out vec3 v_tint;\n"
     "out vec4 v_tangent;\n"
     "uniform mat4 u_mvp;\n"
@@ -88,11 +87,7 @@ const char GLSL_MESH_VERT[] =
     "    v_shadow = (u_shadow_clip * position).xyz * 0.5 + 0.5;\n"
     "    v_normal = u_normal * normal;\n"
     "    v_world = (u_model * position).xyz;\n"
-#ifdef NN3D_NO_INSTANCES
-    "    v_tint = vec3(1.0);\n"
-#else
     "    v_tint = a_part.yzw;\n"
-#endif
     "    mat3 model = mat3(u_model) * tangent_basis;\n"
     "    float handedness = a_tangent.w * sign(determinant(model));\n"
     "    v_tangent = vec4(model * a_tangent.xyz, handedness);\n"
@@ -119,7 +114,7 @@ const char GLSL_DAY_FRAG[] =
 const char GLSL_LAMBERT_FRAG[] =
     GLSL_VARIANT_PREFIX
     GLSL_LOCAL_PREFIX
-    GLSL_GENERAL_PREFIX
+    GLSL_MASK_PREFIX
     "#ifdef LOCAL_LIGHTS\n"
     "const int rows = " GLSL_TEXT(GLSL_VECTORS_PER_LIGHT) ";\n"
     "const float minDistance = " GLSL_TEXT(LIGHT_MIN_DISTANCE_M) ";\n"
@@ -350,11 +345,7 @@ const char GLSL_LAMBERT_FRAG[] =
     "{\n"
     "    if (u_reflection_strength == 0.0) return fallback;\n"
     "    float face_size = float(textureSize(u_reflection_probe, 0).x);\n"
-    "#ifdef GENERAL_MATERIAL\n"
     "    float lod = rough * (u_ibl_level > 0.0 ? u_ibl_level : floor(log2(face_size)));\n"
-    "#else\n"
-    "    float lod = rough * floor(log2(face_size));\n"
-    "#endif\n"
     "    vec3 probe = textureLod(u_reflection_probe, direction, lod).rgb;\n"
     "    return mix(fallback, probe * u_reflection_intensity, u_reflection_strength);\n"
     "}\n"
@@ -464,14 +455,12 @@ const char GLSL_LAMBERT_FRAG[] =
     "    float vh = clamp(dot(v, h), 0.0, 1.0);\n"
     "    vec3 f = s.f0 + (1.0 - s.f0) * pow(1.0 - vh, 5.0);\n"
     "    vec3 brdf = (1.0 - f) * s.diffuse / PI + ggx_lobe(a2, nh, nv, nl) * f;\n"
-    "#ifdef GENERAL_MATERIAL\n"
     "    if (u_finish.y > 0.0) {\n"
     "        float rough = max(u_finish.z, MIN_ROUGHNESS);\n"
     "        float alpha = rough * rough;\n"
     "        vec3 coat = vec3(ggx_lobe(alpha * alpha, nh, nv, nl));\n"
     "        brdf = mix(brdf, coat, coat_weight(vh));\n"
     "    }\n"
-    "#endif\n"
     "    return energy * (PI * nl * weight) * brdf;\n"
     "}\n"
     "#ifdef LOCAL_LIGHTS\n"
@@ -562,7 +551,6 @@ const char GLSL_LAMBERT_FRAG[] =
     "            specular = traced_reflection(specular, reflect(-surface.v, normal),\n"
     "                                         travel, rough);\n"
     "        vec3 reflectance = surface.f0;\n"
-    "#ifdef GENERAL_MATERIAL\n"
     "        if (u_ibl_level > 0.0) {\n"
     "            float nv = clamp(dot(normal, surface.v), 0.0, 1.0);\n"
     "            vec2 ab = textureLod(u_ibl_response, vec2(nv, rough), 0.0).rg;\n"
@@ -576,11 +564,9 @@ const char GLSL_LAMBERT_FRAG[] =
     "            vec3 through = transmission_light(surface.v, normal, rough, travel);\n"
     "            indirect = mix(indirect, surface.diffuse * through, u_finish.w);\n"
     "        }\n"
-    "#endif\n"
     "        lit = (indirect + reflectance * specular) * occlusion;\n"
     "        lit *= u_weights.y;\n"
     "        lit += material_emission();\n"
-    "#ifdef GENERAL_MATERIAL\n"
     "        if (u_finish.y > 0.0) {\n"
     "            float nv = clamp(dot(surface.v, normal), 0.0, 1.0);\n"
     "            float r = max(u_finish.z, MIN_ROUGHNESS);\n"
@@ -588,14 +574,13 @@ const char GLSL_LAMBERT_FRAG[] =
     "            lit = mix(lit, coat * (u_weights.y * occlusion), coat_weight(nv));\n"
     "        }\n"
     "        surface.diffuse *= 1.0 - u_finish.w;\n"
-    "#endif\n"
     "        lit += direct_light(surface, normal, -travel, sun, shadow);\n"
     "    } else {\n"
     "        float ndotl = max(dot(normal, -travel), 0.0) * shadow;\n"
     "        lit = base * (diffuse_light * u_weights.y + sun * ndotl);\n"
     "    }\n"
     /* Sample all maps before a cutout discards neighbours needed for mip derivatives. */
-    "#ifdef GENERAL_MATERIAL\n"
+    "#ifdef MESH_DISCARD\n"
     "    if (dot(vec4(v_world, 1.0), u_clip_plane) < 0.0) discard;\n"
     "    if (texel.a < u_cutoff) discard;\n"
     "#endif\n"
@@ -659,10 +644,11 @@ const char *const GLSL_HYBRID_FRAG = GLSL_LAMBERT_FRAG + (sizeof(GLSL_FIXED_PREF
 const char *const GLSL_LOCAL_FRAG = GLSL_LAMBERT_FRAG + (sizeof(GLSL_VARIANT_PREFIX) - 1);
 const char *const GLSL_MESH_FRAG =
     GLSL_LAMBERT_FRAG + (sizeof(GLSL_VARIANT_PREFIX GLSL_LOCAL_PREFIX) - 1);
-/* Opaque views without extra layers omit those branches and both discards,
+
+/* Share all lighting math. An opaque, unclipped view can also omit both discards,
  * allowing the GPU to reject hidden samples before shading them. */
 const char *const GLSL_OPAQUE_FRAG =
-    GLSL_LAMBERT_FRAG + (sizeof(GLSL_VARIANT_PREFIX GLSL_LOCAL_PREFIX GLSL_GENERAL_PREFIX) - 1);
+    GLSL_LAMBERT_FRAG + (sizeof(GLSL_VARIANT_PREFIX GLSL_LOCAL_PREFIX GLSL_MASK_PREFIX) - 1);
 
 const char GLSL_SKY_VERT[] =
     "in vec3 a_position;\n"

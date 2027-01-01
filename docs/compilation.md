@@ -33,6 +33,46 @@ The lossless compression applies to stored buffers. GPU storage uses the same
 formats as the original loaders. Tiny OBJ files and already compressed textures
 can be smaller in their source formats. Compare complete package sizes.
 
+## KTX2 textures
+
+Use the [Khronos KTX tools](https://github.com/KhronosGroup/KTX-Software/releases/tag/v4.4.2)
+on the asset builder. With version 4.4.2 on PATH, compile an 8-bit PNG or a previously
+encoded Basis Universal KTX2 to a new file. Use `--ktx /path/to/ktx` for a local tool.
+
+```sh
+python3 -B tools/compile_ktx.py --target lossless albedo.png albedo.ktx2
+python3 -B tools/compile_ktx.py --target bc3 albedo.png desktop.ktx2
+python3 -B tools/compile_ktx.py --target astc --space linear normal.png mobile.ktx2
+python3 -B tools/compile_ktx.py --target etc-rgba source-basis.ktx2 web.ktx2
+```
+
+- `lossless` packs RGBA8 with zlib, verifies the checksum at load and uses the same
+  hardware mip generation as an ordinary 2D upload. Choose it for exact 8-bit images.
+  The decoded GPU allocation is unchanged. A small PNG may already be smaller.
+- The other targets encode PNGs through UASTC by default. `--encode basis-lz` selects
+  ETC1S. Existing Basis inputs must supply bottom-left orientation, straight alpha,
+  BT.709 primaries and all mip levels. The offline step transcodes to BC3, ASTC 4×4
+  or ETC2 RGBA. WebGL requires both sides of a BC3 base level to be at least four
+  pixels. Smaller mip levels are fine. Each 4×4 block takes 16 bytes versus 64 for
+  RGBA8. These codecs are lossy. Check representative frames and the total download
+  before enabling a variant.
+- PNGs default to sRGB. Use `--space linear` for numeric channels. The option assigns
+  the encoding, so the input pixels must already use it. Basis inputs keep their encoding.
+
+Pass a generated file and optional original image to `texture_load_ktx2`, or pass a
+borrowed byte span to `texture_load_ktx2_memory` from [texture.h](../include/nn3d/texture.h).
+For example, `texture_load_ktx2(&surface, "desktop.ktx2", "albedo.png", TEXTURE_SRGB)`.
+The file loader tries the original if the file is missing or the format, transfer function
+or device is unsupported. Check the returned status. Release a successful upload with
+`texture_deinit`. Block data goes directly to the device without an RGBA copy.
+No Basis library is required at runtime.
+
+This path accepts the builder's single-image 2D subset on little-endian hosts, up to
+4096 pixels per axis and 24 MiB per file. Block dimensions must be powers of two in
+pixels. Row order must be bottom-first. Custom metadata, arrays, cubemaps, runtime
+Basis transcoding and KTX2 embedded in glTF are outside this loader. Only ship
+assets from a trusted build. See the [Rover example](../examples/rover/README.md#ktx2-rock-texture).
+
 ## Per-game release profiles
 
 The [Spaceship example](../examples/spaceship/README.md#compact-web-release)
@@ -86,44 +126,6 @@ feature selection to the game author so data-driven features remain predictable.
 Both CMake options default to on. To disable either when embedding the engine,
 turn off `NN3D_BUILD_TESTS` and `NN3D_BUILD_EXAMPLES` for the library build.
 The full tests and examples require both modules.
-
-## KTX2 textures
-
-Use the [Khronos KTX tools](https://github.com/KhronosGroup/KTX-Software/releases/tag/v4.4.2)
-on the asset builder. With version 4.4.2 on PATH, compile an 8-bit PNG or a previously
-encoded Basis Universal KTX2 to a new file. Use `--ktx /path/to/ktx` for a local tool.
-
-```sh
-python3 -B tools/compile_ktx.py --target lossless albedo.png albedo.ktx2
-python3 -B tools/compile_ktx.py --target bc3 albedo.png desktop.ktx2
-python3 -B tools/compile_ktx.py --target astc --space linear normal.png mobile.ktx2
-python3 -B tools/compile_ktx.py --target etc-rgba source-basis.ktx2 web.ktx2
-```
-
-- `lossless` packs RGBA8 with zlib, verifies the checksum at load and uses the same
-  hardware mip generation as an ordinary 2D upload. Choose it for exact 8-bit images.
-  The decoded GPU allocation is unchanged. A small PNG may already be smaller.
-- The other targets encode PNGs through UASTC by default. `--encode basis-lz` selects
-  ETC1S. Existing Basis inputs must supply bottom-left orientation, straight alpha,
-  BT.709 primaries and all mip levels. The offline step transcodes to BC3, ASTC 4×4
-  or ETC2 RGBA. Each 4×4 block takes 16 bytes versus 64 for RGBA8. These codecs are
-  lossy. Check representative frames and the total download before enabling a variant.
-- PNGs default to sRGB. Use `--space linear` for numeric channels. The option assigns
-  the encoding, so the input pixels must already use it. Basis inputs keep their encoding.
-
-Pass a generated file and optional original image to `texture_load_ktx2`, or pass a
-borrowed byte span to `texture_load_ktx2_memory` from [texture.h](../include/nn3d/texture.h).
-For example, `texture_load_ktx2(&surface, "desktop.ktx2", "albedo.png", TEXTURE_SRGB)`.
-The file loader tries the original if the file is missing or the format, transfer function
-or device is unsupported. Check the returned status. Release a successful upload with
-`texture_deinit`. Block data goes directly to the device without an RGBA copy.
-No Basis library is required at runtime.
-
-This path accepts the builder's single-image 2D subset on little-endian hosts, up to
-4096 pixels per axis and 24 MiB per file. Block dimensions must be powers of two in
-pixels. Row order must be bottom-first. Custom metadata, arrays, cubemaps, runtime
-Basis transcoding and KTX2 embedded in glTF are outside this loader. Only ship
-assets from a trusted build. See the [Rover example](../examples/rover/README.md#ktx2-rock-texture).
 
 ## Precompute static geometry
 

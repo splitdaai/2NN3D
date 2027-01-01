@@ -34,8 +34,8 @@ bool desktop_wait(const desktop_job_t *job, uint64_t deadline);
 /* Worker callback. True after the client's shared shutdown grace period. */
 bool desktop_should_abort(void *context);
 
-/* Replace undelivered progress for this job. Only public data crosses to the game. */
-void desktop_publish(const desktop_job_t *job, const dogeos_event_t *event);
+/* Coalesce public progress and optional display item for one job. Copy before returning. */
+void desktop_publish(const desktop_job_t *job, const dogeos_event_t *event, const char *item);
 
 /* Private one-shot transfer between the signed-in worker and the WSS client. */
 typedef struct {

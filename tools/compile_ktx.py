@@ -7,7 +7,7 @@ from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 
 
-def check_image(ktx, path):
+def check_image(ktx, path, target):
     if path.stat().st_size > 24 * 1024 * 1024:
         raise ValueError("image exceeds the 24 MiB file limit")
     info = json.loads(check_output([ktx, "info", "--format", "json", path]))
@@ -17,6 +17,8 @@ def check_image(ktx, path):
         raise ValueError("expected a single 2D image")
     if not all(0 < side <= 4096 for side in sizes):
         raise ValueError("dimensions must be in [1, 4096]")
+    if target == "bc3" and min(sizes) < 4:
+        raise ValueError("WebGL needs at least four pixels on each side of a BC3 base level")
     lossless = header["supercompressionScheme"] == "KTX_SS_ZLIB"
     if not lossless and not all(not side & (side - 1) for side in sizes):
         raise ValueError("each dimension must be a power of two up to 4096")
@@ -52,12 +54,12 @@ def compile_ktx(ktx, source, target, *, space="srgb", encode="uastc"):
             raise ValueError("lossless conversion requires an original PNG")
         else:
             basis = source
-        check_image(ktx, basis)
+        check_image(ktx, basis, target)
         if target == "lossless":
             return basis.read_bytes()
         result = Path(folder) / "blocks.ktx2"
         run([ktx, "transcode", "--testrun", "--target", target, basis, result], check=True)
-        check_image(ktx, result)
+        check_image(ktx, result, target)
         return result.read_bytes()
 
 

@@ -48,6 +48,32 @@ static const char GPU_GRAYSCALE[] =
     "    color = vec4(vec3(dot(rgb, vec3(0.2126, 0.7152, 0.0722))), 1.0);\n"
     "}\n";
 
+static const char GPU_SHADER_VERTEX[] =
+    "out vec2 v_uv;\n"
+    "void main() { v_uv = vec2(0.0); gl_Position = vec4(1.0); }\n";
+
+typedef struct {
+    const char *fragment;
+    shader_status_t expected;
+} gpu_shader_case_t;
+
+/* Reuse the same job for a good link immediately after each failure. */
+static const gpu_shader_case_t GPU_SHADER_CASES[] = {
+    {.fragment = "out vec4 color; void main() { color = ; }", .expected = SHADER_ERR_COMPILE},
+    {.fragment = GPU_GRAYSCALE, .expected = SHADER_OK},
+    {.fragment = "in vec3 v_uv; out vec4 color; void main() { color = vec4(v_uv, 1.0); }",
+     .expected = SHADER_ERR_LINK},
+    {.fragment = GPU_GRAYSCALE, .expected = SHADER_OK}
+};
+enum { GPU_SHADER_CASE_COUNT = sizeof(GPU_SHADER_CASES) / sizeof(GPU_SHADER_CASES[0]) };
+
+/* Advance one synchronous/deferred pair on the borrowed fixture. Reject unexpected results. */
+static gpu_status_t gpu_check_shader_case(game_t *game);
+
+/* Check all handles before releasing any linked output. The caller retains the borrowed post. */
+static gpu_status_t gpu_check_shader_result(render_post_t *post, shader_status_t status,
+                                            shader_status_t expected);
+
 /* Verify occupied storage, cancellation and reuse on a live fixture. */
 static gpu_status_t gpu_start_post_job(game_t *game);
 
@@ -135,7 +161,9 @@ gpu_status_t gpu_check_post_job(game_t *game)
     if (game->shader_frames >= GPU_SHADER_FRAME_LIMIT)
         return GPU_ERR_RUN;
     game->shader_frames++;
-    if (game->shader_frames == 1)
+    if (game->shader_case < GPU_SHADER_CASE_COUNT)
+        return gpu_check_shader_case(game);
+    if (!game->queued_post.pending.program)
         return gpu_start_post_job(game);
 
     render_post_t *queued = &game->queued_post;
@@ -418,10 +446,54 @@ static gpu_status_t gpu_place_camera(game_t *game)
     return GPU_OK;
 }
 
+static gpu_status_t gpu_check_shader_case(game_t *game)
+{
+    assert(game);
+    assert(game->shader_case < GPU_SHADER_CASE_COUNT);
+    const gpu_shader_case_t *test = &GPU_SHADER_CASES[game->shader_case];
+    render_post_t *queued = &game->queued_post;
+    shader_job_t *job = &queued->pending;
+    shader_t *out = &queued->shader;
+    if (!job->program) {
+        shader_status_t built = shader_build(out, GPU_SHADER_VERTEX, test->fragment);
+        gpu_status_t check = gpu_check_shader_result(queued, built, test->expected);
+        if (check != GPU_OK)
+            return check;
+        shader_status_t submitted = shader_job_submit(job, GPU_SHADER_VERTEX, test->fragment);
+        return submitted == SHADER_OK && job->program ? GPU_OK : GPU_ERR_RENDER;
+    }
+    shader_status_t status = shader_job_poll(job, out);
+    if (status == SHADER_PENDING)
+        return job->program && !out->program ? GPU_OK : GPU_ERR_RENDER;
+    gpu_status_t check = gpu_check_shader_result(queued, status, test->expected);
+    if (check != GPU_OK)
+        return check;
+    ++game->shader_case;
+    return GPU_OK;
+}
+
+static gpu_status_t gpu_check_shader_result(render_post_t *post, shader_status_t status,
+                                            shader_status_t expected)
+{
+    assert(post);
+    assert(expected != SHADER_PENDING);
+    const shader_job_t *job = &post->pending;
+    bool empty = !job->program && !job->vertex && !job->fragment && !job->parallel;
+    bool live = post->shader.program != 0;
+    bool clean = render_device_is_ok();
+    if (status != expected || !empty || live != (expected == SHADER_OK) || !clean) {
+        fprintf(stderr, "FAIL shader status %d, expected %d, job empty %d, output %d, GL %d\n",
+                status, expected, empty, live, clean);
+        return GPU_ERR_RENDER;
+    }
+    shader_deinit(&post->shader);
+    return GPU_OK;
+}
+
 static gpu_status_t gpu_start_post_job(game_t *game)
 {
     assert(game && render_post_is_live(&game->post));
-    assert(game->shader_frames == 1);
+    assert(game->shader_case == GPU_SHADER_CASE_COUNT);
     render_post_t *queued = &game->queued_post;
     if (render_post_submit(&game->post, GPU_GRAYSCALE) != RENDER_ERR_ARG ||
         render_post_submit(queued, GPU_GRAYSCALE) != RENDER_OK ||

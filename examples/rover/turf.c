@@ -115,7 +115,8 @@ turf_status_t turf_create(turf_t **out, const demo_t *demo)
         turf_destroy(turf);
         return TURF_ERR_ARG;
     }
-    turf_cache_instances(turf);
+    if (!turf->batches[TURF_GRASS].rotate_uploads)
+        turf_cache_instances(turf);
     *out = turf;
     return TURF_OK;
 }
@@ -263,8 +264,6 @@ static void turf_bind_materials(turf_t *turf, const demo_t *demo)
 static void turf_cache_instances(turf_t *turf)
 {
     assert(turf && turf->items);
-    if (turf->batches[TURF_GRASS].rotate_uploads)
-        return;
     for (size_t i = 0; i < TURF_KINDS; ++i) {
         render_batch_t *batch = &turf->batches[i];
         if (batch->count) {

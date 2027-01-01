@@ -1,4 +1,5 @@
 /* Stream differently tinted meshes into one rigid draw, retaining no CPU vertices. */
+#include <assert.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +44,18 @@ render_status_t render_parts_init(render_parts_t *parts, size_t vertices, size_t
     }
     parts->capacity = vertices;
     return RENDER_OK;
+}
+
+bool render_positions_valid(const mesh_cpu_t *source)
+{
+    assert(source && source->vertices);
+    for (size_t i = 0; i < source->vertex_count; i++) {
+        const mesh_vertex_t *v = &source->vertices[i];
+        float squared = v->px * v->px + v->py * v->py + v->pz * v->pz;
+        if (!isfinite(squared))
+            return false;
+    }
+    return true;
 }
 
 render_status_t render_parts_append(render_parts_t *parts, const mesh_cpu_t *mesh, vec3_t tint)
@@ -98,6 +111,7 @@ render_status_t render_parts_drawable(render_parts_t *parts, mesh_t *out)
     return RENDER_OK;
 }
 
+#ifndef NN3D_NO_INSTANCES
 render_status_t render_parts_finish(render_parts_t *parts, render_resident_t *out,
                                     const instance_t *root)
 {
@@ -126,6 +140,7 @@ render_status_t render_parts_finish(render_parts_t *parts, render_resident_t *ou
     *parts = (render_parts_t){0};
     return RENDER_OK;
 }
+#endif
 
 void render_parts_deinit(render_parts_t *parts)
 {

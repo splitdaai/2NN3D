@@ -24,6 +24,9 @@ static bool jet_depth(game_t *game, particle_gpu_t *system, render_pass_t pass);
 /* Check a moving jet at known phases, including a complete period of rewind. */
 static bool jet_motion(game_t *game, particle_gpu_t *system, render_pass_t pass);
 
+/* Check the borrowed fixture's jet appears only in the main view. Fail on draw or pixel errors. */
+static bool jet_mirror(game_t *game, particle_gpu_t *system, render_pass_t pass, size_t surface);
+
 gpu_status_t gpu_check_particles(game_t *game)
 {
     assert(game);
@@ -40,7 +43,8 @@ gpu_status_t gpu_check_particles(game_t *game)
             .width_px = GPU_WIDTH, .height_px = GPU_HEIGHT,
             .env = {.exposure = 1, .tone = RENDER_TONE_NONE, .light_dir = {0, -1, 0}}
         };
-        if (!jet_depth(game, system, pass) || !jet_motion(game, system, pass))
+        if (!jet_depth(game, system, pass) || !jet_motion(game, system, pass) ||
+            !jet_mirror(game, system, pass, quad->surface))
             status = GPU_ERR_PICTURE;
     }
     particle_gpu_destroy(system);
@@ -129,4 +133,32 @@ static bool jet_motion(game_t *game, particle_gpu_t *system, render_pass_t pass)
     return particle_gpu_set(system, &jet, 1) == PARTICLE_GPU_OK &&
            gpu_read_pass(renderer, &game->candidate, &pass) == GPU_OK &&
            !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+}
+
+static bool jet_mirror(game_t *game, particle_gpu_t *system, render_pass_t pass, size_t surface)
+{
+    assert(game && system);
+    assert(pass.scene && pass.particles == system);
+    planar_surface_t mirror = {
+        .point = {0, 0, -3}, .normal = {0, 0, 1}, .strength = 1, .preset = PLANAR_ULTRA
+    };
+    if (scene_capture_ref(pass.scene, &mirror.node, surface) != SCENE_OK)
+        return false;
+    pass.planar = &mirror;
+    pass.env.clear_color = vec_make(0, 0, 1);
+    particle_jet_t jet = {
+        .world = mat_translate(vec_make(0.5f, 0, -2)), .radiance = {2, 0, 0},
+        .radius_m = 0.1f, .count = 1, .lifetime_s = 1
+    };
+    renderer_t *renderer = &game->renderer;
+    uint64_t captures = renderer->planar.captures;
+    if (particle_gpu_set(system, &jet, 1) != PARTICLE_GPU_OK ||
+        gpu_read_pass(renderer, &game->candidate, &pass) != GPU_OK)
+        return false;
+    /* At 2 m the jet is 46 px right of centre. Its image at 4 m would be 23 px right.
+     * Count submissions too because reversed winding can cull a billboard in the capture. */
+    const uint8_t *reflected = game->candidate.pixels[JET_CENTER + 23];
+    return renderer->planar.captures == captures + 1 && renderer->stats.instances_drawn == 1 &&
+           game->candidate.pixels[JET_CENTER + 46][0] >= JET_HOT &&
+           reflected[2] >= JET_HOT && reflected[0] <= JET_COLD;
 }

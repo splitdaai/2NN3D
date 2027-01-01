@@ -7,8 +7,8 @@
 #include <emscripten/html5_webgl.h>
 #endif
 
-#include "nn3d/host.h"
 #include "../meshlets.h"
+#include "nn3d/host.h"
 #include "render_metrics.h"
 #include "render_units.h"
 
@@ -23,9 +23,9 @@ enum { RENDER_TRIANGLE_INDICES = 3, RENDER_ROW_STEP = 14, RENDER_ROW_SWING = 15 
 #define RENDER_COUNTER_BITS GL_QUERY_COUNTER_BITS
 #endif
 
-/* Submit a bound index range, with one timer per draw and a byte offset into the mesh. */
-static void render_submit_range(renderer_t *renderer, const render_bindings_t *bindings,
-                                mesh_t mesh, uintptr_t offset);
+/* Submit a whole bound mesh or one visible range, with its byte offset in the index buffer. */
+static void render_submit_indices(renderer_t *renderer, const render_bindings_t *bindings,
+                                  mesh_t mesh, uintptr_t offset);
 
 /* Bind changes to the active surface. All arguments refer to live resources. */
 static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
@@ -55,11 +55,22 @@ static void render_timer_reset_all(renderer_t *renderer);
 static void render_timer_reset(render_timer_t *timer);
 #endif
 
+#ifdef NN3D_DRAW_TRACE
+void render_bind_trace(render_bindings_t *bindings, const scene_t *scene, size_t slot,
+                       render_trace_kind_t kind)
+{
+    assert(bindings && scene && slot < scene->count);
+    const scene_node_t *node = &scene->nodes[slot];
+    bindings->kind = kind;
+    bindings->node = (nn_ref_t){.slot = slot, .generation = node->generation};
+}
+#endif
+
 void render_submit_color(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
                          render_surface_t surface)
 {
     assert(renderer && bindings && surface.clip);
-    /* A row has multiple transforms, so its base meshlet bounds are insufficient. */
+    /* A procedural row can displace visible copies beyond the source mesh bounds. */
     if (!mesh.meshlets || (bindings->repeat && bindings->repeat->count)) {
         render_submit(renderer, bindings, mesh, surface.texture);
         return;
@@ -73,7 +84,7 @@ void render_submit_color(renderer_t *renderer, render_bindings_t *bindings, mesh
         assert(range.end > range.first && range.end <= (uint32_t)INT32_MAX);
         mesh.index_count = (int32_t)(range.end - range.first);
         uintptr_t offset = (uintptr_t)range.first * sizeof(uint32_t);
-        render_submit_range(renderer, bindings, mesh, offset);
+        render_submit_indices(renderer, bindings, mesh, offset);
     }
 }
 
@@ -81,36 +92,41 @@ void render_submit(renderer_t *renderer, render_bindings_t *bindings, mesh_t mes
                    texture_t texture)
 {
     render_bind_mesh(renderer, bindings, mesh, texture);
-    render_submit_range(renderer, bindings, mesh, 0);
+#ifndef NN3D_NO_INSTANCES
+    if (bindings->repeat && bindings->repeat->count) {
+#ifdef NN3D_DRAW_TRACE
+        render_trace_begin(renderer, bindings->kind, mesh.vao, bindings->node);
+#endif
+        render_submit_row(renderer, mesh, bindings->repeat, bindings->time_s);
+#ifdef NN3D_DRAW_TRACE
+        render_trace_end(renderer);
+#endif
+        return;
+    }
+#endif
+    render_submit_indices(renderer, bindings, mesh, 0);
 }
 
-static void render_submit_range(renderer_t *renderer, const render_bindings_t *bindings,
-                                mesh_t mesh, uintptr_t offset)
+static void render_submit_indices(renderer_t *renderer, const render_bindings_t *bindings,
+                                  mesh_t mesh, uintptr_t offset)
 {
-    assert(renderer && bindings && mesh_is_live(mesh));
+    assert(renderer && bindings && bindings->vao == mesh.vao);
 #ifdef NN3D_DRAW_TRACE
     render_trace_begin(renderer, bindings->kind, mesh.vao, bindings->node);
-#endif
-#ifdef NN3D_NO_INSTANCES
-    (void)bindings;
 #else
-    if (bindings->repeat && bindings->repeat->count) {
-        render_submit_row(renderer, mesh, bindings->repeat, bindings->time_s);
-    } else
+    (void)bindings;
 #endif
-    {
-        GLsizei count = (GLsizei)mesh.index_count;
-        if (renderer->submission == CALIBRATION_SINGLE_INSTANCE) {
-            glDrawElementsInstanced(GL_TRIANGLES, count, GL_UNSIGNED_INT, (void *)offset, 1);
-            renderer->submission_used = true;
-        } else {
-            glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, (void *)offset);
-        }
-        render_count_mesh(renderer, mesh);
+    GLsizei count = (GLsizei)mesh.index_count;
+    if (renderer->submission == CALIBRATION_SINGLE_INSTANCE) {
+        glDrawElementsInstanced(GL_TRIANGLES, count, GL_UNSIGNED_INT, (void *)offset, 1);
+        renderer->submission_used = true;
+    } else {
+        glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, (void *)offset);
     }
 #ifdef NN3D_DRAW_TRACE
     render_trace_end(renderer);
 #endif
+    render_count_mesh(renderer, mesh);
 }
 
 static void render_bind_mesh(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,

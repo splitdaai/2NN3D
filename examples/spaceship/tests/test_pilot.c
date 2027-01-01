@@ -4,6 +4,9 @@
 
 #include "view.h"
 
+/* Ensure command, step, gate and presentation failures remain distinguishable. */
+static bool test_failures(void);
+
 /* Feed just one physical axis at a time, including both possible brake triggers. */
 static bool test_pad(void);
 
@@ -29,7 +32,7 @@ static bool test_reset(spaceship_view_t *view, spaceship_course_t *course);
 int main(void)
 {
     if (!test_pad() || !test_drag() || !test_preview() || !test_display(75) ||
-        !test_display(144) || !test_distant_flight())
+        !test_display(144) || !test_distant_flight() || !test_failures())
         return 1;
     flight_t flight;
     timestep_t clock;
@@ -51,10 +54,10 @@ int main(void)
     for (size_t frame = 0; frame < 120; ++frame) {
         size_t steps = 0;
         float frame_s = SHIP_CLOCK.step_s / 2;
-        if (!spaceship_latch(&flight, &input, frame_s) ||
+        if (spaceship_latch(&flight, &input, frame_s) != PILOT_OK ||
             timestep_advance(&clock, &steps, frame_s) != TIMESTEP_OK || steps != frame % 2)
             return 1;
-        if (steps && !spaceship_tick(&pilot, &flight, &course, SHIP_CLOCK.step_s))
+        if (steps && spaceship_tick(&pilot, &flight, &course, SHIP_CLOCK.step_s) != PILOT_OK)
             return 1;
         input_end_frame(&input);
     }
@@ -65,6 +68,28 @@ int main(void)
         return 1;
     input_feed_pad_button(&input, INPUT_PAD_EAST, true);
     return input_is_pressed(&input, SHIP_RESET) && !input_is_pressed(&input, SHIP_CAMERA) ? 0 : 1;
+}
+
+static bool test_failures(void)
+{
+    static spaceship_view_t view;
+    spaceship_course_t course = {0};
+    spaceship_pilot_t pilot = {0};
+    spaceship_pilot_reset(&pilot);
+    flight_command_t invalid = {.throttle = NAN};
+    flight_command_t idle = {0};
+    const gate_course_t *gates = &course.route.course;
+    if (spaceship_replay(&pilot, invalid, gates, SHIP_CLOCK.step_s) != PILOT_ERR_COMMAND ||
+        spaceship_replay(&pilot, idle, gates, -1) != PILOT_ERR_STEP ||
+        spaceship_replay(&pilot, idle, gates, SHIP_CLOCK.step_s) != PILOT_ERR_GATES)
+        return false;
+    if (!test_place(&view, &course))
+        return false;
+    course.bands[0] = NN_NONE;
+    if (spaceship_view_snap(&view, &course, &pilot) != VIEW_ERR_BAND)
+        return false;
+    course.ship = NN_NONE;
+    return spaceship_view_snap(&view, &course, &pilot) == VIEW_ERR_HULL;
 }
 
 static bool test_pad(void)
@@ -88,7 +113,7 @@ static bool test_pad(void)
         input_clear_pad(&input);
         flight_reset(&flight);
         input_feed_pad_axis(&input, cases[i].axis, cases[i].value);
-        if (!spaceship_latch(&flight, &input, SHIP_CLOCK.step_s))
+        if (spaceship_latch(&flight, &input, SHIP_CLOCK.step_s) != PILOT_OK)
             return false;
         flight_command_t expected = cases[i].expected;
         flight_command_t actual = flight.command;
@@ -113,7 +138,7 @@ static bool test_drag(void)
             input_feed_button(&input, button, true);
         input_feed_motion(&input, (input_motion_t){.delta_x = 10});
         bool drag = button == 1 || button == 3;
-        if (!spaceship_latch(&flight, &input, SHIP_CLOCK.step_s) ||
+        if (spaceship_latch(&flight, &input, SHIP_CLOCK.step_s) != PILOT_OK ||
             (drag ? flight.command.look_yaw_rad >= 0 : flight.command.look_yaw_rad != 0) ||
             flight_step(&flight, NULL, SHIP_CLOCK.step_s) != FLIGHT_OK ||
             (drag ? flight.state.roll_rad >= 0 : flight.state.roll_rad != 0)) {
@@ -130,7 +155,8 @@ static bool test_place(spaceship_view_t *view, spaceship_course_t *course)
     course->route.course = (gate_course_t){
         .gates = course->route.records, .capacity = 1, .count = 1, .radius_m = 9
     };
-    if (!spaceship_view_init(view) || windsock_init(&course->wind, &SHIP_CLOTH) != WINDSOCK_OK ||
+    if (spaceship_view_init(view) != VIEW_OK ||
+        windsock_init(&course->wind, &SHIP_CLOTH) != WINDSOCK_OK ||
         scene_add(&view->scene, &course->ship, NN_NONE) != SCENE_OK)
         return false;
     for (size_t i = 0; i < WINDSOCK_BANDS; ++i) {
@@ -148,15 +174,15 @@ static bool test_preview(void)
     spaceship_pilot_reset(&pilot);
     flight_t flight;
     input_t input;
-    if (!test_place(&view, &course) || !spaceship_view_snap(&view, &course, &pilot) ||
+    if (!test_place(&view, &course) || spaceship_view_snap(&view, &course, &pilot) != VIEW_OK ||
         flight_init(&flight, &SHIP_FLIGHT) != FLIGHT_OK || input_init(&input, SHIP_MAP) != INPUT_OK)
         return false;
     input_feed_button(&input, 1, true);
     input_feed_motion(&input, (input_motion_t){.delta_x = 50});
     spaceship_frame_t frame = {&flight, 0.5f};
     vec3_t eye, angles;
-    if (!spaceship_latch(&flight, &input, SHIP_CLOCK.step_s / 2) ||
-        !spaceship_view_present(&view, &course, &pilot, frame) ||
+    if (spaceship_latch(&flight, &input, SHIP_CLOCK.step_s / 2) != PILOT_OK ||
+        spaceship_view_present(&view, &course, &pilot, frame) != VIEW_OK ||
         scene_world_position(&view.display, &eye, view.camera.node.slot) != SCENE_OK ||
         fabsf(atan2f(eye.x, eye.z) + 0.2f) > 0.0001f ||
         scene_euler(&view.display, &angles, course.ship) != SCENE_OK ||
@@ -168,8 +194,8 @@ static bool test_preview(void)
     frame.alpha = 0;
     vec3_t next;
     return flight_step(&reference, NULL, SHIP_CLOCK.step_s) == FLIGHT_OK &&
-           spaceship_view_step(&view, &course, &pilot, &flight) &&
-           spaceship_view_present(&view, &course, &pilot, frame) &&
+           spaceship_view_step(&view, &course, &pilot, &flight) == VIEW_OK &&
+           spaceship_view_present(&view, &course, &pilot, frame) == VIEW_OK &&
            scene_world_position(&view.display, &next, view.camera.node.slot) == SCENE_OK &&
            vec_near(eye, next, 0.0001f) && !flight.pending &&
            scene_euler(&view.display, &angles, course.ship) == SCENE_OK &&
@@ -186,7 +212,7 @@ static bool test_display(size_t hz)
     spaceship_pilot_t pilot = {.state = cfg.start, .wide = true};
     flight_t flight;
     timestep_t clock;
-    if (!test_place(&view, &course) || !spaceship_view_snap(&view, &course, &pilot) ||
+    if (!test_place(&view, &course) || spaceship_view_snap(&view, &course, &pilot) != VIEW_OK ||
         flight_init(&flight, &cfg) != FLIGHT_OK || timestep_init(&clock, SHIP_CLOCK) != TIMESTEP_OK)
         return false;
     float frame_s = 1.0f / (float)hz;
@@ -197,12 +223,12 @@ static bool test_display(size_t hz)
             timestep_advance(&clock, &steps, frame_s) != TIMESTEP_OK)
             return false;
         for (size_t i = 0; i < steps; ++i) {
-            if (!spaceship_view_step(&view, &course, &pilot, &flight))
+            if (spaceship_view_step(&view, &course, &pilot, &flight) != VIEW_OK)
                 return false;
         }
         vec3_t ship, eye;
         spaceship_frame_t display = {&flight, timestep_alpha(&clock)};
-        if (!spaceship_view_present(&view, &course, &pilot, display) ||
+        if (spaceship_view_present(&view, &course, &pilot, display) != VIEW_OK ||
             scene_world_position(&view.display, &ship, course.ship) != SCENE_OK ||
             scene_world_position(&view.display, &eye, view.camera.node.slot) != SCENE_OK)
             return false;
@@ -228,8 +254,8 @@ static bool test_reset(spaceship_view_t *view, spaceship_course_t *course)
     vec3_t eye;
     if (timestep_init(&clock, SHIP_CLOCK) != TIMESTEP_OK ||
         flight_init(&flight, &SHIP_FLIGHT) != FLIGHT_OK ||
-        !spaceship_view_snap(view, course, &pilot) ||
-        !spaceship_view_present(view, course, &pilot, (spaceship_frame_t){0}) ||
+        spaceship_view_snap(view, course, &pilot) != VIEW_OK ||
+        spaceship_view_present(view, course, &pilot, (spaceship_frame_t){0}) != VIEW_OK ||
         scene_world_position(&view->display, &ship, course->ship) != SCENE_OK ||
         scene_world_position(&view->display, &eye, view->camera.node.slot) != SCENE_OK ||
         !vec_near(ship, SHIP_FLIGHT.start.motion.position, 0) ||
@@ -237,11 +263,12 @@ static bool test_reset(spaceship_view_t *view, spaceship_course_t *course)
         return false;
     size_t steps = 0;
     vec3_t angles;
-    return timestep_advance(&clock, &steps, SHIP_CLOCK.step_s * 1.5f) == TIMESTEP_OK &&
-           steps == 1 && flight_latch(&flight, &(flight_command_t){.turn = 1}) == FLIGHT_OK &&
-           spaceship_view_step(view, course, &pilot, &flight) &&
-           spaceship_view_present(view, course, &pilot,
-                                  (spaceship_frame_t){&flight, timestep_alpha(&clock)}) &&
+    if (timestep_advance(&clock, &steps, SHIP_CLOCK.step_s * 1.5f) != TIMESTEP_OK || steps != 1)
+        return false;
+    spaceship_frame_t display = {&flight, timestep_alpha(&clock)};
+    return flight_latch(&flight, &(flight_command_t){.turn = 1}) == FLIGHT_OK &&
+           spaceship_view_step(view, course, &pilot, &flight) == VIEW_OK &&
+           spaceship_view_present(view, course, &pilot, display) == VIEW_OK &&
            scene_euler(&view->display, &angles, course->ship) == SCENE_OK &&
            angles.y > 0 && angles.y < pilot.state.motion.yaw_rad &&
            scene_world_position(&view->display, &eye, view->camera.node.slot) == SCENE_OK &&
@@ -253,15 +280,12 @@ static bool test_distant_flight(void)
     static spaceship_view_t view;
     spaceship_course_t course = {0};
     spaceship_pilot_t pilot;
-    timestep_t clock;
     spaceship_pilot_reset(&pilot);
     pilot.wide = false;
     vec3_t position = {10485760, 60, -10485760};
     pilot.state.motion.position = position;
-    if (!test_place(&view, &course) || !spaceship_view_snap(&view, &course, &pilot) ||
-        timestep_init(&clock, SHIP_CLOCK) != TIMESTEP_OK ||
-        !spaceship_view_present(&view, &course, &pilot,
-                                (spaceship_frame_t){NULL, timestep_alpha(&clock)}))
+    if (!test_place(&view, &course) || spaceship_view_snap(&view, &course, &pilot) != VIEW_OK ||
+        spaceship_view_present(&view, &course, &pilot, (spaceship_frame_t){0}) != VIEW_OK)
         return false;
     vec3_t eye;
     vec3_t ship;

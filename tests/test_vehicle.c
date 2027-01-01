@@ -51,6 +51,10 @@ static void vehicle_speed(control_rig_t *rig);
 static void vehicle_turn(control_rig_t *rig);
 /* Release before any step, then roll back to the pending command. */
 static void vehicle_latch(control_rig_t *rig);
+/* Compare a scene-free prediction with the world-bound driver on the same input stream. */
+static void vehicle_predict(control_rig_t *rig);
+/* Check that a bad prediction leaves the last good state available for replay. */
+static void vehicle_reject_prediction(void);
 /* Advance the complete motion and compare the resulting world, not just the command. */
 static bool vehicle_tick(control_rig_t *rig, uint64_t *hash);
 /* Record the actual command stream, restore the initial state and replay every tick. */
@@ -77,6 +81,9 @@ void test_vehicle_run(void)
             test_check(control_restore(&rig->control, &start) == CONTROL_OK, "reset steering");
             vehicle_latch(rig);
             test_check(control_restore(&rig->control, &start) == CONTROL_OK, "reset latch");
+            vehicle_predict(rig);
+            vehicle_reject_prediction();
+            test_check(control_restore(&rig->control, &start) == CONTROL_OK, "reset prediction");
             vehicle_replay(rig);
             control_vehicle_cfg_t cfg = VEHICLE_CFG;
             cfg.steer_positive_right = true;
@@ -280,6 +287,49 @@ static void vehicle_latch(control_rig_t *rig)
                control_drive(control, VEHICLE_DT_S) == CONTROL_OK &&
                control->vehicle.steer_rad == 0 && body->velocity_mps.z == -1,
                "only held channels repeat after mixed steering and brake taps");
+}
+
+static void vehicle_predict(control_rig_t *rig)
+{
+    control_t *control = &rig->control;
+    control_vehicle_motion_t motion = {0};
+    const physics_body_t *body = &rig->physics.bodies[rig->body];
+    for (size_t i = 0; i < VEHICLE_TICKS; ++i) {
+        vec3_t angles = vec_zero();
+        control_vehicle_command_t command = VEHICLE_STREAM[i];
+        test_check(vehicle_drive(rig, command, 1) &&
+                   control_vehicle_advance(&motion, &VEHICLE_CFG, command, VEHICLE_DT_S) ==
+                       CONTROL_OK && scene_euler(&rig->scene, &angles, rig->node) == SCENE_OK &&
+                   test_near(angles.y, motion.yaw_rad) && test_near_vec(motion.velocity_mps,
+                                                                        body->velocity_mps) &&
+                   test_near(motion.steer_rad, control->vehicle.steer_rad) &&
+                   test_near(motion.distance_m, control->vehicle.distance_m),
+                   "prediction matches the attached driver at each tick");
+    }
+    control_vehicle_command_t first = {0};
+    control_vehicle_command_t next = {0};
+    test_check(vehicle_drive(rig, VEHICLE_STREAM[1], 0) &&
+               vehicle_drive(rig, VEHICLE_STREAM[0], 0) &&
+               control_vehicle_take(control, &first) == CONTROL_OK &&
+               control_vehicle_take(control, &next) == CONTROL_OK &&
+               first.steer == 1 && next.steer == 0 && first.throttle == 1 && next.throttle == 1,
+               "predicted commands consume taps once while repeating held channels");
+}
+
+static void vehicle_reject_prediction(void)
+{
+    control_vehicle_motion_t motion = {.velocity_mps = {.y = 1}, .steer_rad = 0.2f};
+    control_vehicle_command_t gas = {.throttle = 1};
+    control_vehicle_command_t bad = {.brake = -1};
+    control_vehicle_cfg_t cfg = VEHICLE_CFG;
+    cfg.wheelbase_m = 0;
+    test_check(control_vehicle_advance(&motion, &VEHICLE_CFG, gas, 0) == CONTROL_OK &&
+               control_vehicle_advance(&motion, &VEHICLE_CFG, gas, NAN) == CONTROL_ERR_ARG &&
+               control_vehicle_advance(&motion, &VEHICLE_CFG, bad, 1) == CONTROL_ERR_ARG &&
+               control_vehicle_advance(&motion, &cfg, gas, 1) == CONTROL_ERR_ARG &&
+               motion.distance_m == 0 && motion.steer_rad == 0.2f && motion.yaw_rad == 0 &&
+               test_near_vec(motion.velocity_mps, vec_up()),
+               "invalid or paused prediction leaves the snapshot intact");
 }
 
 static bool vehicle_tick(control_rig_t *rig, uint64_t *hash)

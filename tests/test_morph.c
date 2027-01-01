@@ -11,6 +11,8 @@
 
 enum { MORPH_CORNERS = 3, MORPH_TARGETS = 2 };
 static const char MORPH_TRIANGLE[] = NN3D_TEST_ROOT "/fuzz/corpus/gltf/morph.gltf";
+static const char MORPH_AUTHORED[] = NN3D_TEST_ROOT "/assets/gltf/morph-authored.gltf";
+static const char MORPH_REBUILT[] = NN3D_TEST_ROOT "/assets/gltf/morph-rebuilt.gltf";
 
 /* Check independently timed LINEAR and STEP tracks, including a negative loop time. */
 static void test_morph_play(const gltf_asset_t *asset);
@@ -18,11 +20,24 @@ static void test_morph_play(const gltf_asset_t *asset);
 /* Verify defaults, cross-fade geometry, flat normals and reuse of the original base. */
 static void test_morph_shape(const gltf_asset_t *asset);
 
+/* Check the unit frames of a triangle with optional authored tangents. */
+static void test_morph_frames(bool authored);
+
+/* True if the borrowed posed vertex matches both expected unit directions. */
+static bool test_morph_is_frame(const mesh_vertex_t *vertex, vec3_t normal, vec3_t tangent,
+                                float handedness);
+
 /* Reject invalid public inputs before publishing a pose. */
 static void test_morph_errors(const gltf_asset_t *asset);
 
 /* Exercise failed reads with decoded source data in place. */
 static void test_morph_document(void);
+
+/* Borrow one loaded triangle to isolate unsupported instance, skin or track layouts. */
+static void test_morph_layouts(const cgltf_data *source);
+
+/* Reject excess targets, repeated attributes or integer deltas in a borrowed triangle. */
+static void test_morph_targets(cgltf_data *data, cgltf_primitive *part);
 
 /* Mutate the loaded document to test its layout and numeric boundaries. */
 static void test_morph_invalid(cgltf_data *data);
@@ -43,6 +58,8 @@ void test_morph_run(void)
     test_morph_shape(asset);
     test_morph_errors(asset);
     gltf_asset_destroy(asset);
+    test_morph_frames(true);
+    test_morph_frames(false);
     test_morph_document();
 }
 
@@ -98,6 +115,45 @@ static void test_morph_shape(const gltf_asset_t *asset)
                output[2].px == 2 && initial[2].px == 2, "rest pose does not accumulate drift");
 }
 
+static void test_morph_frames(bool authored)
+{
+    const char *path = authored ? MORPH_AUTHORED : MORPH_REBUILT;
+    gltf_asset_t *asset = NULL;
+    gltf_status_t status = gltf_asset_create(&asset, path);
+    if (!test_check(status == GLTF_OK, path))
+        return;
+    gltf_morph_pose_t pose = {.count = 1, .weights = {1}};
+    mesh_vertex_t out[MORPH_CORNERS] = {0};
+    status = gltf_morph_deform(asset, out, MORPH_CORNERS, &pose);
+    gltf_asset_destroy(asset);
+    if (!test_check(status == GLTF_OK && out[1].py == 1 && out[1].pz == 1,
+                    "lift the U edge of the smooth triangle"))
+        return;
+    vec3_t normal = vec_make(-1, 0, 1);
+    if (!authored) {
+        test_check(test_morph_is_frame(out, normal, vec_make(1, 1, 1), -1),
+                   "missing tangent follows the posed U edge");
+        return;
+    }
+    test_check(test_morph_is_frame(out, normal, vec_make(1, 0, 1), 1),
+               "normalize authored normal and tangent after the XZ tilt");
+    test_check(test_morph_is_frame(&out[1], vec_make(0, -1, 1), vec_make(0, 1, 1), 1),
+               "apply the Y deltas to both authored directions");
+    /* (1, 1, 0) projected onto the plane normal to (-1, 0, 2) is (4, 5, 2) / 5. */
+    test_check(test_morph_is_frame(&out[2], vec_make(-1, 0, 2), vec_make(4, 5, 2), 1),
+               "project the summed tangent into the posed normal plane");
+}
+
+static bool test_morph_is_frame(const mesh_vertex_t *vertex, vec3_t normal, vec3_t tangent,
+                                float handedness)
+{
+    assert(vertex);
+    mesh_tangent_t frame = vertex->tangent;
+    return test_near_vec(vec_make(vertex->nx, vertex->ny, vertex->nz), vec_normalize(normal)) &&
+           test_near_vec(vec_make(frame.x, frame.y, frame.z), vec_normalize(tangent)) &&
+           frame.w == handedness;
+}
+
 static void test_morph_errors(const gltf_asset_t *asset)
 {
     assert(asset);
@@ -128,9 +184,79 @@ static void test_morph_document(void)
         return;
     if (test_check(gltf_validate(data) == GLTF_OK &&
                    cgltf_load_buffers(&options, data, MORPH_TRIANGLE) == cgltf_result_success,
-                   "load morph buffers"))
+                   "load morph buffers")) {
+        test_morph_layouts(data);
         test_morph_invalid(data);
+    }
     cgltf_free(data);
+}
+
+static void test_morph_layouts(const cgltf_data *source)
+{
+    assert(source && source->meshes_count == 1 && source->nodes_count == 1);
+    assert(source->animations_count && source->animations[0].samplers_count);
+    cgltf_primitive part = source->meshes[0].primitives[0];
+    cgltf_mesh mesh = {.primitives = &part, .primitives_count = 1};
+    cgltf_node nodes[] = {{.mesh = &mesh}, {.mesh = &mesh}};
+    cgltf_data data = *source;
+    data.meshes = &mesh;
+    data.nodes = nodes;
+    data.animations_count = 0;
+    test_morph_targets(&data, &part);
+    data.nodes_count = 2;
+    test_check(test_morph_decode(&data, GLTF_MAX_BYTES) == GLTF_ERR_UNSUPPORTED,
+               "two nodes cannot share the morph mesh");
+    nodes[1] = (cgltf_node){0};
+    cgltf_node *joint = &nodes[1];
+    cgltf_skin skin = {.joints = &joint, .joints_count = 1};
+    nodes[0].skin = &skin;
+    data.skins = &skin;
+    data.skins_count = 1;
+    test_check(test_morph_decode(&data, GLTF_MAX_BYTES) == GLTF_ERR_UNSUPPORTED,
+               "reject a skin combined with morph targets");
+    nodes[0].skin = NULL;
+    data.skins_count = 0;
+    cgltf_animation_sampler sampler = source->animations[0].samplers[0];
+    cgltf_accessor translation = *cgltf_find_accessor(&part, cgltf_attribute_type_position, 0);
+    sampler.output = &translation;
+    cgltf_animation_channel channel = {.sampler = &sampler, .target_node = nodes,
+                                       .target_path = cgltf_animation_path_type_translation};
+    cgltf_animation clip = {.samplers = &sampler, .samplers_count = 1,
+                             .channels = &channel, .channels_count = 1};
+    data.animations = &clip;
+    data.animations_count = 1;
+    test_check(test_morph_decode(&data, GLTF_MAX_BYTES) == GLTF_ERR_UNSUPPORTED,
+               "reject a translation channel on a morph node");
+    part.targets_count = 0;
+    test_check(test_morph_decode(&data, GLTF_MAX_BYTES) == GLTF_ERR_UNSUPPORTED,
+               "reject an unskinned translation clip without morph targets");
+}
+
+static void test_morph_targets(cgltf_data *data, cgltf_primitive *part)
+{
+    assert(data && part && part->targets_count == MORPH_TARGETS);
+    assert(part->targets[0].attributes_count == 1);
+    cgltf_primitive original = *part;
+    cgltf_morph_target targets[GLTF_MORPH_TARGETS + 1] = {0};
+    for (size_t i = 0; i < GLTF_MORPH_TARGETS + 1; ++i)
+        targets[i] = original.targets[0];
+    part->targets = targets;
+    part->targets_count = GLTF_MORPH_TARGETS + 1;
+    test_check(gltf_validate(data) == GLTF_ERR_LIMIT, "reject nine morph targets");
+    part->targets_count = 1;
+    cgltf_attribute position = targets[0].attributes[0];
+    cgltf_attribute repeated[] = {position, position};
+    targets[0].attributes = repeated;
+    targets[0].attributes_count = 2;
+    test_check(test_morph_decode(data, GLTF_MAX_BYTES) == GLTF_ERR_FORMAT,
+               "reject repeated POSITION in one target");
+    cgltf_accessor integer = *position.data;
+    integer.component_type = cgltf_component_type_r_16u;
+    repeated[0].data = &integer;
+    targets[0].attributes_count = 1;
+    test_check(test_morph_decode(data, GLTF_MAX_BYTES) == GLTF_ERR_FORMAT,
+               "reject integer target offsets");
+    *part = original;
 }
 
 static void test_morph_invalid(cgltf_data *data)

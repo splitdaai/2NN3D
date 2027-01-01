@@ -3,22 +3,26 @@ const { game } = __GAME_CONFIG__;
 const connectTimeoutMs = 5 * 60_000;
 const pollMs = 30_000;
 
+async function requestJson(route, body) {
+  const response = await fetch('/auth/' + route, {
+    method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000), keepalive: true,
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw Object.assign(new Error(result?.error), { status: response.status });
+  }
+  return response.json();
+}
+
 // The service rotates one HttpOnly cookie. Even a discarded response can set it.
 // Finish a pending request and its logout before allowing a retry or remount.
 let tail = Promise.resolve();
 function post(route, body, live = () => true) {
   const request = tail.then(async () => {
     if (!live()) return;
-    const response = await fetch('/auth/' + route, {
-      method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000), keepalive: true,
-    });
-    if (!response.ok) {
-      const result = await response.json().catch(() => null);
-      throw Object.assign(new Error(result?.error), { status: response.status });
-    }
-    return response.json();
+    return requestJson(route, body);
   });
   tail = request.catch(() => {});
   return request;
@@ -44,7 +48,7 @@ export function createFlow(begin, render) {
 
   function show(attempt, phase) {
     attempt.phase = phase;
-    render({ phase, address: attempt.account?.address, code: attempt.code });
+    render({ phase, address: attempt.account?.address, code: attempt.code, shop: attempt.shop });
   }
 
   function stop(reason, notice) {
@@ -213,6 +217,18 @@ export function createFlow(begin, render) {
       } else {
         if (!attempt.ticket.signedIn(result.playerId)) throw new Error();
         attempt.player = result.playerId;
+        // Only the matching game and a verified browser session may offer an item.
+        // Keep slow purchase checks out of the queue for cookie rotation and logout.
+        const { itemId } = game;
+        if (itemId && itemId === result.shopItem && attempt.ticket.item) {
+          attempt.shop = {
+            account, playerId: attempt.player,
+            live: () => current(attempt),
+            item: value => attempt.ticket.item(value),
+            transfer: order => wallet.transfer(order),
+            request: (route, receipt) => requestJson('shop/' + route, { ...account, itemId, ...receipt }),
+          };
+        }
         attempt.poll = setInterval(refresh, pollMs);
         show(attempt, 'signed');
       }

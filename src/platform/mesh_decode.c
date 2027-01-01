@@ -3,7 +3,7 @@
 #include <emscripten/emscripten.h>
 #include <emscripten/em_macros.h>
 
-#include "../mesh_stream_internal.h"
+#include "../core/mesh_stream_internal.h"
 
 EM_JS_DEPS(mesh_decode, "$stringToUTF8");
 

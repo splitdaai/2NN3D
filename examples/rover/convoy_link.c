@@ -3,6 +3,7 @@
 #include <assert.h>
 
 #include "convoy_link.h"
+#include "nn3d/mat.h"
 
 enum {
     CONVOY_DELAY_MS = 40,
@@ -10,7 +11,6 @@ enum {
     CONVOY_LOSS = NET_RATE_SCALE / 10,
     CONVOY_BYTES_PER_S = 16384
 };
-const float CONVOY_PI = 3.14159265f;
 
 /* Publish the received guide only after decoding every entry. */
 static rover_status_t convoy_link_decode(convoy_link_t *link, delivery_payload_t guide);
@@ -116,7 +116,7 @@ rover_status_t convoy_link_queue(convoy_link_t *link, server_t *server, nn_ref_t
     if (!link || !server)
         return ROVER_ERR_ARG;
     packet_stream_t stream = packet_writer(link->outgoing, sizeof(link->outgoing));
-    const float turn_rad = CONVOY_PI + CONVOY_PI;
+    const float turn_rad = MAT_PI + MAT_PI;
     for (size_t i = 0; i < CONVOY_POINTS; i++) {
         float yaw = turn_rad * (float)i / (float)CONVOY_POINTS;
         quat_t rotation = quat_from_euler(vec_make(0, yaw, 0));

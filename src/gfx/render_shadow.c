@@ -26,9 +26,9 @@ static const float RENDER_SHADOW_DEPTH_UNITS = 4.0f;
 typedef struct {
     render_bindings_t bindings;
     mat4_t light;
-    const draw_entry_t *rigid;
-    mat4_t clip;
     const render_shadow_region_t *region;
+    const draw_entry_t *rigid; /* NULL unless clip is bound for this unskinned opaque caster. */
+    mat4_t clip;
     uint32_t program;
     bool fitted;
 } render_caster_state_t;
@@ -55,10 +55,6 @@ static void render_shadow_draw_casters(renderer_t *renderer, const render_pass_t
 /* Preserve clean texels outside the dirty rectangle of the selected tile. */
 static void render_shadow_clear(const render_shadow_region_t *region, GLint x, GLint y,
                                 GLint side);
-
-/* Cull against the active tile and, on a partial refresh, the old and new coverage. */
-static bool render_shadow_intersects(const render_caster_state_t *state, mat4_t clip,
-                                      float radius_m, int32_t side);
 
 /* True when a visible caster can contribute to the borrowed update region. */
 static bool render_shadow_overlaps(const render_shadow_region_t *region,
@@ -286,7 +282,7 @@ static void render_shadow_draw_casters(renderer_t *renderer, const render_pass_t
     }
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(RENDER_SHADOW_SLOPE_FACTOR, RENDER_SHADOW_DEPTH_UNITS);
-    render_caster_state_t state = {.fitted = count != 0};
+    render_caster_state_t state = {.bindings.time_s = pass->time_s, .fitted = count != 0};
     GLint side = renderer->shadow_tile_px;
     for (uint32_t layer = 0; layer < layers; ++layer) {
         uint32_t bit = 1u << layer;
@@ -320,16 +316,6 @@ static void render_shadow_clear(const render_shadow_region_t *region, GLint x, G
     glClear(GL_DEPTH_BUFFER_BIT);
 }
 
-static bool render_shadow_intersects(const render_caster_state_t *state, mat4_t clip,
-                                      float radius_m, int32_t side)
-{
-    assert(state);
-    if (!render_shadow_visible(clip, radius_m, state->fitted))
-        return false;
-    return !state->region ||
-           render_shadow_overlaps(state->region, render_shadow_bounds(clip, radius_m, side));
-}
-
 static bool render_shadow_overlaps(const render_shadow_region_t *region,
                                     render_shadow_region_t bounds)
 {
@@ -346,6 +332,9 @@ static void render_shadow_draw_tile(renderer_t *renderer, render_caster_state_t 
     for (size_t i = 0; i < renderer->queue.count; i++) {
         const draw_entry_t *entry = &renderer->queue.entries[i];
         if (entry->caster) {
+#ifdef NN3D_DRAW_TRACE
+            render_bind_trace(&state->bindings, pass->scene, entry->node, RENDER_TRACE_SHADOW);
+#endif
             render_shadow_submit(renderer, state, pass, entry);
         }
     }
@@ -358,19 +347,21 @@ static void render_shadow_submit(renderer_t *renderer, render_caster_state_t *st
     const scene_t *scene = pass->scene;
     assert(scene != NULL && entry->node < scene->count && entry->caster);
     const scene_node_t *node = &scene->nodes[entry->node];
-    bool same = state->rigid &&
-        !memcmp(state->rigid->model.m, entry->model.m, sizeof(entry->model.m));
+    const draw_entry_t *previous = state->rigid;
+    bool same = previous && !memcmp(previous->model.m, entry->model.m, sizeof(entry->model.m));
     mat4_t clip = same ? state->clip : mat_mul(state->light, entry->model);
-    if (!render_shadow_intersects(state, clip, entry->radius_m, renderer->shadow_tile_px))
+    /* Equal models can have different bounds. Test every caster before reusing the uniform. */
+    if (!render_shadow_visible(clip, entry->radius_m, state->fitted))
         return;
+    if (state->region) {
+        render_shadow_region_t bounds = render_shadow_bounds(clip, entry->radius_m,
+                                                             renderer->shadow_tile_px);
+        if (!render_shadow_overlaps(state->region, bounds))
+            return;
+    }
     bool cutout = node->material.blend == SCENE_CUTOUT;
     const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
-#ifdef NN3D_DRAW_TRACE
-    state->bindings.kind = RENDER_TRACE_SHADOW;
-    state->bindings.node = (nn_ref_t){entry->node, node->generation};
-#endif
     state->bindings.repeat = node->detail ? &node->detail->repeat : NULL;
-    state->bindings.time_s = pass->time_s;
     if (same && !cutout && !skin) {
         render_submit(renderer, &state->bindings, entry->mesh, texture_empty());
         return;

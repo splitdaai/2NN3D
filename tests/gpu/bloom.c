@@ -116,10 +116,6 @@ static gpu_status_t gpu_bloom_check_pool(game_t *game, renderer_t *renderer, ren
 /* Stress the maximum stage count, a late display read and a change of output sizes. */
 static gpu_status_t gpu_bloom_check_reuse(gpu_bloom_t *fixture, game_t *game, render_pass_t pass);
 
-/* A later composite must retain stage one's colour through two intervening draws. */
-static gpu_status_t gpu_bloom_check_secondary(gpu_bloom_t *fixture, game_t *game,
-                                              render_pass_t pass, render_stage_t *stages);
-
 /* Compare every pixel with dedicated storage and check retired GL names. */
 static gpu_status_t gpu_bloom_compare_reuse(game_t *game, renderer_t *renderer, render_pass_t pass);
 
@@ -130,6 +126,10 @@ static gpu_status_t gpu_bloom_check_coverage(gpu_bloom_t *fixture, game_t *game,
 /* Check both branches of a composite after dropping an unrelated effect. */
 static gpu_status_t gpu_bloom_check_graph(gpu_bloom_t *fixture, game_t *game,
                                           render_pass_t pass);
+
+/* Check that an intermediate composite cannot reuse either input texture. */
+static gpu_status_t gpu_bloom_reuse_composite(gpu_bloom_t *fixture, game_t *game,
+                                              render_pass_t pass);
 
 /* A return to the filtered display must bypass all earlier single-input effects. */
 static gpu_status_t gpu_bloom_check_display(gpu_bloom_t *fixture, game_t *game,
@@ -528,6 +528,9 @@ static gpu_status_t gpu_bloom_check_pool(game_t *game, renderer_t *renderer, ren
 static gpu_status_t gpu_bloom_check_reuse(gpu_bloom_t *fixture, game_t *game, render_pass_t pass)
 {
     assert(fixture && game);
+    gpu_status_t status = gpu_bloom_reuse_composite(fixture, game, pass);
+    if (status != GPU_OK)
+        return status;
     renderer_t *renderer = &fixture->renderer;
     render_stage_t stages[RENDER_GAME_STAGES] = {0};
     for (size_t i = 0; i < RENDER_GAME_STAGES; i++) {
@@ -539,15 +542,12 @@ static gpu_status_t gpu_bloom_check_reuse(gpu_bloom_t *fixture, game_t *game, re
     pass.post = &game->post;
     pass.fxaa = true;
     pass.time_s = GPU_BLOOM_HALF_PERIOD;
-    gpu_status_t status = gpu_bloom_compare_reuse(game, renderer, pass);
+    status = gpu_bloom_compare_reuse(game, renderer, pass);
     if (status != GPU_OK)
         return status;
     size_t bloom = renderer->scene_target.floating ? RENDER_BLOOM_STAGES : 0;
     if (renderer->pool_used != bloom + 1)
         return GPU_ERR_RENDER;
-    status = gpu_bloom_check_secondary(fixture, game, pass, stages);
-    if (status != GPU_OK)
-        return status;
     stages[RENDER_GAME_STAGES - 1].input = RENDER_DISPLAY;
     status = gpu_bloom_compare_reuse(game, renderer, pass);
     if (status != GPU_OK)
@@ -564,21 +564,6 @@ static gpu_status_t gpu_bloom_check_reuse(gpu_bloom_t *fixture, game_t *game, re
     if (status != GPU_OK)
         return status;
     return renderer->pool_used == 2 ? GPU_OK : GPU_ERR_RENDER;
-}
-
-static gpu_status_t gpu_bloom_check_secondary(gpu_bloom_t *fixture, game_t *game,
-                                              render_pass_t pass, render_stage_t *stages)
-{
-    assert(fixture && game && stages == pass.stages && pass.stage_count == RENDER_GAME_STAGES);
-    renderer_t *renderer = &fixture->renderer;
-    render_stage_t saved = stages[3];
-    stages[3].program = &fixture->composite;
-    stages[3].secondary = 1;
-    gpu_status_t status = gpu_bloom_compare_reuse(game, renderer, pass);
-    stages[3] = saved;
-    if (status != GPU_OK)
-        return status;
-    return renderer->stage_slots[0] == renderer->stage_slots[2] ? GPU_ERR_RENDER : GPU_OK;
 }
 
 static gpu_status_t gpu_bloom_compare_reuse(game_t *game, renderer_t *renderer, render_pass_t pass)
@@ -710,4 +695,22 @@ static gpu_status_t gpu_bloom_check_graph(gpu_bloom_t *fixture, game_t *game,
         return GPU_ERR_RENDER;
     puts("PASS composite after pruning an unrelated branch, two targets");
     return GPU_OK;
+}
+
+static gpu_status_t gpu_bloom_reuse_composite(gpu_bloom_t *fixture, game_t *game,
+                                              render_pass_t pass)
+{
+    assert(fixture && game);
+    /* The final effect forces a writable target for the two-input composite. */
+    const render_stage_t chain[] = {
+        {.program = &fixture->vignette, .divisor = 1},
+        {.program = &game->post, .divisor = 1},
+        {.program = &fixture->composite, .divisor = 1, .secondary = 1}
+    };
+    pass.stages = chain;
+    pass.stage_count = sizeof(chain) / sizeof(chain[0]);
+    pass.env.bloom_strength = 0;
+    pass.post = &game->post;
+    pass.fxaa = false;
+    return gpu_bloom_compare_reuse(game, &fixture->renderer, pass);
 }

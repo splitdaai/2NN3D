@@ -46,11 +46,11 @@ static const char SKY_INTEGRATE[] =
     /* V = N. The reflected direction has density D / 4. Match each fetch's
      * footprint to its solid angle. Roughness one gives cosine-weighted irradiance / pi. */
     "vec3 radiance(vec3 n, float a2) {\n"
-    "    if (a2 == 0.0) return textureLod(u_source, n, 0.0).rgb;\n"
+    "    float width = float(textureSize(u_source, 0).x);\n"
+    "    if (a2 == 0.0) return textureLod(u_source, n, max(0.0, log2(width / u_side))).rgb;\n"
     "    vec3 up = abs(n.z) < 0.99 ? vec3(0,0,1) : vec3(1,0,0);\n"
     "    vec3 x = normalize(cross(up, n));\n"
     "    mat3 frame = mat3(x, cross(n, x), n);\n"
-    "    float width = float(textureSize(u_source, 0).x);\n"
     "    float area = 6.0 * width * width / (float(samples) * a2);\n"
     "    vec4 sum = vec4(0.0);\n"
     "    for (int i = 0; i < samples; ++i) {\n"

@@ -1,6 +1,7 @@
 {
   "id": "rover",
   "name": "Rover",
+  "itemId": "trail-badge",
   "chainId": 6281971,
   "webPath": "/rover.html",
   "pairPath": "/pair"

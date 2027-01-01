@@ -11,21 +11,21 @@ panel 0 13.5 4 0.012 8 0.10 0.22 0.26 0.84
 
 axis forward keys w s
 axis forward keys up down
-axis strafe keys d a
-axis strafe keys right left
+axis steer keys d a
+axis steer keys right left
 axis rise keys space lctrl
-axis jump keys space none
+axis parking-brake keys space none
 axis look-x mouse-x
 axis look-y mouse-y
 axis forward pad-forward
-axis strafe pad-left-x
+axis steer pad-left-x
 axis look-x pad-right-x
 axis look-y pad-right-y
-axis jump keys pad-south none
+axis parking-brake keys pad-south none
 axis brake keys lshift none
 axis brake pad-left-trigger
-edge jump space
-edge jump pad-south
+edge parking-brake space
+edge parking-brake pad-south
 edge rumble pad-west
 edge rumble 9
 edge stop-rumble pad-east

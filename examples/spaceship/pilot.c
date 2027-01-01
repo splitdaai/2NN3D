@@ -1,3 +1,7 @@
+/* Map controls to fixed flight steps shared by the pilot and replay. */
+
+#include <assert.h>
+
 #include "pilot.h"
 
 static const input_axis_bind_t SHIP_AXES[] = {
@@ -61,11 +65,14 @@ const flight_cfg_t SHIP_FLIGHT = {
 
 void spaceship_pilot_reset(spaceship_pilot_t *pilot)
 {
+    assert(pilot);
     *pilot = (spaceship_pilot_t){.state = SHIP_FLIGHT.start, .wide = true};
 }
 
-bool spaceship_latch(flight_t *flight, const input_t *input, float frame_s)
+pilot_status_t spaceship_latch(flight_t *flight, const input_t *input, float frame_s)
 {
+    if (!flight || !input)
+        return PILOT_ERR_ARG;
     flight_command_t command = flight_read(flight, input, frame_s);
     command.turn = vec_clampf(command.turn - input_axis(input, SHIP_STICK_X), -1, 1);
     command.tilt = vec_clampf(command.tilt - input_axis(input, SHIP_STICK_Y), -1, 1);
@@ -74,27 +81,32 @@ bool spaceship_latch(flight_t *flight, const input_t *input, float frame_s)
         command.look_yaw_rad = 0;
         command.look_pitch_rad = 0;
     }
-    return flight_latch(flight, &command) == FLIGHT_OK;
+    return flight_latch(flight, &command) == FLIGHT_OK ? PILOT_OK : PILOT_ERR_COMMAND;
 }
 
-bool spaceship_tick(spaceship_pilot_t *pilot, flight_t *flight, const gate_course_t *course,
-                    float step_s)
+pilot_status_t spaceship_tick(spaceship_pilot_t *pilot, flight_t *flight,
+                              const gate_course_t *course, float step_s)
 {
-    flight_path_t path;
+    if (!pilot || !flight || !course)
+        return PILOT_ERR_ARG;
+    flight_path_t path = {0};
     if (flight_step(flight, &path, step_s) != FLIGHT_OK)
-        return false;
+        return PILOT_ERR_STEP;
     pilot->state = flight->state;
     gate_move_t move = {.from = path.from, .to = path.to, .dt_s = step_s};
-    return gate_advance(course, &pilot->run, move) == GATE_OK;
+    return gate_advance(course, &pilot->run, move) == GATE_OK ? PILOT_OK : PILOT_ERR_GATES;
 }
 
-bool spaceship_replay(spaceship_pilot_t *pilot, flight_command_t command,
-                      const gate_course_t *course, float step_s)
+pilot_status_t spaceship_replay(spaceship_pilot_t *pilot, flight_command_t command,
+                                const gate_course_t *course, float step_s)
 {
-    flight_t flight;
+    if (!pilot || !course)
+        return PILOT_ERR_ARG;
+    flight_t flight = {0};
     if (flight_init(&flight, &SHIP_FLIGHT) != FLIGHT_OK)
-        return false;
+        return PILOT_ERR_CONFIG;
     flight.state = pilot->state;
-    return flight_latch(&flight, &command) == FLIGHT_OK &&
-           spaceship_tick(pilot, &flight, course, step_s);
+    if (flight_latch(&flight, &command) != FLIGHT_OK)
+        return PILOT_ERR_COMMAND;
+    return spaceship_tick(pilot, &flight, course, step_s);
 }

@@ -1,7 +1,7 @@
 /* Parallelism is between independent worlds. Preserve each solver's exact pair order. */
-#include "nn3d/jobs.h"
-
 #include <math.h>
+
+#include "nn3d/jobs.h"
 
 typedef struct {
     jobs_world_t *worlds;

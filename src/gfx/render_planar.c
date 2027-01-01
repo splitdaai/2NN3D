@@ -179,9 +179,10 @@ static uint64_t render_hash_batches(uint64_t hash, const render_pass_t *pass)
         const render_resident_t *resident = batch->resident;
         if (resident)
             RENDER_HASH(resident->vbo);
-        if (batch->tints) {
-            RENDER_HASH(batch->tints->colors);
-            RENDER_HASH(batch->tints->submitted_bytes);
+        const render_tints_t *tints = batch->tints;
+        if (tints) {
+            RENDER_HASH(tints->colors);
+            RENDER_HASH(tints->submitted_bytes);
         }
         hash = render_hash_material(hash, &batch->material, pass->scene);
         RENDER_HASH(batch->max_distance_m);

@@ -143,7 +143,7 @@ size_t draw_level(const scene_detail_t *detail, size_t previous, float projected
 size_t draw_preview_level(const scene_node_t *node, const draw_view_t *view)
 {
     if (!node || !draw_has_drawable(node) || !view || view->height_px <= 0 ||
-        !scene_has_valid_lod_range(node->detail) || !node->detail->cache)
+        !node->detail || !node->detail->cache)
         return SCENE_MAX_LODS;
     float focal = draw_focal_px(view);
     if (!isfinite(focal) || focal <= 0)
@@ -225,12 +225,6 @@ static draw_status_t draw_build(draw_queue_t *queue, const scene_t *scene, draw_
     return DRAW_OK;
 }
 
-static float draw_focal_px(const draw_view_t *view)
-{
-    assert(view && view->height_px > 0);
-    return view->projection.m[DRAW_FOCAL_Y] * (float)view->height_px * DRAW_HALF;
-}
-
 static bool draw_has_recording(const draw_queue_t *queue, const scene_t *scene,
                                const draw_view_t *view)
 {
@@ -296,6 +290,12 @@ static void draw_save_source(draw_source_t *source, const scene_node_t *node)
     memcpy(source->mesh, &node->mesh, sizeof(source->mesh));
     memcpy(source->texture, &node->texture, sizeof(source->texture));
     memcpy(source->material, &node->material, sizeof(source->material));
+}
+
+static float draw_focal_px(const draw_view_t *view)
+{
+    assert(view && view->height_px > 0);
+    return view->projection.m[DRAW_FOCAL_Y] * (float)view->height_px * DRAW_HALF;
 }
 
 static draw_status_t draw_index_skins(draw_queue_t *queue, const scene_t *scene,

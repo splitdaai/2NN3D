@@ -1,12 +1,12 @@
 /* Two formation pilots share a server. Each client predicts only its own ship. */
-#include "multiplayer.h"
-
+#include <assert.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "multiplayer.h"
 #include "multiplayer_link.h"
 #include "nn3d/prediction.h"
 #include "nn3d/replica.h"
@@ -53,13 +53,19 @@ static const replica_schema_t FLIGHT_SCHEMA = {
     .count = sizeof(FLIGHT_FIELDS) / sizeof(FLIGHT_FIELDS[0])
 };
 
+/* Prediction callbacks can only mutate the checkpoint. Retain the first failed command. */
+typedef struct {
+    spaceship_pilot_t pilot;
+    pilot_status_t status;
+} flight_checkpoint_t;
+
 typedef struct {
     flight_link_t link;
     nn_ref_t ref;
     prediction_t prediction;
     prediction_buffer_t commands;
-    spaceship_pilot_t local;
-    spaceship_pilot_t authority;
+    flight_checkpoint_t local;
+    flight_checkpoint_t authority;
     replica_track_t remote;
     replica_clock_t clock;
     size_t remote_gate;
@@ -86,7 +92,8 @@ typedef struct {
 static bool flight_start(formation_t *flight);
 /* Reproducible cookie for private in-process peers only. */
 static uint64_t flight_cookie(void *context, net_peer_t peer, uint64_t nonce, uint64_t issued);
-/* Advance the same full pilot state on the client, in replay and on the server. */
+/* The prediction step ABI is void. Store errors in the borrowed checkpoint.
+ * The state, command and gate course are required. */
 static void flight_move(void *state, const prediction_command_t *command, const void *context);
 /* Measure positional divergence from a possibly unaligned saved state. */
 static double flight_error(const uint8_t *saved, const void *authority, const void *context);
@@ -159,8 +166,8 @@ static bool flight_start(formation_t *flight)
         flight_seat_t *seat = &flight->seats[i];
         seat->index = i;
         seat->link.game = cfg.admission.game;
-        spaceship_pilot_reset(&seat->local);
-        seat->local.state.motion.position.x = FLIGHT_LANE_M[i];
+        spaceship_pilot_reset(&seat->local.pilot);
+        seat->local.pilot.state.motion.position.x = FLIGHT_LANE_M[i];
         seat->authority = seat->local;
         prediction_config_t prediction = {
             .state = &seat->local, .bytes = sizeof(seat->local), .context = flight->gates,
@@ -183,17 +190,21 @@ static uint64_t flight_cookie(void *context, net_peer_t peer, uint64_t nonce, ui
 
 static void flight_move(void *state, const prediction_command_t *command, const void *context)
 {
+    assert(state && command && context);
+    flight_checkpoint_t *checkpoint = state;
     flight_command_t axes = {.throttle = (float)command->forward / (float)PREDICTION_AXIS_MAX};
-    spaceship_replay(state, axes, context, FLIGHT_STEP_S);
+    if (checkpoint->status == PILOT_OK)
+        checkpoint->status = spaceship_replay(&checkpoint->pilot, axes, context, FLIGHT_STEP_S);
 }
 
 static double flight_error(const uint8_t *saved, const void *authority, const void *context)
 {
     (void)context;
-    spaceship_pilot_t prior;
+    flight_checkpoint_t prior = {0};
     memcpy(&prior, saved, sizeof(prior));
-    const spaceship_pilot_t *actual = authority;
-    return vec_length(vec_sub(prior.state.motion.position, actual->state.motion.position));
+    const flight_checkpoint_t *actual = authority;
+    vec3_t position = actual->pilot.state.motion.position;
+    return vec_length(vec_sub(prior.pilot.state.motion.position, position));
 }
 
 static void flight_event(void *context, const server_event_t *event)
@@ -229,8 +240,10 @@ static bool flight_publish(formation_t *flight)
             seat->manual++;
         else if (command.forward > 0)
             seat->guided++;
-        spaceship_pilot_t *pilot = &seat->authority;
-        flight_move(pilot, &command, flight->gates);
+        flight_move(&seat->authority, &command, flight->gates);
+        if (seat->authority.status != PILOT_OK)
+            return false;
+        const spaceship_pilot_t *pilot = &seat->authority.pilot;
         rows[i] = (flight_row_t){pilot->state.motion.position, pilot->state.motion.speed_mps,
                                  (float)pilot->run.next};
         items[i] = (replica_item_t){.id = i + 1, .op = REPLICA_UPDATE, .object = &rows[i]};
@@ -344,7 +357,9 @@ static bool flight_record(flight_seat_t *seat, const uint8_t *row)
         pilot.state.motion.speed_mps = sample.speed_mps;
         pilot.run.next = gate;
         pilot.run.elapsed_s = (float)tick * FLIGHT_STEP_S;
-        return prediction_reconcile(&seat->prediction, tick, tick, &pilot) == PREDICTION_OK;
+        flight_checkpoint_t authority = {.pilot = pilot};
+        return prediction_reconcile(&seat->prediction, tick, tick, &authority) == PREDICTION_OK &&
+               seat->local.status == PILOT_OK;
     }
     seat->remote_gate = gate;
     replica_pose_t pose = {.position = sample.position, .rotation = quat_identity()};
@@ -362,8 +377,9 @@ static bool flight_input(formation_t *flight, flight_seat_t *seat)
     command.forward = (int32_t)lroundf(thrust * (float)PREDICTION_AXIS_MAX);
     /* Force a real correction and replay regardless of which datagrams were lost. */
     if (flight->tick == FLIGHT_DRIFT_TICK)
-        seat->local.state.motion.position.x += FLIGHT_DRIFT_M;
-    if (prediction_push(&seat->prediction, command) != PREDICTION_OK)
+        seat->local.pilot.state.motion.position.x += FLIGHT_DRIFT_M;
+    if (prediction_push(&seat->prediction, command) != PREDICTION_OK ||
+        seat->local.status != PILOT_OK)
         return false;
     packet_message_t message = {0};
     prediction_output_t output = {.bytes = message.data, .capacity = sizeof(message.data)};
@@ -382,7 +398,7 @@ static bool flight_view(const formation_t *flight, spaceship_pilot_t *local,
     double estimate = seat->clock.estimate;
     if (replica_sample(&seat->remote, &pose, FLIGHT_PLAYBACK, estimate) != REPLICA_OK)
         return false;
-    *local = seat->local;
+    *local = seat->local.pilot;
     spaceship_pilot_reset(remote);
     remote->state.motion.position = pose.position;
     remote->state.motion.speed_mps = -pose.velocity.z;
@@ -393,8 +409,8 @@ static bool flight_view(const formation_t *flight, spaceship_pilot_t *local,
     physics_kinematic_t near_ship = local->state.motion;
     physics_kinematic_t far_ship = remote->state.motion;
     size_t other = 1 - flight->active;
-    float lead = seat->authority.state.motion.position.z - near_ship.position.z;
-    float lag = far_ship.position.z - flight->seats[other].authority.state.motion.position.z;
+    float lead = seat->authority.pilot.state.motion.position.z - near_ship.position.z;
+    float lag = far_ship.position.z - flight->seats[other].authority.pilot.state.motion.position.z;
     float limit_s = (float)FLIGHT_MAX_LAG_TICKS * FLIGHT_STEP_S;
     return lead > 0 && lead < limit_s * near_ship.speed_mps &&
            lag > 0 && lag < limit_s * far_ship.speed_mps &&
@@ -418,8 +434,8 @@ static bool flight_check(const formation_t *flight, const flight_seat_t *seat)
         seat->prediction.acknowledged > FLIGHT_TICKS - PREDICTION_WINDOW;
     bool flown = seat->commands.last == FLIGHT_TICKS - FLIGHT_STARTUP &&
         seat->manual > FLIGHT_SWAP / 2 && seat->guided > FLIGHT_SWAP / 2 &&
-        seat->authority.run.next == 1 &&
-        seat->authority.state.motion.position.z < flight->gates->gates[0].center.z;
+        seat->authority.pilot.run.next == 1 &&
+        seat->authority.pilot.state.motion.position.z < flight->gates->gates[0].center.z;
     if (connected && recovered && flown)
         return true;
     fprintf(stderr, "Pilot %zu failed verification (session %d, recovery %d, flight %d).\n",

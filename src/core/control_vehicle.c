@@ -10,6 +10,12 @@ static const float VEHICLE_HALF_PI = 1.570796327f;
 /* Check that the action IDs and all rates are usable before changing the binding. */
 static bool vehicle_valid_config(const control_vehicle_cfg_t *cfg);
 
+/* Require signed throttle and steering, plus a nonnegative brake, all at most unit size. */
+static bool vehicle_is_command(control_vehicle_command_t command);
+
+/* Require finite velocities, heading and travel with nonsingular steering. */
+static bool vehicle_is_motion(const control_vehicle_motion_t *motion);
+
 /* Keep the last nonzero sample of each channel until a step consumes it. */
 static control_vehicle_command_t vehicle_pending(control_vehicle_command_t previous,
                                                   control_vehicle_command_t current);
@@ -35,6 +41,42 @@ control_status_t control_vehicle_bind(control_t *control, control_vehicle_cfg_t 
     return CONTROL_OK;
 }
 
+control_status_t control_vehicle_take(control_t *control, control_vehicle_command_t *out)
+{
+    if (!control || !out || !control->vehicle_enabled)
+        return CONTROL_ERR_ARG;
+    *out = control->vehicle.command;
+    vehicle_consume(&control->vehicle);
+    return CONTROL_OK;
+}
+
+control_status_t control_vehicle_advance(control_vehicle_motion_t *motion,
+                                         const control_vehicle_cfg_t *cfg,
+                                         control_vehicle_command_t command, float dt_s)
+{
+    if (!motion || !cfg || !vehicle_valid_config(cfg) || !vehicle_is_motion(motion) ||
+        !vehicle_is_command(command) || !isfinite(dt_s) || dt_s < 0)
+        return CONTROL_ERR_ARG;
+    if (dt_s == 0)
+        return CONTROL_OK;
+
+    vec3_t velocity = motion->velocity_mps;
+    float speed = -sinf(motion->yaw_rad) * velocity.x - cosf(motion->yaw_rad) * velocity.z;
+    speed = vehicle_speed(cfg, command, speed, dt_s);
+    float target = cfg->steer_positive_right ? -command.steer : command.steer;
+    float steer = vehicle_steer(cfg, motion->steer_rad, target, dt_s);
+    float travel = speed * dt_s;
+    float yaw = motion->yaw_rad + travel * tanf(steer) / cfg->wheelbase_m;
+    float distance = motion->distance_m + travel;
+    if (!isfinite(yaw) || !isfinite(distance))
+        return CONTROL_ERR_ARG;
+    *motion = (control_vehicle_motion_t){
+        .velocity_mps = vec_make(-sinf(yaw) * speed, velocity.y, -cosf(yaw) * speed),
+        .yaw_rad = yaw, .steer_rad = steer, .distance_m = distance
+    };
+    return CONTROL_OK;
+}
+
 float control_vehicle_moved(vec3_t before, vec3_t after, float yaw_rad)
 {
     return (before.x - after.x) * sinf(yaw_rad) + (before.z - after.z) * cosf(yaw_rad);
@@ -52,8 +94,7 @@ control_status_t control_vehicle_latch(control_t *control)
         .steer = input_axis(input, actions.steer),
         .parking_brake = parking > 0
     };
-    if (!(fabsf(held.throttle) <= 1 && fabsf(held.steer) <= 1 &&
-          held.brake >= 0 && held.brake <= 1 && parking >= 0 && parking <= 1))
+    if (!vehicle_is_command(held) || !(parking >= 0 && parking <= 1))
         return CONTROL_ERR_ARG;
 
     control_vehicle_state_t *state = &control->vehicle;
@@ -81,27 +122,23 @@ control_status_t control_vehicle_step(control_t *control, float dt_s)
     vec3_t angles = vec_zero();
     if (scene_euler(world->scene, &angles, node) != SCENE_OK)
         return CONTROL_ERR_SCENE;
-    vec3_t velocity = world->bodies[body].velocity_mps;
-    const control_vehicle_cfg_t *cfg = &control->vehicle_cfg;
     control_vehicle_state_t *state = &control->vehicle;
-    float speed = -sinf(angles.y) * velocity.x - cosf(angles.y) * velocity.z;
-    speed = vehicle_speed(cfg, state->command, speed, dt_s);
-    float axis = state->command.steer;
-    float steer = vehicle_steer(cfg, state->steer_rad, cfg->steer_positive_right ? -axis : axis,
-                                dt_s);
-    float travel = speed * dt_s;
-    angles.y += travel * tanf(steer) / cfg->wheelbase_m;
-    if (!isfinite(angles.y) || !isfinite(state->distance_m + travel))
-        return CONTROL_ERR_ARG;
-    velocity.x = -sinf(angles.y) * speed;
-    velocity.z = -cosf(angles.y) * speed;
+    control_vehicle_motion_t motion = {
+        .velocity_mps = world->bodies[body].velocity_mps, .yaw_rad = angles.y,
+        .steer_rad = state->steer_rad, .distance_m = state->distance_m
+    };
+    control_status_t status = control_vehicle_advance(&motion, &control->vehicle_cfg,
+                                                       state->command, dt_s);
+    if (status != CONTROL_OK)
+        return status;
+    angles.y = motion.yaw_rad;
     if (scene_set_euler(world->scene, node, angles) != SCENE_OK)
         return CONTROL_ERR_SCENE;
-    if (physics_set_velocity(world, body, velocity) != PHYSICS_OK)
+    if (physics_set_velocity(world, body, motion.velocity_mps) != PHYSICS_OK)
         return CONTROL_ERR_PHYSICS;
     world->bodies[body].motion.own_friction = true;
-    state->distance_m += travel;
-    state->steer_rad = steer;
+    state->distance_m = motion.distance_m;
+    state->steer_rad = motion.steer_rad;
     vehicle_consume(state);
     return CONTROL_OK;
 }
@@ -134,6 +171,21 @@ static bool vehicle_valid_config(const control_vehicle_cfg_t *cfg)
            isfinite(cfg->reverse_mps) && cfg->reverse_mps > 0 &&
            cfg->steer_limit_rad > 0 && cfg->steer_limit_rad < VEHICLE_HALF_PI &&
            isfinite(cfg->steer_rate_rad_s) && cfg->steer_rate_rad_s > 0;
+}
+
+static bool vehicle_is_command(control_vehicle_command_t command)
+{
+    return fabsf(command.throttle) <= 1 && fabsf(command.steer) <= 1 &&
+           command.brake >= 0 && command.brake <= 1;
+}
+
+static bool vehicle_is_motion(const control_vehicle_motion_t *motion)
+{
+    assert(motion);
+    vec3_t velocity = motion->velocity_mps;
+    return isfinite(velocity.x) && isfinite(velocity.y) && isfinite(velocity.z) &&
+           isfinite(motion->yaw_rad) && isfinite(motion->distance_m) &&
+           fabsf(motion->steer_rad) < VEHICLE_HALF_PI;
 }
 
 static control_vehicle_command_t vehicle_pending(control_vehicle_command_t previous,

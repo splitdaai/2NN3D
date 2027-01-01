@@ -49,12 +49,13 @@ struct course_record {
 #define COURSE_COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
 static const course_name_t COURSE_AXES[] = {
-    {"forward", DEMO_ACTION_FORWARD}, {"strafe", DEMO_ACTION_STRAFE},
-    {"jump", DEMO_ACTION_JUMP}, {"brake", DEMO_ACTION_BRAKE},
+    {"forward", DEMO_ACTION_FORWARD}, {"steer", DEMO_ACTION_STEER},
+    {"parking-brake", DEMO_ACTION_PARKING_BRAKE}, {"brake", DEMO_ACTION_BRAKE},
     {"rise", DEMO_ACTION_RISE}, {"look-x", DEMO_ACTION_LOOK_X}, {"look-y", DEMO_ACTION_LOOK_Y}
 };
 static const course_name_t COURSE_EDGES[] = {
-    {"jump", DEMO_ACTION_JUMP}, {"toggle", DEMO_ACTION_TOGGLE}, {"reset", DEMO_ACTION_RESET},
+    {"parking-brake", DEMO_ACTION_PARKING_BRAKE},
+    {"toggle", DEMO_ACTION_TOGGLE}, {"reset", DEMO_ACTION_RESET},
     {"debug", DEMO_ACTION_DEBUG}, {"quit", DEMO_ACTION_QUIT}, {"gust", DEMO_ACTION_GUST},
     {"grass", DEMO_ACTION_GRASS}, {"daylight", DEMO_ACTION_DAYLIGHT},
     {"shadows", DEMO_ACTION_SHADOWS}, {"impacts", DEMO_ACTION_IMPACTS},
@@ -477,7 +478,7 @@ static course_status_t course_add_axis(course_t *out, const course_words_t *word
     bool button = bind.source == INPUT_SOURCE_KEYS && bind.negative == INPUT_KEY_NONE;
     bool trigger = bind.source == INPUT_SOURCE_PAD_LEFT_TRIGGER ||
                    bind.source == INPUT_SOURCE_PAD_RIGHT_TRIGGER;
-    if ((bind.action == DEMO_ACTION_JUMP && !button) ||
+    if ((bind.action == DEMO_ACTION_PARKING_BRAKE && !button) ||
         (bind.action == DEMO_ACTION_BRAKE && !button && !trigger))
         return COURSE_ERR_FIELDS;
     out->axes[out->axis_count++] = bind;

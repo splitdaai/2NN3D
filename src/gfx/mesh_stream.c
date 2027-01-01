@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../mesh_stream_internal.h"
+#include "../core/mesh_stream_internal.h"
 #include "mesh_forecast.h"
 #include "nn3d/mesh_gpu.h"
 #include "nn3d/mesh_stream.h"
@@ -45,7 +45,7 @@ static size_t mesh_stream_retire(mesh_stream_t *stream);
 static void mesh_stream_dispatch(mesh_stream_t *stream, size_t budget,
                                  mesh_stream_frame_t *frame);
 
-/* Use a matching prepared page only if today's upload is still available. */
+/* Use prepared pages only for actual demand with an upload still available. */
 static void mesh_stream_start(mesh_stream_t *stream, size_t budget, mesh_stream_frame_t *frame);
 
 /* Consume a ready result without waiting for the worker. Always release CPU ownership. */
@@ -267,7 +267,8 @@ static void mesh_stream_start(mesh_stream_t *stream, size_t budget, mesh_stream_
     mesh_page_t *page = &stream->pages[stream->active];
     mesh_cpu_t cpu = {0};
     bool used = frame->uploaded_bytes || frame->status != MESH_OK;
-    if (!mesh_forecast_take(stream->forecast, used ? NULL : &cpu, stream->active)) {
+    if (page->predicted ||
+        !mesh_forecast_take(stream->forecast, used ? NULL : &cpu, stream->active)) {
         mesh_worker_submit(stream->worker, &page->file);
         return;
     }

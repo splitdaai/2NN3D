@@ -36,6 +36,9 @@ static void dogeos_expect(dogeos_t *session, uint64_t request, dogeos_kind_t kin
 /* Exercise all three progress events before polling. */
 static void dogeos_progress(void);
 
+/* Require a verified request for every display change, even across logout and reuse. */
+static void dogeos_items(void);
+
 /* Late callbacks cannot sign in after cancellation, storage reuse or another game's login. */
 static void dogeos_lifetime(void);
 
@@ -77,6 +80,7 @@ int main(void)
 {
     dogeos_arguments();
     dogeos_progress();
+    dogeos_items();
     dogeos_lifetime();
     dogeos_closures();
     dogeos_payloads();
@@ -136,6 +140,41 @@ static void dogeos_progress(void)
     CHECK(dogeos_begin(&session, &other) == DOGEOS_BUSY);
     CHECK(dogeos_logout(&session, request) == DOGEOS_OK);
     dogeos_expect(&session, request, DOGEOS_SIGNED_OUT, "");
+    dogeos_deinit(&session);
+}
+
+static void dogeos_items(void)
+{
+    dogeos_t session = {0};
+    uint64_t request = 0;
+    CHECK(dogeos_init(&session) == DOGEOS_OK);
+    CHECK(dogeos_begin(&session, &request) == DOGEOS_OK);
+    CHECK(dogeos_set_item(&session, request, "badge") == DOGEOS_ERR_STATE);
+    dogeos_event_t player = {.request = request, .kind = DOGEOS_SIGNED_IN, .text = TEST_PLAYER};
+    CHECK(dogeos_report(&session, &player) == DOGEOS_OK);
+    char item[] = "item_1";
+    CHECK(dogeos_set_item(&session, request, item) == DOGEOS_OK);
+    item[0] = 'X';
+    CHECK(dogeos_has_item(&session, "item_1"));
+    CHECK(dogeos_set_item(&session, request, "bad id") == DOGEOS_ERR_ARG);
+    char limit[DOGEOS_ITEM_MAX + 2] = {0};
+    memset(limit, 'a', DOGEOS_ITEM_MAX + 1);
+    CHECK(dogeos_set_item(&session, request, limit) == DOGEOS_ERR_ARG);
+    CHECK(dogeos_has_item(&session, "item_1"));
+    limit[DOGEOS_ITEM_MAX] = '\0';
+    CHECK(dogeos_set_item(&session, request, limit) == DOGEOS_OK);
+    CHECK(dogeos_has_item(&session, limit));
+    CHECK(dogeos_set_item(&session, request, "") == DOGEOS_OK);
+    CHECK(!dogeos_has_item(&session, limit) && !dogeos_has_item(&session, ""));
+    dogeos_expect(&session, request, DOGEOS_SIGNED_IN, TEST_PLAYER);
+    CHECK(dogeos_poll(&session, &player) == DOGEOS_EMPTY);
+    CHECK(dogeos_set_item(&session, request, "badge") == DOGEOS_OK);
+    CHECK(dogeos_logout(&session, request) == DOGEOS_OK);
+    dogeos_expect(&session, request, DOGEOS_SIGNED_OUT, "");
+    CHECK(dogeos_begin(&session, &player.request) == DOGEOS_OK);
+    CHECK(dogeos_report(&session, &player) == DOGEOS_OK);
+    CHECK(dogeos_set_item(&session, request, "badge") == DOGEOS_STALE);
+    CHECK(!dogeos_has_item(&session, "badge"));
     dogeos_deinit(&session);
 }
 
@@ -433,5 +472,6 @@ static void dogeos_fixture_signed_in(void)
     CHECK(dogeos_poll(&fixture.session, &current) == DOGEOS_EMPTY);
     CHECK(dogeos_current(&fixture.session, &current) == DOGEOS_OK);
     CHECK(current.kind == DOGEOS_SIGNED_IN && strcmp(current.text, TEST_PLAYER) == 0);
+    CHECK(dogeos_set_item(&fixture.session, current.request, "item") == DOGEOS_ERR_STATE);
     dogeos_fixture_deinit(&fixture);
 }

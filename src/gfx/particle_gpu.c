@@ -172,13 +172,7 @@ static void particle_gpu_draw(const particle_gpu_t *system, renderer_t *renderer
     glBlendFunc(GL_ONE, GL_ONE);
     for (size_t i = 0; i < system->count; ++i) {
         const particle_jet_t *jet = &system->jets[i];
-#ifdef NN3D_DRAW_TRACE
-        render_trace_begin(renderer, RENDER_TRACE_PARTICLES, 0, NN_REF_NONE);
-#endif
         particle_gpu_submit(system, jet, view);
-#ifdef NN3D_DRAW_TRACE
-        render_trace_end(renderer);
-#endif
         renderer->stats.draw_calls++;
         renderer->stats.triangles += PARTICLE_TRIANGLES * jet->count;
         renderer->stats.instances_drawn += jet->count;

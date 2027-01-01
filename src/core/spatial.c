@@ -22,6 +22,15 @@ static spatial_box_t spatial_merge(spatial_box_t a, spatial_box_t b);
 /* Translate slot order across the wrap from the deepest to the shallower leaves. */
 static size_t spatial_leaf(const spatial_t *index, size_t slot);
 
+/* Find the largest subtree starting at a valid slot of the borrowed index. */
+static size_t spatial_first_branch(const spatial_t *index, size_t start);
+
+/* Skip a complete subtree. Heap index zero marks the end of the search. */
+static size_t spatial_skip_branch(size_t node);
+
+/* Map a leaf of the borrowed index back to its application slot. */
+static size_t spatial_slot(const spatial_t *index, size_t leaf);
+
 spatial_status_t spatial_init(spatial_t *index, spatial_box_t *storage, size_t capacity,
                               size_t count)
 {
@@ -71,32 +80,24 @@ spatial_status_t spatial_set(spatial_t *index, size_t slot, const spatial_box_t 
     return SPATIAL_OK;
 }
 
+/* The public iterator uses NN_NONE for both invalid queries and exhaustion. */
 size_t spatial_next(const spatial_t *index, spatial_box_t query, size_t start)
 {
     if (!index || !index->nodes || start >= index->count || !spatial_valid(query))
         return NN_NONE;
-    size_t i = spatial_leaf(index, start);
-    /* Start at the largest subtree whose leftmost leaf is the requested slot. */
-    while (i % SPATIAL_CHILDREN == 0)
-        i /= SPATIAL_CHILDREN;
-    for (;;) {
-        if (spatial_overlaps(query, index->nodes[i])) {
-            if (i >= index->count) {
-                if (i < index->first_leaf)
-                    i += index->count;
-                return i - index->first_leaf;
-            }
-            i *= SPATIAL_CHILDREN;
+    const spatial_box_t *nodes = index->nodes;
+    size_t node = spatial_first_branch(index, start);
+    const size_t limit = SPATIAL_BOXES_PER_SLOT * index->count;
+    for (size_t visited = 0; node && visited < limit; ++visited) {
+        if (!spatial_overlaps(query, nodes[node])) {
+            node = spatial_skip_branch(node);
             continue;
         }
-        /* Skip this whole branch and climb past exhausted right siblings. */
-        while (i % SPATIAL_CHILDREN) {
-            if (i == 1)
-                return NN_NONE;
-            i /= SPATIAL_CHILDREN;
-        }
-        ++i;
+        if (node >= index->count)
+            return spatial_slot(index, node);
+        node *= SPATIAL_CHILDREN;
     }
+    return NN_NONE;
 }
 
 static bool spatial_valid(spatial_box_t box)
@@ -130,4 +131,31 @@ static size_t spatial_leaf(const spatial_t *index, size_t slot)
     if (leaf >= SPATIAL_BOXES_PER_SLOT * index->count)
         leaf -= index->count;
     return leaf;
+}
+
+static size_t spatial_first_branch(const spatial_t *index, size_t start)
+{
+    size_t node = spatial_leaf(index, start);
+    assert(node >= index->count);
+    while (node % SPATIAL_CHILDREN == 0)
+        node /= SPATIAL_CHILDREN;
+    return node;
+}
+
+static size_t spatial_skip_branch(size_t node)
+{
+    assert(node > 0);
+    /* Climb past exhausted right siblings before crossing to the next subtree. */
+    while (node % SPATIAL_CHILDREN)
+        node /= SPATIAL_CHILDREN;
+    return node ? node + 1 : 0;
+}
+
+static size_t spatial_slot(const spatial_t *index, size_t leaf)
+{
+    assert(index && leaf >= index->count);
+    assert(leaf < SPATIAL_BOXES_PER_SLOT * index->count);
+    if (leaf < index->first_leaf)
+        leaf += index->count;
+    return leaf - index->first_leaf;
 }

@@ -6,9 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gltf_gpu_internal.h"
 #include "gltf_import.h"
 #include "utf8.h"
-#include "../gltf_gpu_internal.h"
 
 enum { GLTF_ESCAPE_BYTES = 6 };
 

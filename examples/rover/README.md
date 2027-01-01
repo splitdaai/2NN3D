@@ -1,5 +1,6 @@
 # Rover
 
+Drive the Cybertruck on the terrain course in solo, two-driver or rewind mode.
 Follow the [build instructions](../../README.md#build-and-test), then launch the game from the repository root.
 
 ```sh
@@ -7,21 +8,25 @@ Follow the [build instructions](../../README.md#build-and-test), then launch the
 ```
 
 Run `ctest --test-dir build -R rover_compare_test -V` with a display to compare color and grayscale.
-The [run spec](compare.json) maps the shared push-jump fixture to forward, strafe and jump
-(actions 0, 1 and 5). [Save the captures and measurements](../../docs/run-comparison.md)
+The [run spec](compare.json) maps the [driving fixture](tests/drive.nnrp) to throttle,
+steering and brake (actions 0, 1 and 25). Steering determines the heading. Keep both
+recorded look angles at zero. Run [the generator](tests/make_drive.py) to reproduce
+the inputs. [Save the captures and measurements](../../docs/run-comparison.md)
 to recheck all 300 ticks without a display.
 
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| W A S D or arrows | Drive, or fly in free camera |
+| W / S or Up / Down | Accelerate or reverse |
+| A / D or Left / Right | Steer, or move sideways in free flight |
 | Mouse or right stick | Turn and tilt the chase boom, or look in free flight |
 | Left stick | Drive or fly |
-| South button | Tap for a short jump or hold for a high jump |
+| Left Shift or left trigger | Brake |
+| South button | Apply the parking brake |
 | West or 9, East or 0 | Request a half-strength pulse, or stop it with zero scale |
 | Enter | Print a frame of input to the console |
-| Space | Tap for a short jump, hold for a high jump, or rise in free camera |
+| Space | Apply the parking brake, or rise in free flight |
 | Left Ctrl | Descend in free camera |
 | C or North (Y) | Switch between chase camera and free flight, with a short audio cue |
 | F1 | Draw colliders |
@@ -32,7 +37,7 @@ to recheck all 300 ticks without a display.
 | F7 | Cycle exposure, tone mapping and the bright-light comparison described below |
 | F8 | Cycle bloom, add a vignette, show stage times, then turn the effects off |
 | F9 | Cycle off, 4x MSAA, FXAA and 8x terrain anisotropy within hardware limits |
-| M | Toggle a metallic finish on the rover |
+| M | Switch between steel and matte body panels |
 | L | Toggle a warm point light and a cool spotlight over the starting lane |
 | G | Toggle grass and stones |
 | H | Toggle a moving sun, sky and height fog |
@@ -69,17 +74,11 @@ four times the direct, ambient and sky light. Compare highlights in AUTO LIGHT 4
 with RGBA8 LIGHT 4X, which forces the 8-bit path. They match when float targets are
 unavailable. The next press restores the original view.
 
-Press **M** to see the metal finish. Orbit the camera to catch highlights on the
-raised edges of the blue panels. A normal map shapes those edges. A packed map
-alternates polished and rough metal and keeps the yellow stripe painted. Its red
-channel darkens ambient light along panel seams. The polished surfaces reflect the
-sky cubemap, with rougher surfaces using blurrier mip levels. The reflection
-follows the selected sky intensity. The daylight preview supplies its own
-ambient light. Three amber bars use an emissive map and stay lit in shadow.
-Press **M** again to restore the original finish.
+Orbit the chase camera to watch the sky reflect in the steel body panels.
+Press **M** to compare the matte finish. Press it again to restore the original material.
 
-Run `./build/examples/rover/rover --vehicle=cybertruck --ibl` or use
-`?vehicle=cybertruck&ibl=1` in the browser to prefilter the sky at startup.
+Run `./build/examples/rover/rover --ibl` or use
+`?ibl=1` in the browser to prefilter the sky at startup.
 Compare the roof and side panels at grazing angles with the same drive without
 `--ibl`. The roughest reflections now gather light from the whole facing hemisphere.
 The moving daylight preview still uses its own sky.
@@ -91,7 +90,7 @@ parameters, for example `?baked-bounce=1&live-bounce=1&local-reflections=1`.
 
 ```sh
 ./build/examples/rover/rover --baked-bounce
-./build/examples/rover/rover --vehicle=cybertruck --probe-bounce
+./build/examples/rover/rover --probe-bounce
 ./build/examples/rover/rover --live-bounce
 ./build/examples/rover/rover --local-reflections
 ./build/examples/rover/rover --baked-bounce --live-bounce --local-reflections
@@ -103,20 +102,20 @@ sun on the crate. Local reflections start with the metal finish enabled. Orbit t
 to follow the cool highlight across the roof or use **M** to compare the matte finish.
 The lamp and crate approximations only affect lighting.
 
-With `--probe-bounce` or `?vehicle=cybertruck&probe-bounce=1`, drive towards the
+With `--probe-bounce` or `?probe-bounce=1`, drive towards the
 push crate. A white work light moves with the vehicle. The orange proxy for the crate
 bounces that light onto nearby meshes in the starting lane. Move the crate or drive
 away to see the reflected light change. Three of the 27 probes update per draw.
 Adding `--baked-bounce` includes the amber emitter in the same starting-lane grid.
 
 For a wet course, run `./build/examples/rover/rover --wet-track`. The terrain receives
-a blue water tint and moving ripples. The rover keeps its paint response. Lane lamps
+a blue water tint and moving ripples. The truck keeps its steel finish. Lane lamps
 and scattered props start enabled. Toggle **L** to check the light on the ground and
-stones, **G** to hide ground cover, and **M** to inspect the paint under the same light.
+stones, **G** to hide ground cover, and **M** to inspect the panels under the same light.
 The preset changes presentation only. Omit the flag for the usual dry course.
 
-Run `./build/examples/rover/rover --vehicle=cybertruck --grain` or open
-`rover.html?vehicle=cybertruck&grain=1` to see fine terrain relief. Drive slowly
+Run `./build/examples/rover/rover --grain` or open
+`rover.html?grain=1` to see fine terrain relief. Drive slowly
 and orbit the camera. The pattern stays on the ground and fades towards the horizon.
 Add `--wet-track` to see how the same relief breaks up specular highlights.
 Omit `--grain` for the original surface. The truck, course geometry and grip stay the same.
@@ -138,74 +137,46 @@ model and connection type with the terminal or DevTools output for each run.
 1. Hold left stick forward and right stick right. Press Enter and check that frame time
    and both inputs are positive while driving and turning. Tilt the boom vertically,
    then press C to try free look. Stick rates use up to 0.25 seconds per frame.
-2. Return to chase. Hold South and both sticks. Check that only one jump press is
+2. Return to chase. Hold South and both sticks. Check that only one parking brake press is
    logged. Unplug while holding them. With mouse and keyboard still, press Enter
-   twice. All axes, jump and pressed should be zero. The rover can coast to a stop.
-3. Centre the controls and reconnect. In Chrome refocus and tap a non-jump button
+   twice. All axes, parking and pressed should be zero. The rover can coast to a stop.
+3. Centre the controls and reconnect. In Chrome refocus and tap another button
    if needed. Sample again, then drive, look and press South once for one new edge.
 4. Press West for a 250 ms pulse, then East for zero scale. Repeat using 9 and 0 on a
    pad without rumble. Try 9 while disconnected. Record both the reported result
    and any vibration. Zero means submitted, -2 disconnected, -3 unsupported and
    -4 submission failed. Chrome can deny a submitted request asynchronously.
 
-A contributor reported passing the wired Xbox controller checklist on macOS
-desktop and Chrome using the Rover test build from `c2ebf71`.
-
-| Physical run | Drive and look | Unplug, reconnect and jump | Vibration pulse and stop |
-| --- | --- | --- | --- |
-| Desktop | Pass | Pass | Pass |
-| Chrome | Pass | Pass | Pass |
-
-The physical run used one USB controller. The unsupported-device return was
-checked with a virtual SDL joystick and a simulated browser controller without
-a vibration actuator.
-
 ## Drive the Cybertruck
 
-Run `./build/examples/rover/rover --vehicle=cybertruck` or load
-[`rover.html?vehicle=cybertruck`](http://localhost:8765/rover.html?vehicle=cybertruck)
-after following the [browser instructions](#browser). Click the canvas for mouse capture.
-Use **R** to start from the course spawn in chase view.
-
-| In chase view | Truck control |
-| --- | --- |
-| W / S, Up / Down or left stick vertical | Accelerate forward or reverse |
-| A / D, Left / Right or left stick horizontal | Steer the front wheels |
-| Left Shift or left trigger | Brake |
-| Space or South button | Parking brake |
-| Mouse or right stick | Orbit and tilt the camera independently of steering |
+Load [Rover](http://localhost:8765/rover.html) after following the
+[browser instructions](#browser). Click the canvas for mouse capture.
+Use **R** to return to the course spawn in chase view.
 
 Hold **W** to push the crate. Park and orbit to inspect the front wheels as you
 steer, then drive over a rise to see the suspension move. The camera recentres
 as you drive. **C** still switches to free flight. **M** switches the steel panels
-between their authored finish and a nonmetallic preview. The other preview keys below
-work in both vehicles.
+between their authored finish and a nonmetallic preview.
 
 The truck uses the engine's vehicle controls, wheel rig and bounded physics body.
 The rig reads the four hub positions from the [model](assets/meshes/README.md) and
 rolls the wheels by actual travel after collision response. **F1** shows the single
 axis-aligned box used for contacts. It matches the starting heading most closely.
 The body tilts and the wheels follow terrain visually, without individual tire colliders.
-The course's positive strafe axis points right, so the drive preset enables
+The course's positive steering axis points right, so the drive preset enables
 `steer_positive_right` for both keys and gamepads.
 
-Run `./build/examples/rover/rover --vehicle=cybertruck --self-test truck.ppm` with a
+Run `./build/examples/rover/rover --self-test truck.ppm` with a
 display to exercise a turn, wheel rotation, braking and crate contact and save a frame.
-The shorthand `--truck-test truck.ppm` runs the same check. CTest runs
-`rover_truck_test` without the picture file.
+CTest runs `rover_self_test` without the picture file.
 The [asset generator](assets/README.md) rebuilds the GLB with the course.
 To check the wheel pivots after importing Meshopt or Draco geometry, run the
 [headless truck replay](../../tools/gltf/README.md#checking-a-truck-and-its-wheel-pivots).
 
-The classic rover remains the default. Select it explicitly with `--classic`,
-`--vehicle=classic` or `?vehicle=classic`. Multiplayer and rewind use the classic rover only.
+## Course landmarks
 
-## Movement practice
-
-Press **R** to face down the track. Hold **A** to drive left onto the low wooden
-platform. Its 20 cm edge is below the 25 cm step limit. Keep going toward the orange
-bank. The rover can follow gentle rises but loses traction on the steep face.
-**F1** shows the platform's collider.
+Press **R** to face down the track. The low wooden platform sits on the left.
+Press **F1** to see its collider.
 
 Look just beyond the platform for the yellow double-chevron sign. Press **C** to fly
 around it and see the frame and striped post. The sign is a [Blender model](../../tests/assets/gltf/README.md)
@@ -213,14 +184,9 @@ loaded from `assets/meshes/marker.glb`. The generated `assets/marker-world.json`
 through the engine's [JSON world loader](../../docs/world-loader.md). Its two nodes share
 four materials across seven primitives. It is a visual marker with no collider.
 
-Try tapping **Space**, then holding it through the top of a jump. Releasing early
-cuts the climb. You can steer in the air, and the descent is faster than the climb.
-At 60 Hz a jump still works for five steps after driving off the platform. Pressing
-up to six steps before landing queues a jump for touchdown.
-
 ## Impact preview
 
-Press **F4**, then jump with **Space** or drive straight into the crate with **W**.
+Press **F4**, then drive straight into the crate with **W**.
 The HUD changes from **IMPACT - READY** to **IMPACT - LAND** or **IMPACT - PROP**
 when the rover approaches a contact at 2 m/s or faster. The game holds that pose for
 four 60 Hz intervals, about 67 ms. Rendering and input continue. Press **F4** again
@@ -251,8 +217,8 @@ phases. Only the original flag casts a shadow and responds to **F2** gusts.
 
 ## Roof windsock
 
-Hold **W** to inflate the striped windsock, then strafe with **A** or **D**. The mouth
-turns first and the tip follows. Jump with **Space** to see it dip on the way up.
+Hold **W** to inflate the striped windsock, then steer with **A** or **D**. The mouth
+turns first and the tip follows. Brake with **Space** to see the cloth settle.
 Release the keys to let it hang again, or press **R** to reset it immediately.
 
 While parked, press **F2** to send a gust across the roof. The HUD names the curve
@@ -328,7 +294,7 @@ for 0.75 pixels or `--planar=ultra` for a fresh capture on every visible draw.
 Browser builds accept `?planar=quality`, `?planar=performance` and `?planar=ultra`.
 All three use a full-size target. Leave the option out for the ordinary course.
 
-Run `rover --vehicle=cybertruck --hybrid-reflections --wet-track` to see the panel
+Run `rover --hybrid-reflections --wet-track` to see the panel
 trace reflections across the wet surface. In the browser, add
 `hybrid-reflections=1&wet-track=1` to the query string. The hybrid option enables
 the panel and works with any of the three refresh presets. Objects outside the
@@ -437,6 +403,15 @@ After **JOIN FAILED**, sign out and back in for a fresh pass. This mode demonstr
 remote match membership while driving locally. Use `--multiplayer` separately for
 the local convoy.
 
+### Optional Trail badge
+
+Enable [the game service's shop](../../services/dogeos/README.md#optional-purchases)
+to offer a cosmetic HUD badge. Review and approve it on the signed-in
+[web game page](../../services/dogeos/web/README.md#optional-purchase).
+After verification, **TRAIL BADGE** appears beside the sign-in status. Desktop checks
+the same account on login and every 30 seconds. Loss of ownership or logout hides
+the badge. It has no effect on driving or match admission.
+
 ### Offline DogeOS sign-in
 
 Run `./build/examples/rover/rover --dogeos-offline` or open `rover.html?dogeos=offline`.
@@ -457,7 +432,7 @@ The sign-in prompt sits above the driving and course bearing prompt. Use the fol
 
 Launch `rover --camera-motion` or open `rover.html?camera_motion=1` in the browser.
 Use **C** to return to chase view if you saved the free camera. Accelerate, reverse
-and jump with **Space**. The view leads the rover, widens at speed and follows
+and brake with **Space**. The view leads the truck, widens at speed and follows
 height changes smoothly. A hard landing on the terrain adds a short shake.
 Start without the flag to keep the rigid camera. Multiplayer and scripted tests
 always use the rigid camera, regardless of flag order.
@@ -490,14 +465,14 @@ lines and `#` comments are allowed. The loader reports the file and physical lin
 | `panel` | Optional mirror (at most one). X, Z, width, height and depth in metres, then RGB tint and reflection mix in [0, 1] |
 | `step` | X, Z, width and height in metres for a stationary square platform |
 | `axis` | Action followed by `keys POSITIVE NEGATIVE`, `mouse-x`, `mouse-y` or a pad source |
-| `edge` | Action and physical key name, for example `edge jump space` |
+| `edge` | Action and physical key name, for example `edge parking-brake space` |
 
 A course needs one player, at least one prop, one axis and one edge. Quaternions are
 normalized. Box props can turn in quarter turns that keep their faces axis-aligned.
 For the truck brake, use a one-sided key such as `axis brake keys lshift none`
 or a trigger such as `axis brake pad-left-trigger`.
 The optional `push-crate` designates one dynamic crate for the scripted push test.
-Pair `edge jump space` with `axis jump keys space none` to distinguish a tap from a hold.
+Pair `edge parking-brake space` with `axis parking-brake keys space none` to distinguish a tap from a hold.
 The default solo pause controls are `edge pause tab` and `edge pause pad-start`.
 Changing these leaves Tab available for switching seats in multiplayer.
 For the left stick use `pad-forward` (inverted Y), `pad-left-x` or `pad-left-y`.
@@ -510,8 +485,8 @@ See the shipped course for all action names. To change the default course, follo
 
 ## Terrain meshlets
 
-Run `./build/examples/rover/rover --vehicle=cybertruck --meshlets` or use
-`?vehicle=cybertruck&meshlets=1` in the browser. The terrain keeps one draw per view,
+Run `./build/examples/rover/rover --meshlets` or use
+`?meshlets=1` in the browser. The terrain keeps one draw per view,
 trimming hidden rows of triangles at either end of its index buffer.
 Terrain sampling, collision and the shadow pass are unchanged.
 
@@ -582,8 +557,8 @@ is a separate solo run. Start it without `--multiplayer`, `--rewind` or `--self-
 
 ### Prepare optional uploads in spare frames
 
-Start with `rover --vehicle=cybertruck --warm-detail` or
-`?vehicle=cybertruck&warm-detail=1`. This trades a little startup time and CPU memory
+Start with `rover --warm-detail` or
+`?warm-detail=1`. This trades a little startup time and CPU memory
 for earlier uploads. It decodes the packaged preview meshes before play, then uses
 [GPU timing](../../include/nn3d/gpu_schedule.h) to upload at most one mesh per frame.
 The first upload includes the cutout texture. Each job needs an estimated 1 ms of
@@ -592,8 +567,7 @@ not a deadline guarantee.
 
 **Y** immediately uploads any remaining detail, even without timer support. Opening in
 preview, streaming pages and the scripted tour bypass this option. Render settings,
-shadows and the mesh thresholds stay unchanged. Run `rover --vehicle=cybertruck
---warm-detail --self-test` to exercise a partial upload followed by immediate demand.
+shadows and the mesh thresholds stay unchanged. Run `rover --warm-detail --self-test` to exercise a partial upload followed by immediate demand.
 
 ### Compare the two presets
 
@@ -630,7 +604,7 @@ a trim or fine mesh using a three-pixel screen error threshold. The preview allo
 32 KiB of uploads per frame and 44 KiB of resident optional geometry. The counters
 show what was drawn, including a coarser version while a page loads.
 
-Try `./build/examples/rover/rover --vehicle=cybertruck --lod=predict` to prefetch
+Try `./build/examples/rover/rover --lod=predict` to prefetch
 one page while driving. The chase view uses the vehicle's velocity to look 0.4 seconds
 ahead. Pausing or switching to the free camera restores demand-only streaming.
 The detail thresholds and byte limits stay the same.
@@ -638,9 +612,10 @@ The detail thresholds and byte limits stay the same.
 On desktop add `--lookahead` to `--lod=stream` to prepare detail as you turn or
 move. The preview samples the next 125 and 250 milliseconds. A second worker can
 hold up to two decoded crate pages in 44 KiB of CPU payload, excluding temporary
-decode memory. It drops stale predictions on a camera cut. While active, camera
-lookahead takes precedence over `--lod=predict`. Only the main view and reflection
-can request uploads. The same upload and GPU limits apply.
+decode memory. It drops stale predictions on a camera cut. Only the main view
+and reflection can request uploads. The same upload and GPU limits apply. The
+extra visibility tests and file reads are optional and disabled by default.
+With `--lod=predict`, Rover uses vehicle velocity only and ignores `--lookahead`.
 
 For a dedicated browser package, activate Emscripten and run
 
@@ -653,14 +628,14 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory build-stream/examples/r
 Open [the near camera](http://127.0.0.1:8765/rover.html?lod=full&lod-frame=0).
 The stream build removes both optional meshes from `rover.data` and stages them
 in `assets/meshes` alongside the worker script in the package. The worker requests
-only visible detail by default. Try `?vehicle=cybertruck&lod=predict` in the stream build
+only visible detail by default. Try `?lod=predict` in the stream build
 to enable the same prediction. With `?lod=lean` requests stop at trim. Use a separate build
 directory for `NN3D_ROVER_THIN`, which omits the fine file entirely.
 
 ## KTX2 rock texture
 
 The default game uses the generated BMP. To try a matching lossless KTX2, start
-at the repository root with [the KTX tools](../../tools/compilation.md#ktx2-textures)
+at the repository root with [the KTX tools](../../docs/compilation.md#ktx2-textures)
 on PATH. These commands put all generated files in a new build directory.
 
 ```sh
@@ -672,7 +647,7 @@ sys.stdout.buffer.write(rgb_png(64, 64, rock_color))') > build-rock/source.png
 python3 -B tools/compile_ktx.py --target lossless build-rock/source.png build-rock/texture.ktx2
 cmake -S . -B build-rock -DNN3D_ROVER_KTX2="$PWD/build-rock/texture.ktx2"
 cmake --build build-rock --target rover
-build-rock/examples/rover/rover --vehicle=cybertruck --self-test build-rock/frame.ppm
+build-rock/examples/rover/rover --self-test build-rock/frame.ppm
 ```
 
 Use the same CMake setting with `emcmake` for WebGL. GPU block targets can
@@ -704,7 +679,7 @@ To save a frame from the native self-test, run `./build/examples/rover/rover --s
 
 ## Source
 
-[game.c](game.c) implements the nn3d callbacks. [rover.c](rover.c) manages the window and advances the simulation at a fixed timestep. [demo.c](demo.c) sets up the scene, camera, and lighting. [selftest.c](selftest.c) runs the scripted driving checks for `--self-test`.
+[game.c](game.c) implements the nn3d callbacks. [rover.c](rover.c) manages the window and advances the simulation at a fixed timestep. [demo.c](demo.c) sets up the scene, camera, and lighting. [selftest.c](tests/selftest.c) runs the scripted driving checks for `--self-test`.
 
 ## Two-driver practice
 
@@ -719,14 +694,15 @@ For WebGL, build with Emscripten and serve the web build over HTTP. Open
 and two clients in process. They use separate seeded loopback links with 40 ms
 one-way delay and 10% packet loss. No external server is required.
 
-- Wait for the steering guide to arrive. Drive with **WASD** or the arrows.
-  Use the mouse to turn and **Tab** to take the other driver's seat. The
-  unattended rover follows a circular course using the guide sent by the host.
-- The rover with the mast is yours. Your client predicts its motion immediately
-  and reconciles it with the server. The other rover plays back six ticks behind
-  the estimated server time. **R** resets both. **C** switches to free flight.
-- This mode uses planar driving projected onto the terrain. Props stay in place.
-  Jumping, collision response and the **F4** impact preview belong to solo play.
+- Wait for the steering guide. Accelerate with **W**, steer with **A** and **D**,
+  and brake with **Left Shift** or **Space**. The mouse orbits the camera.
+  **Tab** switches seats. The unattended truck follows headings from the host.
+- The truck with the mast is yours. The client predicts throttle, steering and
+  brakes with the same engine model as the host. It replays pending commands
+  after a correction. The other truck's body and wheels play back six ticks
+  behind the estimated server time. **R** resets both. **C** switches to free flight.
+- Both trucks follow the terrain using the box height and four articulated wheels.
+  Props stay in place. Solo mode adds contact response, dust and the **F4** impact preview.
 
 The first HUD row shows the selected player, round-trip time from input receipts,
 estimated input loss in percent and total bytes sent plus received in the last
@@ -734,20 +710,22 @@ second. The second shows prediction corrections per second, mean correction
 distance in metres and the server's running count of repeated inputs.
 
 The host sends a 312-byte guide of compressed steering vectors and rotations
-on a dedicated reliable channel. Inputs and typed pose snapshots use a separate
+on a dedicated reliable channel. Inputs and vehicle snapshots use a separate
 route. The engine's [client session](../../include/nn3d/client.h) runs the connection, retries
 and byte budget for each driver. The deterministic handshake cookies are for this isolated simulation only.
 
 Run `ctest --test-dir build -R rover_multiplayer_test --output-on-failure` with
-a display or an offscreen GL driver to exercise both views and draw the HUD.
+a display or an offscreen GL driver to check steering, braking, seat changes and
+wheel rotation on the remote truck from both seats.
 
 ## Prediction and rewind
 
 Run `./build/examples/rover/rover --rewind` or open `rover.html?rewind=1` to watch a
-repeating solo example. It scripts a short drive and adds a small prediction error.
+repeating solo example. The truck accelerates into a right turn, then countersteers as a small
+prediction error builds up.
 
-- Rover saves the player at tick 40, restores that checkpoint and replays 12 steps for that
-  player alone. The HUD counts the steps.
+- Rover saves the truck at tick 40, including steering and wheel travel. It restores
+  that checkpoint at tick 52 and replays 12 steps. The HUD counts the steps.
 - A spring smooths the correction on a separate display graph. Watch the remaining error in
   centimetres fall to zero while the corrected simulation stays still.
 - A downward probe through the checkpoint reports `HISTORY 40 HIT` alongside `LIVE 52 CLEAR`.

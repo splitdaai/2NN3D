@@ -3,12 +3,14 @@
 #include <assert.h>
 #include <inttypes.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "convoy.h"
 #include "convoy_link.h"
+#include "nn3d/mat.h"
 #include "nn3d/prediction.h"
 #include "nn3d/replica.h"
 
@@ -21,23 +23,54 @@ enum {
     CONVOY_REDUNDANCY = 2,
     CONVOY_HOLD = 1,
     CONVOY_SEGMENT = 5,
+    CONVOY_BRAKE = 0, /* Analog pedal in the command payload. */
+    CONVOY_RESET = 1, /* A press must not repeat after a dropped packet. */
+    CONVOY_WHEEL_TURNS = 64,
     CONVOY_ROOM = 0,
     CONVOY_ROW_HEIGHT = 22,
     CONVOY_PERCENT = 100,
     CONVOY_BYTES = PACKET_PAYLOAD * SNAPSHOT_HISTORY
 };
-static const float CONVOY_SPEED = 4.0f;
-static const float CONVOY_LIMIT = 30;
 static const float CONVOY_SEPARATION = 3;
 static const double CONVOY_THRESHOLD = 0.015;
 static const replica_playback_t CONVOY_PLAYBACK = {
     .ticks_per_second = ROVER_SIM_HZ, .delay_ticks = 6, .extrapolation_ticks = 2
 };
 
+/* The same bounded inputs and complete state drive both prediction and replay. */
 typedef struct {
     float step_s;
     vec3_t spawn;
+    physics_bounds_t bounds;
+    float radius_m;
+    float period_m; /* Whole wheel turns, so wrapping never changes the displayed spin. */
 } convoy_motion_t;
+
+typedef struct {
+    vec3_t position;
+    control_vehicle_motion_t drive;
+    uint8_t teleport;
+    bool failed; /* Prediction callbacks have no status return. Never sent on the wire. */
+} convoy_car_t;
+
+/* Each channel covers the course, speed caps, wrapped yaw, steering or signed wheel travel. */
+static const replica_field_t CONVOY_FIELDS[] = {
+    {.offset = offsetof(convoy_car_t, position), .kind = REPLICA_VEC3, .extent = 32},
+    {.offset = offsetof(convoy_car_t, drive.velocity_mps), .kind = REPLICA_VEC3, .extent = 16},
+    {.offset = offsetof(convoy_car_t, drive.yaw_rad), .kind = REPLICA_FLOAT, .extent = 4},
+    {.offset = offsetof(convoy_car_t, drive.steer_rad), .kind = REPLICA_FLOAT, .extent = 1},
+    {.offset = offsetof(convoy_car_t, drive.distance_m), .kind = REPLICA_FLOAT, .extent = 128},
+    {.offset = offsetof(convoy_car_t, teleport), .kind = REPLICA_FLAG}
+};
+static const replica_schema_t CONVOY_SCHEMA = {
+    .type = CONVOY_PROTOCOL, .object_bytes = sizeof(convoy_car_t), .fields = CONVOY_FIELDS,
+    .count = sizeof(CONVOY_FIELDS) / sizeof(CONVOY_FIELDS[0])
+};
+
+typedef struct {
+    replica_pose_t root;
+    wheel_motion_t wheels;
+} convoy_pose_t;
 
 /* Each driver predicts its own state and buffers only the other car for presentation. */
 typedef struct {
@@ -46,9 +79,10 @@ typedef struct {
     prediction_t prediction;
     prediction_buffer_t commands;
     prediction_stats_t stats;
-    replica_pose_t local;
-    replica_pose_t authority;
+    convoy_car_t local;
+    convoy_car_t authority;
     replica_track_t remote;
+    replica_track_t axle;
     replica_clock_t clock;
     snapshot_t history;
     uint8_t storage[CONVOY_BYTES];
@@ -57,7 +91,7 @@ typedef struct {
 
 struct convoy {
     demo_t *demo;
-    size_t ghost;
+    wheel_rig_t ghost;
     size_t active;
     server_t server;
     convoy_driver_t drivers[CONVOY_DRIVERS];
@@ -70,7 +104,9 @@ struct convoy {
 
 /* Start the borrowed room and its two loopback clients. */
 static rover_status_t convoy_start(convoy_t *convoy, float step_s);
-/* Add the initially hidden remote car to a borrowed scene. */
+/* Set up the network endpoints with the player truck's bounds and wheel radius. */
+static rover_status_t convoy_drivers(convoy_t *convoy, snapshot_layout_t layout, float step_s);
+/* Build the second articulated truck on its first received pose. */
 static rover_status_t convoy_add_ghost(convoy_t *convoy);
 /* Initialize one driver with disjoint receive history. */
 static rover_status_t convoy_driver_init(convoy_driver_t *driver, snapshot_layout_t layout);
@@ -78,12 +114,16 @@ static rover_status_t convoy_driver_init(convoy_driver_t *driver, snapshot_layou
 static uint64_t convoy_cookie(void *context, net_peer_t peer, uint64_t nonce, uint64_t issued);
 /* Advance one bounded planar state identically on client and host. */
 static void convoy_move(void *state, const prediction_command_t *command, const void *context);
-/* Compare positions without assuming alignment of saved bytes. */
+/* Limit planar motion to the course, accumulating only actual wheel travel. */
+static void convoy_integrate(convoy_car_t *car, const convoy_motion_t *motion, float distance_m);
+/* Compare vehicle state in metres without assuming alignment of saved bytes. */
 static double convoy_error(const uint8_t *saved, const void *authority, const void *context);
 /* Route borrowed server events, latching failures for the fixed-step caller. */
 static void convoy_event(void *context, const server_event_t *event);
 /* Simulate the next authority tick after initial buffering. */
 static rover_status_t convoy_publish(convoy_t *convoy);
+/* Advance one authoritative car, skipping one-shot inputs on a repeated command. */
+static rover_status_t convoy_advance_car(convoy_driver_t *driver);
 /* Drain one endpoint, bounded by the loopback queue capacity. */
 static rover_status_t convoy_poll(convoy_t *convoy, convoy_driver_t *driver, size_t side);
 /* Route one event to its receiving endpoint. */
@@ -93,17 +133,25 @@ static rover_status_t convoy_dispatch(convoy_t *convoy, convoy_driver_t *driver,
 static rover_status_t convoy_receive(convoy_driver_t *driver, const net_event_t *event);
 /* Reconcile a local row or append a delayed remote pose. */
 static rover_status_t convoy_record(convoy_driver_t *driver, const uint8_t *row);
+/* Turn a simulated planar car into a presentation pose. */
+static replica_pose_t convoy_root(const convoy_car_t *car);
+/* Queue the body and wheel orientation on the same delayed clock. */
+static rover_status_t convoy_track(convoy_driver_t *driver, const convoy_car_t *car);
 /* Send one predicted command plus recent inputs for loss recovery. */
 static rover_status_t convoy_input(convoy_t *convoy, convoy_driver_t *driver);
 /* Select manual steering or the reliable autopilot guide. */
 static rover_status_t convoy_command(const convoy_t *convoy, prediction_command_t *out,
                                       const convoy_driver_t *driver);
+/* Steer toward the next heading on the host's circular course. */
+static control_vehicle_command_t convoy_guide(const convoy_driver_t *driver, uint32_t tick);
 /* Present the selected driver's predicted state and the other driver's delayed replica. */
 static rover_status_t convoy_present(convoy_t *convoy);
 /* Sample both cars without advancing either clock. A seat switch replaces both endpoints. */
-static rover_status_t convoy_show(const convoy_t *convoy, bool switched);
+static rover_status_t convoy_show(convoy_t *convoy, bool snap);
+/* Sample the other seat's delayed body and wheel pose at the same instant. */
+static rover_status_t convoy_sample(const convoy_driver_t *driver, convoy_pose_t *out);
 /* Project onto the terrain. Replace both endpoints on a seat change or teleport. */
-static rover_status_t convoy_place(const demo_t *demo, size_t node, replica_pose_t pose,
+static rover_status_t convoy_place(const demo_t *demo, const wheel_rig_t *rig, convoy_pose_t pose,
                                    bool switched);
 /* Move and turn one node. A snap replaces both interpolation endpoints. */
 static scene_status_t convoy_set_pose(scene_t *scene, size_t node, replica_pose_t pose,
@@ -118,7 +166,8 @@ rover_status_t convoy_create(convoy_t **out, demo_t *demo, float step_s)
     if (!out)
         return ROVER_ERR_ARG;
     *out = NULL;
-    if (!demo || !demo->host.scene || !(step_s > 0))
+    if (!demo || !demo->host.scene || !demo->host.physics || !demo->rig.count ||
+        !isfinite(step_s) || !(step_s > 0))
         return ROVER_ERR_ARG;
     convoy_t *convoy = calloc(1, sizeof(*convoy));
     if (!convoy)
@@ -229,6 +278,11 @@ bool convoy_is_live(const convoy_t *convoy)
     return convoy && convoy->drivers[0].remote.count && convoy->drivers[1].remote.count;
 }
 
+const wheel_rig_t *convoy_remote_rig(const convoy_t *convoy)
+{
+    return convoy && convoy->ghost.count ? &convoy->ghost : NULL;
+}
+
 static rover_status_t convoy_start(convoy_t *convoy, float step_s)
 {
     assert(convoy && convoy->demo);
@@ -244,7 +298,7 @@ static rover_status_t convoy_start(convoy_t *convoy, float step_s)
     if (started != SERVER_OK)
         return ROVER_ERR_BOOT;
     snapshot_layout_t layout = {0};
-    replica_status_t result = replica_layout(&REPLICA_POSE, &layout, PACKET_PAYLOAD,
+    replica_status_t result = replica_layout(&CONVOY_SCHEMA, &layout, PACKET_PAYLOAD,
                                                CONVOY_DRIVERS);
     if (result != REPLICA_OK)
         return ROVER_ERR_BOOT;
@@ -252,38 +306,48 @@ static rover_status_t convoy_start(convoy_t *convoy, float step_s)
                                                sizeof(convoy->storage));
     if (history != SNAPSHOT_OK)
         return ROVER_ERR_BOOT;
-    demo_t *demo = convoy->demo;
+    return convoy_drivers(convoy, layout, step_s);
+}
+
+static rover_status_t convoy_drivers(convoy_t *convoy, snapshot_layout_t layout, float step_s)
+{
+    assert(convoy && convoy->demo && step_s > 0);
+    const demo_t *demo = convoy->demo;
+    const physics_world_t *world = demo->host.physics;
+    const physics_body_t *body = &world->bodies[demo->player.body];
+    if (!body->bounded || body->shape != PHYSICS_SHAPE_AABB)
+        return ROVER_ERR_BOOT;
+    float radius = demo->rig.wheels[0].radius_m;
+    convoy_motion_t motion = {
+        .step_s = step_s, .spawn = demo->player.spawn, .bounds = body->centre_bounds,
+        .radius_m = radius, .period_m = (MAT_PI + MAT_PI) * radius * (float)CONVOY_WHEEL_TURNS
+    };
     for (size_t i = 0; i < CONVOY_DRIVERS; i++) {
         convoy_driver_t *driver = &convoy->drivers[i];
         driver->index = i;
-        driver->motion = (convoy_motion_t){.step_s = step_s, .spawn = demo->player.spawn};
+        driver->motion = motion;
         driver->motion.spawn.x += (float)i * CONVOY_SEPARATION;
-        driver->link.game = cfg.admission.game;
+        driver->link.game = convoy->server.cfg.admission.game;
         rover_status_t status = convoy_driver_init(driver, layout);
         if (status != ROVER_OK)
             return status;
     }
-    return convoy_add_ghost(convoy);
+    return ROVER_OK;
 }
 
 static rover_status_t convoy_add_ghost(convoy_t *convoy)
 {
-    assert(convoy && convoy->demo);
-    demo_t *demo = convoy->demo;
-    scene_t *scene = demo->host.scene;
-    scene_status_t added = scene_add(scene, &convoy->ghost, NN_NONE);
-    if (added != SCENE_OK)
-        return ROVER_ERR_BOOT;
-    added = scene_set_drawable(scene, convoy->ghost, demo->rover_mesh, demo->rover_tex);
-    if (added != SCENE_OK)
-        return ROVER_ERR_BOOT;
-    return scene_set_visible(scene, convoy->ghost, false) == SCENE_OK ? ROVER_OK : ROVER_ERR_BOOT;
+    assert(convoy && convoy->demo && !convoy->ghost.count);
+    /* Hiding an empty anchor would leave its drawable descendants visible at the origin. */
+    size_t root = NN_NONE;
+    demo_status_t status = demo_add_truck(convoy->demo, &convoy->ghost, &root);
+    return status == DEMO_OK ? ROVER_OK : ROVER_ERR_BOOT;
 }
 
 static rover_status_t convoy_driver_init(convoy_driver_t *driver, snapshot_layout_t layout)
 {
     assert(driver && driver->index < CONVOY_DRIVERS);
-    driver->local = (replica_pose_t){.position = driver->motion.spawn, .rotation = quat_identity()};
+    driver->local = (convoy_car_t){.position = driver->motion.spawn};
     driver->authority = driver->local;
     prediction_config_t cfg = {
         .state = &driver->local, .bytes = sizeof(driver->local), .context = &driver->motion,
@@ -311,26 +375,63 @@ static uint64_t convoy_cookie(void *context, net_peer_t peer, uint64_t nonce, ui
 static void convoy_move(void *state, const prediction_command_t *command, const void *context)
 {
     assert(state && command && context);
-    replica_pose_t *pose = state;
+    convoy_car_t *car = state;
     const convoy_motion_t *motion = context;
-    float scale = CONVOY_SPEED / (float)PREDICTION_AXIS_MAX;
-    pose->velocity = vec_make((float)command->strafe * scale, 0, (float)command->forward * scale);
-    vec3_t position = vec_add(pose->position, vec_scale(pose->velocity, motion->step_s));
-    position.x = vec_clampf(position.x, -CONVOY_LIMIT, CONVOY_LIMIT);
-    position.z = vec_clampf(position.z, -CONVOY_LIMIT, CONVOY_LIMIT);
-    pose->teleport = command->buttons != 0;
-    pose->position = pose->teleport ? motion->spawn : position;
-    float yaw = (float)command->yaw * CONVOY_PI / (float)INT16_MAX;
-    pose->rotation = quat_from_euler(vec_make(0, yaw, 0));
+    if (command->user[CONVOY_RESET]) {
+        *car = (convoy_car_t){.position = motion->spawn, .teleport = 1};
+        return;
+    }
+    control_vehicle_command_t input = {
+        .throttle = (float)command->forward / (float)PREDICTION_AXIS_MAX,
+        .steer = (float)command->strafe / (float)PREDICTION_AXIS_MAX,
+        .brake = (float)command->user[CONVOY_BRAKE] / (float)UINT8_MAX,
+        .parking_brake = command->buttons != 0
+    };
+    float distance = car->drive.distance_m;
+    control_status_t status = control_vehicle_advance(&car->drive, &DEMO_TRUCK_DRIVE, input,
+                                                       motion->step_s);
+    if (status != CONTROL_OK) {
+        car->failed = true;
+        return;
+    }
+    convoy_integrate(car, motion, distance);
+}
+
+static void convoy_integrate(convoy_car_t *car, const convoy_motion_t *motion, float distance_m)
+{
+    assert(car && motion && motion->period_m > 0);
+    control_vehicle_motion_t *drive = &car->drive;
+    physics_bounds_t limits = motion->bounds;
+    vec3_t before = car->position;
+    vec3_t next = vec_add(before, vec_scale(drive->velocity_mps, motion->step_s));
+    car->position.x = vec_clampf(next.x, limits.min_x, limits.max_x);
+    car->position.z = vec_clampf(next.z, limits.min_z, limits.max_z);
+    if (car->position.x != next.x)
+        drive->velocity_mps.x = 0;
+    if (car->position.z != next.z)
+        drive->velocity_mps.z = 0;
+    drive->yaw_rad = remainderf(drive->yaw_rad, MAT_PI + MAT_PI);
+    float moved = control_vehicle_moved(before, car->position, drive->yaw_rad);
+    drive->distance_m = remainderf(distance_m + moved, motion->period_m);
+    car->teleport = 0;
 }
 
 static double convoy_error(const uint8_t *saved, const void *authority, const void *context)
 {
-    (void)context;
-    replica_pose_t prior = {0};
+    assert(saved && authority && context);
+    convoy_car_t prior = {0};
     memcpy(&prior, saved, sizeof(prior));
-    const replica_pose_t *actual = authority;
-    return vec_length(vec_sub(prior.position, actual->position));
+    const convoy_car_t *actual = authority;
+    const convoy_motion_t *motion = context;
+    const control_vehicle_motion_t *a = &actual->drive;
+    const control_vehicle_motion_t *b = &prior.drive;
+    float yaw = remainderf(a->yaw_rad - b->yaw_rad, MAT_PI + MAT_PI);
+    float steering = fabsf(a->steer_rad - b->steer_rad);
+    float travel = remainderf(a->distance_m - b->distance_m, motion->period_m);
+    float velocity = vec_length(vec_sub(a->velocity_mps, b->velocity_mps));
+    float position = vec_length(vec_sub(prior.position, actual->position));
+    float angle = fmaxf(fabsf(yaw), steering) * DEMO_TRUCK_DRIVE.wheelbase_m;
+    return fmaxf(fmaxf(position, angle), fmaxf(fabsf(travel), velocity * motion->step_s));
 }
 
 static void convoy_event(void *context, const server_event_t *event)
@@ -360,16 +461,12 @@ static rover_status_t convoy_publish(convoy_t *convoy)
     replica_item_t items[CONVOY_DRIVERS] = {0};
     for (uint32_t i = 0; i < CONVOY_DRIVERS; i++) {
         convoy_driver_t *driver = &convoy->drivers[i];
-        prediction_command_t command = {0};
-        prediction_status_t result = prediction_buffer_take(&driver->commands, &command);
-        if (result != PREDICTION_OK)
-            return ROVER_ERR_STEP;
-        convoy_move(&driver->authority, &command, &driver->motion);
+        ROVER_TRY(convoy_advance_car(driver));
         items[i] = (replica_item_t){.id = i + 1, .op = REPLICA_UPDATE,
                                     .object = &driver->authority};
     }
     uint8_t scratch[PACKET_PAYLOAD] = {0};
-    replica_queue_t queue = {.items = items, .count = CONVOY_DRIVERS, .schema = &REPLICA_POSE,
+    replica_queue_t queue = {.items = items, .count = CONVOY_DRIVERS, .schema = &CONVOY_SCHEMA,
                              .scratch = scratch, .capacity = sizeof(scratch)};
     uint8_t wire[PACKET_PAYLOAD] = {0};
     size_t size = 0;
@@ -382,6 +479,19 @@ static rover_status_t convoy_publish(convoy_t *convoy)
     size_t sent = 0;
     server_status_t result = server_broadcast(&convoy->server, &sent, CONVOY_ROOM, payload);
     return result == SERVER_OK && sent == CONVOY_DRIVERS ? ROVER_OK : ROVER_ERR_STEP;
+}
+
+static rover_status_t convoy_advance_car(convoy_driver_t *driver)
+{
+    assert(driver);
+    prediction_command_t command = {0};
+    prediction_status_t result = prediction_buffer_take(&driver->commands, &command);
+    if (result != PREDICTION_OK)
+        return ROVER_ERR_STEP;
+    if (driver->commands.synthesized)
+        command.user[CONVOY_RESET] = 0;
+    convoy_move(&driver->authority, &command, &driver->motion);
+    return driver->authority.failed ? ROVER_ERR_STEP : ROVER_OK;
 }
 
 static rover_status_t convoy_poll(convoy_t *convoy, convoy_driver_t *driver, size_t side)
@@ -421,7 +531,7 @@ static rover_status_t convoy_receive(convoy_driver_t *driver, const net_event_t 
     uint8_t work[PACKET_PAYLOAD] = {0};
     snapshot_scratch_t scratch = {.bytes = work, .capacity = sizeof(work)};
     snapshot_view_t frame = {.bytes = message.data, .size = message.size};
-    replica_status_t result = replica_receive(&driver->history, scratch, &REPLICA_POSE, frame);
+    replica_status_t result = replica_receive(&driver->history, scratch, &CONVOY_SCHEMA, frame);
     if (result != REPLICA_OK)
         return ROVER_ERR_STEP;
     uint32_t tick = 0;
@@ -439,21 +549,45 @@ static rover_status_t convoy_receive(convoy_driver_t *driver, const net_event_t 
 static rover_status_t convoy_record(convoy_driver_t *driver, const uint8_t *row)
 {
     assert(driver && row);
-    replica_pose_t pose = {0};
+    convoy_car_t car = {0};
     replica_op_t op = REPLICA_SKIP;
     uint32_t id = 0;
-    replica_output_t output = {.id = &id, .op = &op, .object = &pose};
+    replica_output_t output = {.id = &id, .op = &op, .object = &car};
     snapshot_view_t record = {.bytes = row, .size = driver->history.layout.stride};
-    replica_status_t status = replica_read(&REPLICA_POSE, output, record);
+    replica_status_t status = replica_read(&CONVOY_SCHEMA, output, record);
     if (status != REPLICA_OK || op != REPLICA_UPDATE || !id || id > CONVOY_DRIVERS)
         return ROVER_ERR_STEP;
-    if (id == driver->index + 1) {
-        uint16_t tick = (uint16_t)driver->clock.latest;
-        prediction_status_t result = prediction_reconcile(&driver->prediction, tick, tick, &pose);
-        return result == PREDICTION_OK ? ROVER_OK : ROVER_ERR_STEP;
-    }
-    status = replica_push(&driver->remote, driver->clock.observed, &pose);
-    return status == REPLICA_OK ? ROVER_OK : ROVER_ERR_STEP;
+    if (id != driver->index + 1)
+        return convoy_track(driver, &car);
+    uint16_t tick = (uint16_t)driver->clock.latest;
+    prediction_status_t result = prediction_reconcile(&driver->prediction, tick, tick, &car);
+    return result == PREDICTION_OK && !driver->local.failed ? ROVER_OK : ROVER_ERR_STEP;
+}
+
+static replica_pose_t convoy_root(const convoy_car_t *car)
+{
+    assert(car);
+    return (replica_pose_t){
+        .position = car->position, .velocity = car->drive.velocity_mps,
+        .rotation = quat_from_euler(vec_make(0, car->drive.yaw_rad, 0)), .teleport = car->teleport
+    };
+}
+
+static rover_status_t convoy_track(convoy_driver_t *driver, const convoy_car_t *car)
+{
+    assert(driver && car && driver->motion.radius_m > 0);
+    replica_pose_t root = convoy_root(car);
+    /* Yaw and roll interpolate across whole turns without the pitch pole at a quarter turn. */
+    float spin = car->drive.distance_m / driver->motion.radius_m;
+    replica_pose_t axle = {
+        .rotation = quat_from_euler(vec_make(0, car->drive.steer_rad, spin)),
+        .teleport = car->teleport
+    };
+    double tick = driver->clock.observed;
+    if (replica_push(&driver->remote, tick, &root) != REPLICA_OK ||
+        replica_push(&driver->axle, tick, &axle) != REPLICA_OK)
+        return ROVER_ERR_STEP;
+    return ROVER_OK;
 }
 
 static rover_status_t convoy_input(convoy_t *convoy, convoy_driver_t *driver)
@@ -462,7 +596,7 @@ static rover_status_t convoy_input(convoy_t *convoy, convoy_driver_t *driver)
     prediction_command_t command = {.tick = (uint16_t)convoy->tick};
     ROVER_TRY(convoy_command(convoy, &command, driver));
     prediction_status_t pushed = prediction_push(&driver->prediction, command);
-    if (pushed != PREDICTION_OK)
+    if (pushed != PREDICTION_OK || driver->local.failed)
         return ROVER_ERR_STEP;
     packet_message_t message = {0};
     prediction_output_t output = {.bytes = message.data, .capacity = sizeof(message.data)};
@@ -480,25 +614,30 @@ static rover_status_t convoy_command(const convoy_t *convoy, prediction_command_
 {
     assert(convoy && out && driver);
     const demo_t *demo = convoy->demo;
-    const input_t *in = demo->host.input;
-    size_t point = (convoy->tick / CONVOY_SEGMENT) % CONVOY_POINTS;
-    vec3_t direction = driver->link.directions[point];
-    vec3_t angles = quat_euler(driver->link.rotations[point]);
-    if (driver->index == convoy->active) {
-        scene_status_t status = scene_euler(demo->host.scene, &angles, demo->player.node);
-        if (status != SCENE_OK)
+    control_vehicle_command_t input = {0};
+    if (driver->index != convoy->active) {
+        input = convoy_guide(driver, convoy->tick);
+    } else if (demo->chase) {
+        control_status_t status = control_vehicle_take(demo->host.control, &input);
+        if (status != CONTROL_OK)
             return ROVER_ERR_STEP;
-        vec3_t forward = mat_forward(quat_matrix(quat_from_euler(angles)));
-        direction = control_wish_dir(forward, input_axis(in, DEMO_ACTION_FORWARD),
-                                     input_axis(in, DEMO_ACTION_STRAFE));
-        if (!demo->chase)
-            direction = vec_zero();
     }
-    out->buttons = convoy->reset;
-    out->yaw = (int16_t)lroundf(angles.y / CONVOY_PI * (float)INT16_MAX);
-    out->strafe = (int32_t)lroundf(direction.x * (float)PREDICTION_AXIS_MAX);
-    out->forward = (int32_t)lroundf(direction.z * (float)PREDICTION_AXIS_MAX);
+    out->buttons = input.parking_brake;
+    out->user[CONVOY_RESET] = convoy->reset;
+    out->user[CONVOY_BRAKE] = (uint8_t)lroundf(input.brake * (float)UINT8_MAX);
+    out->strafe = (int32_t)lroundf(input.steer * (float)PREDICTION_AXIS_MAX);
+    out->forward = (int32_t)lroundf(input.throttle * (float)PREDICTION_AXIS_MAX);
     return ROVER_OK;
+}
+
+static control_vehicle_command_t convoy_guide(const convoy_driver_t *driver, uint32_t tick)
+{
+    assert(driver && driver->link.ready);
+    size_t point = (tick / CONVOY_SEGMENT) % CONVOY_POINTS;
+    float target = quat_euler(driver->link.rotations[point]).y;
+    float error = remainderf(driver->local.drive.yaw_rad - target, MAT_PI + MAT_PI);
+    float steer = vec_clampf(error / DEMO_TRUCK_DRIVE.steer_limit_rad, -1, 1);
+    return (control_vehicle_command_t){.throttle = 1, .steer = steer};
 }
 
 static rover_status_t convoy_present(convoy_t *convoy)
@@ -521,36 +660,63 @@ static rover_status_t convoy_present(convoy_t *convoy)
     }
     if (!convoy_is_live(convoy))
         return ROVER_OK;
-    return convoy_show(convoy, false);
+    bool first = !convoy->ghost.count;
+    if (first) {
+        rover_status_t status = convoy_add_ghost(convoy);
+        if (status != ROVER_OK)
+            return status;
+    }
+    return convoy_show(convoy, first);
 }
 
-static rover_status_t convoy_show(const convoy_t *convoy, bool switched)
+static rover_status_t convoy_show(convoy_t *convoy, bool snap)
 {
     assert(convoy_is_live(convoy));
-    const demo_t *demo = convoy->demo;
+    demo_t *demo = convoy->demo;
     const convoy_driver_t *driver = &convoy->drivers[convoy->active];
-    replica_pose_t remote = {0};
-    replica_status_t status = replica_sample(&driver->remote, &remote, CONVOY_PLAYBACK,
-                                             driver->clock.estimate);
-    if (status != REPLICA_OK)
-        return ROVER_ERR_STEP;
-    ROVER_TRY(convoy_place(demo, demo->player.node, driver->local, switched));
-    ROVER_TRY(convoy_place(demo, convoy->ghost, remote, switched));
-    scene_t *scene = demo->host.scene;
-    scene_status_t shown = scene_set_visible(scene, convoy->ghost, true);
-    scene_update(scene);
-    return shown == SCENE_OK ? ROVER_OK : ROVER_ERR_STEP;
+    const convoy_car_t *car = &driver->local;
+    convoy_pose_t local = {
+        .root = convoy_root(car),
+        .wheels = {.steer_rad = car->drive.steer_rad, .distance_m = car->drive.distance_m}
+    };
+    convoy_pose_t remote = {0};
+    ROVER_TRY(convoy_sample(driver, &remote));
+    ROVER_TRY(convoy_place(demo, &demo->rig, local, snap));
+    demo->wheels = local.wheels;
+    ROVER_TRY(convoy_place(demo, &convoy->ghost, remote, snap));
+    scene_update(demo->host.scene);
+    return ROVER_OK;
 }
 
-static rover_status_t convoy_place(const demo_t *demo, size_t node, replica_pose_t pose,
+static rover_status_t convoy_sample(const convoy_driver_t *driver, convoy_pose_t *out)
+{
+    assert(driver && out);
+    double tick = driver->clock.estimate;
+    replica_pose_t axle = {0};
+    if (replica_sample(&driver->remote, &out->root, CONVOY_PLAYBACK, tick) != REPLICA_OK ||
+        replica_sample(&driver->axle, &axle, CONVOY_PLAYBACK, tick) != REPLICA_OK)
+        return ROVER_ERR_STEP;
+    vec3_t angles = quat_euler(axle.rotation);
+    out->wheels.steer_rad = angles.y;
+    out->wheels.distance_m = angles.z * driver->motion.radius_m;
+    return ROVER_OK;
+}
+
+static rover_status_t convoy_place(const demo_t *demo, const wheel_rig_t *rig, convoy_pose_t pose,
                                    bool switched)
 {
-    assert(demo);
+    assert(demo && rig);
     scene_t *scene = demo->host.scene;
-    ROVER_TRY(convoy_project(demo, &pose.position));
-    const bool snap = switched || pose.teleport;
-    scene_status_t placed = convoy_set_pose(scene, node, pose, snap);
-    return placed == SCENE_OK ? ROVER_OK : ROVER_ERR_STEP;
+    size_t node = NN_NONE;
+    if (scene_resolve_ref(scene, &node, rig->anchor) != SCENE_OK)
+        return ROVER_ERR_STEP;
+    ROVER_TRY(convoy_project(demo, &pose.root.position));
+    bool snap = switched || pose.root.teleport;
+    if (convoy_set_pose(scene, node, pose.root, snap) != SCENE_OK)
+        return ROVER_ERR_STEP;
+    wheel_status_t fitted = snap ? wheel_rig_reset(scene, &demo->terrain, rig, pose.wheels) :
+                                   wheel_rig_step(scene, &demo->terrain, rig, pose.wheels);
+    return fitted == WHEEL_OK ? ROVER_OK : ROVER_ERR_STEP;
 }
 
 static scene_status_t convoy_set_pose(scene_t *scene, size_t node, replica_pose_t pose,
@@ -576,7 +742,7 @@ static rover_status_t convoy_project(const demo_t *demo, vec3_t *position)
     if (terrain_surface_height(&demo->terrain, &height, position->x, position->z) != TERRAIN_OK)
         return ROVER_ERR_STEP;
     const physics_world_t *physics = demo->host.physics;
-    position->y = height + physics->bodies[demo->player.body].radius_m;
+    position->y = height + physics->bodies[demo->player.body].half_m.y;
     return ROVER_OK;
 }
 

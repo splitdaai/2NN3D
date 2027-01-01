@@ -1,3 +1,5 @@
+/* Load the flight gates into the route's own fixed storage. */
+
 #include "route.h"
 
 gate_status_t spaceship_route_load(spaceship_route_t *route, size_t *line, const char *path)

@@ -46,8 +46,8 @@ static const course_case_t TEST_CASES[] = {
     {"rock 0 0 1 01 0 0 0 1", COURSE_ERR_FIELDS, 1},
     {"edge 9 41", COURSE_ERR_FIELDS, 1},
     {"axis forward keys w spaceship", COURSE_ERR_FIELDS, 1},
-    {"axis jump keys w s", COURSE_ERR_FIELDS, 1},
-    {"axis jump mouse-x", COURSE_ERR_FIELDS, 1},
+    {"axis parking-brake keys w s", COURSE_ERR_FIELDS, 1},
+    {"axis parking-brake mouse-x", COURSE_ERR_FIELDS, 1},
     {"axis brake keys lshift s", COURSE_ERR_FIELDS, 1},
     {"axis brake pad-left-x", COURSE_ERR_FIELDS, 1},
     {"axis brake mouse-y", COURSE_ERR_FIELDS, 1},
@@ -56,7 +56,8 @@ static const course_case_t TEST_CASES[] = {
     {"step 0 0 0 1", COURSE_ERR_FIELDS, 1},
     {"step 0 0 1 -1", COURSE_ERR_FIELDS, 1},
     {"step 0 0 1 inf", COURSE_ERR_FIELDS, 1},
-    {TEST_PLAYER "step -3 16 2.4 0.2\naxis jump keys space none\nedge jump space", COURSE_OK, 0},
+    {TEST_PLAYER "step -3 16 2.4 0.2\n"
+                 "axis parking-brake keys space none\nedge parking-brake space", COURSE_OK, 0},
     {"axis look-x mouse-x a", COURSE_ERR_FIELDS, 1},
     {"edge quit count", COURSE_ERR_FIELDS, 1},
     {"axis forward keys count w", COURSE_ERR_FIELDS, 1},
@@ -180,7 +181,7 @@ static bool test_mapping(const char *path)
 {
     assert(path != NULL);
     course_case_t item = {TEST_PUSH TEST_AXIS "rock 1 1 1 0 0 1 0 1\n"
-                          TEST_PLAYER "edge jump space", COURSE_OK, 0};
+                          TEST_PLAYER "edge parking-brake space", COURSE_OK, 0};
     bool written = test_case(path, item);
     course_t course = {0};
     size_t line = 0;
@@ -192,7 +193,8 @@ static bool test_mapping(const char *path)
     return course.props[course.push_prop].dynamic && course.props[course.push_prop].z_m == 10 &&
            course.push_prop + 1 < course.prop_count && axis.action == DEMO_ACTION_FORWARD &&
            axis.positive == INPUT_KEY_W && axis.negative == INPUT_KEY_S &&
-           course.edges[0].action == DEMO_ACTION_JUMP && course.edges[0].key == INPUT_KEY_SPACE &&
+           course.edges[0].action == DEMO_ACTION_PARKING_BRAKE &&
+           course.edges[0].key == INPUT_KEY_SPACE &&
            fabsf(mat_forward(quat_matrix(rotation)).x + 1.0f) < 0.00001f;
 }
 

@@ -99,4 +99,4 @@ Models and textures authored in Blender or taken from open-source libraries are 
 
 ## Browser input
 
-The Emscripten 7.0.2 build renders and takes keyboard input in desktop Chrome. To check mouse look, click the canvas in a normal tab, confirm that it holds pointer lock, then move the mouse and check that the view turns. An embedded preview may refuse capture.
+To check mouse look, click the canvas in a normal tab, confirm that it holds pointer lock, then move the mouse and check that the view turns. An embedded preview may refuse capture.

@@ -3,6 +3,7 @@
 #include <assert.h>
 
 #include "multiplayer_link.h"
+#include "nn3d/mat.h"
 
 enum {
     FLIGHT_DELAY_MS = 40,
@@ -11,7 +12,6 @@ enum {
     FLIGHT_BYTES_PER_S = 16384
 };
 static const float FLIGHT_ALIGNMENT = 0.999f;
-static const float FLIGHT_PI = 3.14159265f;
 
 /* Verify and publish every direction in a completed flight guide. */
 static link_status_t flight_link_decode(flight_link_t *link, delivery_payload_t payload);
@@ -84,7 +84,7 @@ link_status_t flight_link_send(flight_link_t *link, packet_message_t *message)
 link_status_t flight_link_queue(flight_link_t *link, server_t *server, nn_ref_t ref)
 {
     packet_stream_t stream = packet_writer(link->outgoing, sizeof(link->outgoing));
-    const float turn_rad = FLIGHT_PI + FLIGHT_PI;
+    const float turn_rad = MAT_PI + MAT_PI;
     for (size_t i = 0; i < FLIGHT_POINTS; i++) {
         float yaw = turn_rad * (float)i / (float)FLIGHT_POINTS;
         quat_t rotation = quat_from_euler(vec_make(0, yaw, 0));

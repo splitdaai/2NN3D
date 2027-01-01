@@ -23,6 +23,9 @@ static void test_tap(input_key_t key, const char *label);
 /* Present two updates together, then let a failed request close the prompt. */
 static void test_reports(void);
 
+/* Only this game's equipped item decorates the signed-in HUD. */
+static void test_badge(void);
+
 /* Check the offline marker and a fragment of the live label. */
 static void test_prompt(const char *label);
 
@@ -42,6 +45,7 @@ int main(int argc, char **argv)
     test_tap(INPUT_PAD_UP, "EXPIRED");
     test_reports();
     rover_login_deinit(&login);
+    test_badge();
     return EXIT_SUCCESS;
 }
 
@@ -88,6 +92,23 @@ static void test_reports(void)
     CHECK(rover_login_step(&login, &input) == ROVER_OK);
     test_prompt("FAILED");
     test_tap(INPUT_KEY_5, "5 PAIR");
+}
+
+static void test_badge(void)
+{
+    char text[HUD_MAX_CHARS + 1] = {0};
+    dogeos_event_t player = {.kind = DOGEOS_SIGNED_IN, .text = "player"};
+    login.live = true;
+    CHECK(dogeos_init(&login.online) == DOGEOS_OK);
+    CHECK(dogeos_begin(&login.online, &player.request) == DOGEOS_OK);
+    CHECK(dogeos_report(&login.online, &player) == DOGEOS_OK);
+    CHECK(dogeos_set_item(&login.online, player.request, "trail-badge") == DOGEOS_OK);
+    CHECK(rover_login_prompt(text, sizeof(text), &login, &input.map) == ROVER_OK);
+    CHECK(strstr(text, "SIGNED IN") && strstr(text, "TRAIL BADGE"));
+    CHECK(dogeos_set_item(&login.online, player.request, "other-item") == DOGEOS_OK);
+    CHECK(rover_login_prompt(text, sizeof(text), &login, &input.map) == ROVER_OK);
+    CHECK(strstr(text, "SIGNED IN") && !strstr(text, "TRAIL BADGE"));
+    dogeos_deinit(&login.online);
 }
 
 static void test_prompt(const char *label)

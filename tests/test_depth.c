@@ -11,6 +11,7 @@ typedef struct {
     depth_pyramid_t pyramid;
     scene_t scene;
     draw_queue_t queue;
+    draw_commands_t commands;
     draw_view_t view;
     size_t left;
     size_t right;
@@ -30,11 +31,17 @@ static bool test_depth_panel(test_depth_t *fixture, vec3_t upper, vec3_t target,
 /* Attempt malformed captures without overwriting a valid source. */
 static void test_depth_invalid(void);
 
+/* A joined upload uses local indices in both parts and rejects a stale second part. */
+static void test_depth_parts(void);
+
 /* Set up two overlapping wall panels hiding one smaller distant object. */
 static bool test_depth_setup(test_depth_t *fixture);
 
 /* Check the drawn object, caster flag and total culls after a fresh collection. */
 static bool test_depth_frame(test_depth_t *fixture, bool hidden);
+
+/* Disabling occlusion must restore a draw even with unchanged recorded inputs. */
+static void test_depth_recording(test_depth_t *fixture);
 
 /* Move the camera, source and object independently in consecutive frames. */
 static void test_depth_motion(test_depth_t *fixture);
@@ -45,8 +52,10 @@ static void test_depth_gaps(test_depth_t *fixture);
 void test_depth_run(void)
 {
     test_depth_invalid();
+    test_depth_parts();
     test_depth_t *fixture = calloc(1, sizeof(*fixture));
     if (test_check(fixture && test_depth_setup(fixture), "depth: prepare overlapping walls")) {
+        test_depth_recording(fixture);
         test_depth_motion(fixture);
         test_depth_gaps(fixture);
         test_depth_guards(fixture);
@@ -72,6 +81,26 @@ static void test_depth_invalid(void)
     mesh.index_count = 6;
     test_check(depth_capture(&source, mesh, &cpu) == DRAW_ERR_ARG && source.count == 6,
                "depth: reject unmatched upload");
+}
+
+static void test_depth_parts(void)
+{
+    mesh_vertex_t a = {.px = 1};
+    mesh_vertex_t b = {.px = 2};
+    uint32_t indices[] = {0, 0, 0};
+    mesh_cpu_t parts[] = {
+        {.vertices = &a, .indices = indices, .vertex_count = 1, .index_count = 3},
+        {.vertices = &b, .indices = indices, .vertex_count = 1, .index_count = 3}
+    };
+    mesh_t mesh = {.vao = 7, .index_count = 6, .part_tints = true};
+    depth_source_t source = {0};
+    test_check(depth_capture_parts(&source, mesh, parts, 2) == DRAW_OK &&
+               source.count == 6 && source.points[2].x == 1 && source.points[3].x == 2,
+               "depth: join local indices in upload order");
+    b.px = NAN;
+    test_check(depth_capture_parts(&source, mesh, parts, 2) == DRAW_ERR_ARG &&
+               source.count == 6 && source.points[3].x == 2,
+               "depth: failed second part preserves the prior capture");
 }
 
 static bool test_depth_setup(test_depth_t *fixture)
@@ -125,6 +154,24 @@ static bool test_depth_frame(test_depth_t *fixture, bool hidden)
             return entry->visible != hidden && entry->caster;
     }
     return false;
+}
+
+static void test_depth_recording(test_depth_t *fixture)
+{
+    assert(fixture);
+    fixture->view.commands = &fixture->commands;
+    test_check(test_depth_frame(fixture, true), "depth: hide target in recorded queue");
+    draw_queue_t *queue = &fixture->queue;
+    bool visible = false;
+    if (draw_collect(queue, &fixture->scene, fixture->view) == DRAW_OK) {
+        for (size_t i = 0; i < queue->count; ++i) {
+            const draw_entry_t *entry = &queue->entries[i];
+            if (entry->node == fixture->target)
+                visible = entry->visible;
+        }
+    }
+    test_check(visible, "depth: disabling coverage restores an unchanged target");
+    fixture->view.commands = NULL;
 }
 
 static void test_depth_motion(test_depth_t *fixture)

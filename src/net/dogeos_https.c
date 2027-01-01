@@ -1,11 +1,11 @@
 /* dogeos_https.c: bounded worker-only requests to the configured authentication service. */
 
-#include "dogeos_https.h"
-
 #include <assert.h>
 #include <curl/curl.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "dogeos_https.h"
 
 enum {
     URL_BYTES = 512,

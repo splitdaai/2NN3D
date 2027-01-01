@@ -1,5 +1,6 @@
 /* test_light.c: photometry, cone limits and stable per-mesh selection. */
 
+#include <assert.h>
 #include <float.h>
 #include <math.h>
 #include <stdint.h>
@@ -61,6 +62,9 @@ static void test_light_tiles(void);
 
 /* Require slots to match a normalized camera ray before and after clipping boundaries. */
 static void test_light_edges(light_tiles_t *tiles, mat4_t clip);
+
+/* Check conservative off-axis projection in the supplied perspective view using borrowed tiles. */
+static void test_light_off_axis(light_tiles_t *tiles, mat4_t clip);
 
 void test_light_run(void)
 {
@@ -417,6 +421,7 @@ static void test_light_tiles(void)
     test_check(near[0] == 1 && near[1] == 1, "reflected camera uses reflected cells");
     test_check(far[0] == 0, "a reused atlas clears stale counts");
     test_light_edges(&tiles, clip);
+    test_light_off_axis(&tiles, clip);
 }
 
 static void test_light_edges(light_tiles_t *tiles, mat4_t clip)
@@ -440,4 +445,26 @@ static void test_light_edges(light_tiles_t *tiles, mat4_t clip)
                "left edge of near band");
     test_check(tiles->rows[(3 * LIGHT_TILES_Y + 4) * LIGHT_TILES_X + 6][0] == 1,
                "right edge of far band");
+}
+
+static void test_light_off_axis(light_tiles_t *tiles, mat4_t clip)
+{
+    assert(tiles);
+    static const struct {
+        float light_x;
+        size_t tile_x;
+        size_t slice;
+        const char *name;
+    } cases[] = {
+        {.light_x = -4.5f, .tile_x = 1, .slice = 4, .name = "left lamp reaches inward"},
+        {.light_x = 1, .tile_x = 10, .slice = 3, .name = "near side reaches right edge"},
+        {.light_x = 4.5f, .tile_x = 10, .slice = 4, .name = "right lamp reaches inward"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        light_t lamp = {.position = {cases[i].light_x, 0, -4}, .range_m = 2};
+        light_list_t list = {.lights = &lamp, .count = 1};
+        light_tiles_build(tiles, list, clip);
+        size_t row = (cases[i].slice * LIGHT_TILES_Y + 4) * LIGHT_TILES_X + cases[i].tile_x;
+        test_check(tiles->rows[row][0] == 1, cases[i].name);
+    }
 }

@@ -39,6 +39,12 @@ static void begin(game_t *game);
 /* Prove that frames and cancellation work while the fixture withholds a response. */
 static void cancel_pending(game_t *game);
 
+/* A session check may change the badge without repeating a sign-in event. */
+static void check_item(game_t *game, bool initial);
+
+/* Verify the expected session termination without relying on any client secrets. */
+static void check_session(game_t *game, bool expiry);
+
 /* Exercise one fixture scenario using normal cancellation and logout. */
 static void run(game_t *game, const char *scenario);
 
@@ -125,6 +131,30 @@ static void cancel_pending(game_t *game)
     fflush(stdout);
 }
 
+static void check_item(game_t *game, bool initial)
+{
+    expect(game, DOGEOS_SIGNED_IN, PLAYER);
+    CHECK(dogeos_has_item(&game->session, "badge") == initial);
+    dogeos_event_t event = {0};
+    for (int i = 0; i < FRAME_LIMIT && dogeos_has_item(&game->session, "badge") == initial; ++i)
+        CHECK(!frame(game, &event));
+    CHECK(dogeos_has_item(&game->session, "badge") != initial);
+    CHECK(dogeos_logout(&game->session, game->request) == DOGEOS_OK);
+    expect(game, DOGEOS_SIGNED_OUT, "");
+    CHECK(!dogeos_has_item(&game->session, "badge"));
+}
+
+static void check_session(game_t *game, bool expiry)
+{
+    expect(game, DOGEOS_SIGNED_IN, PLAYER);
+    if (expiry) {
+        expect(game, DOGEOS_EXPIRED, "");
+        return;
+    }
+    CHECK(dogeos_logout(&game->session, game->request) == DOGEOS_OK);
+    expect(game, DOGEOS_SIGNED_OUT, "");
+}
+
 static void run(game_t *game, const char *scenario)
 {
     CHECK(game && scenario);
@@ -148,14 +178,10 @@ static void run(game_t *game, const char *scenario)
     }
     if (!strcmp(scenario, "shutdown") || !strcmp(scenario, "replace"))
         return;
-    if (!strcmp(scenario, "success") || !strcmp(scenario, "session-expiry")) {
-        expect(game, DOGEOS_SIGNED_IN, PLAYER);
-        if (!strcmp(scenario, "session-expiry")) {
-            expect(game, DOGEOS_EXPIRED, "");
-            return;
-        }
-        CHECK(dogeos_logout(&game->session, game->request) == DOGEOS_OK);
-        expect(game, DOGEOS_SIGNED_OUT, "");
+    if (!strncmp(scenario, "item-", sizeof("item-") - 1)) {
+        check_item(game, strcmp(scenario, "item-refresh") != 0);
+    } else if (!strcmp(scenario, "success") || !strcmp(scenario, "session-expiry")) {
+        check_session(game, !strcmp(scenario, "session-expiry"));
     } else if (!strcmp(scenario, "deny")) {
         expect(game, DOGEOS_REJECTED, "");
     } else if (!strcmp(scenario, "invalid")) {

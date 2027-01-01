@@ -47,9 +47,11 @@ enum {
     RENDER_BASE_UNIFORMS = 24 + 2 + 3 + SHADOW_MAX_CASCADES + 8 + 6 + 6 + MAT_ORDER + 3,
     /* Extra clip transform, depth terms, plane normal and two samplers. */
     RENDER_HYBRID_VECTORS = MAT_ORDER + 4,
+    RENDER_FORWARD_UNIFORMS = 2,
     RENDER_SPARE_VECTORS = 2,
-    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_AIR_UNIFORMS + 2 + 1 +
-                              RENDER_SPARE_VECTORS + RENDER_INDIRECT_VECTORS,
+    RENDER_RESERVED_VECTORS = RENDER_BASE_UNIFORMS + RENDER_AIR_UNIFORMS +
+                              RENDER_FORWARD_UNIFORMS + 1 + RENDER_SPARE_VECTORS +
+                              RENDER_INDIRECT_VECTORS,
     RENDER_ES_FRAGMENT_VECTORS = 224,
     RENDER_VERTEX_SOURCE_BYTES = 4096,
     RENDER_MAX_SKIN_JOINTS = 128,
@@ -132,16 +134,18 @@ static const uint8_t RENDER_EDGES[RENDER_BOX_EDGES][RENDER_BOX_PAIR] = {
             return render_try_s_;               \
     } while (0)
 
-/* Scope timing and borrowed local-light data to one prepared view. */
-static render_status_t render_timed_view(renderer_t *renderer, const render_pass_t *pass,
-                                         const render_mesh_program_t *mesh);
+/* Draw a prepared view, keeping borrowed light clusters within the timing scope. */
+static render_status_t render_timed_view(renderer_t *renderer, const render_pass_t *pass);
 
 /* Issues one validated scene pass. The caller owns the optional elapsed-time scope. */
-static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass,
-                                   const render_mesh_program_t *mesh);
+static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass);
 
 /* Choose non-overlapping measurement scopes for this view. Return true for a whole-view timer. */
 static bool render_begin_timing(renderer_t *renderer, const render_pass_t *pass);
+
+/* Borrow a linked program for a validated pass. Planar captures require clipping. */
+static const render_mesh_program_t *render_select_mesh(const renderer_t *renderer,
+                                                        const render_pass_t *pass, bool planar);
 
 /* Bind the transformed receiver only while visible from the reflective side. */
 static render_status_t render_select_plane(render_mesh_batch_t *batch, planar_surface_t *surface,
@@ -155,11 +159,8 @@ static render_status_t render_capture(renderer_t *renderer, render_mesh_batch_t 
 static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view,
                          const render_day_view_t *day);
 
-#ifndef NN3D_NO_INSTANCES
-/* Submit the view's opaque batches before drawing the scene queue. */
-static void render_groups(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
-                          const render_day_view_t *day);
-#endif
+/* Filter a live renderer's main queue at scene resolution using the borrowed depth-enabled pass. */
+static void render_filter_depth(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj);
 
 /* Avoid reading the capture while it is attached as the active output. */
 static void render_bind_planar(renderer_t *renderer, const render_mesh_batch_t *batch);
@@ -174,7 +175,7 @@ static render_status_t render_validate(const render_pass_t *pass);
 /* Check that the borrowed pass selects a compatible set of temporal options. */
 static bool render_is_temporal_valid(const render_pass_t *pass);
 
-/* Validate borrowed batches and animated groups before starting any draw. */
+/* Check instance batches and animated crowds against the enabled modules. */
 static render_status_t render_validate_groups(const render_pass_t *pass);
 
 /* Check the display chain before touching any GL state. */
@@ -230,16 +231,8 @@ static void render_bind_reflection(renderer_t *renderer, const render_mesh_batch
 /* Reset the gains every view, uploading only active data once per mesh program. */
 static void render_bind_indirect(const render_mesh_program_t *mesh, const indirect_t *indirect);
 
-/* Use the general shader for clipped views, material layers and prepared skies. */
-static bool render_needs_general(const render_pass_t *pass);
-
-/* Prepare an optional mesh program. A null output warms up without reading the scene. */
-static render_status_t render_prepare_mesh(renderer_t *renderer, const render_pass_t *pass,
-                                           const render_mesh_program_t **out);
-
 /* Prepare only the scene programs used by this view, before starting the GPU timer. */
-static render_status_t render_prepare_view(renderer_t *renderer, const render_pass_t *pass,
-                                           const render_mesh_program_t **out);
+static render_status_t render_prepare_view(renderer_t *renderer, const render_pass_t *pass);
 
 /* Try an optional program once. Leave the slot empty on failure for the usual fallback. */
 static void render_prepare_variant(renderer_t *renderer, render_variant_t *slot);
@@ -309,13 +302,14 @@ static void render_bind_maps(renderer_t *renderer, const render_mesh_program_t *
 /* Normalize a validated, nonzero spot direction without overflowing float products. */
 static vec3_t render_spot_axis(vec3_t direction);
 
-/* Bind changed matrices and return the current clip when needed for meshlet selection. */
-static mat4_t render_node_matrices(const renderer_t *renderer, const render_mesh_batch_t *batch,
-                                   mat4_t view_proj, const draw_entry_t *entry);
-
 /* Submit the borrowed visible entry at its selected level of detail. */
 static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                         const draw_entry_t *entry);
+
+/* Submit one visible entry after its material and transforms are bound.
+ * The scene and the entry must remain valid for all meshlet ranges. */
+static void render_submit_node(renderer_t *renderer, render_mesh_batch_t *batch,
+                               const draw_entry_t *entry, const scene_node_t *node);
 
 /* Recover the camera origin from a validated rigid view matrix. */
 static vec3_t render_eye(mat4_t view);
@@ -349,6 +343,10 @@ static void render_select_variant(renderer_t *renderer, render_mesh_batch_t *bat
 /* Draws every visible node under the pass's light. */
 static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                          const render_day_view_t *day);
+
+/* Apply the shared tint and mirror state to a visible entry in either program. */
+static void render_entry(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
+                         const draw_entry_t *entry);
 
 /* Resolve opaque colour and depth before the receiver can write to either. */
 static void render_snapshot(renderer_t *renderer);
@@ -436,13 +434,13 @@ render_status_t render_prepare(renderer_t *renderer, const render_pass_t *pass)
     if (pass->batch_count || pass->crowd_count)
         return RENDER_ERR_ARG;
 #endif
-    RENDER_TRY(render_prepare_view(renderer, pass, NULL));
+    RENDER_TRY(render_prepare_view(renderer, pass));
+    if (pass->planar && pass->hybrid_reflections)
+        RENDER_TRY(render_load_hybrid(renderer));
     if (pass->specialize_materials) {
         render_prepare_variant(renderer, &renderer->lambert);
         render_prepare_variant(renderer, &renderer->scalar_ggx);
     }
-    if (pass->planar && pass->hybrid_reflections)
-        RENDER_TRY(render_load_hybrid(renderer));
     if (pass->temporal)
         RENDER_TRY(render_temporal_init(&renderer->temporal, pass->motion_vectors));
     if (pass->fxaa)
@@ -479,20 +477,18 @@ render_status_t render_draw(renderer_t *renderer, const render_pass_t *pass)
         RENDER_TRY(render_day_environment(&sampled));
     RENDER_TRY(render_forward_prepare(renderer, &sampled));
     pass = &sampled;
-    const render_mesh_program_t *mesh = NULL;
-    RENDER_TRY(render_prepare_view(renderer, pass, &mesh));
+    RENDER_TRY(render_prepare_view(renderer, pass));
     renderer->temporal.valid = pass->temporal && history && !pass->reset_history;
-    return render_timed_view(renderer, pass, mesh);
+    return render_timed_view(renderer, pass);
 }
 
-static render_status_t render_timed_view(renderer_t *renderer, const render_pass_t *pass,
-                                         const render_mesh_program_t *mesh)
+static render_status_t render_timed_view(renderer_t *renderer, const render_pass_t *pass)
 {
     assert(renderer && pass);
     bool timing = render_begin_timing(renderer, pass);
     light_list_t selected = pass->clustered_lights ? (light_list_t){0} : pass->local_lights;
     light_clusters_build(&renderer->light_clusters, selected);
-    render_status_t status = render_view(renderer, pass, mesh);
+    render_status_t status = render_view(renderer, pass);
     renderer->light_clusters.list = (light_list_t){0};
     renderer->light_clusters.indexed = false;
     if (status != RENDER_OK) {
@@ -588,8 +584,7 @@ static bool render_begin_timing(renderer_t *renderer, const render_pass_t *pass)
     return measure && render_timer_begin(renderer);
 }
 
-static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass,
-                                   const render_mesh_program_t *mesh)
+static render_status_t render_view(renderer_t *renderer, const render_pass_t *pass)
 {
     float aspect = (float)pass->width_px / (float)pass->height_px;
     mat4_t view, projection;
@@ -603,7 +598,8 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
             return RENDER_ERR_CAMERA;
         day = render_day_view(pass, camera, projection);
     }
-    render_mesh_batch_t batch = {.pass = pass, .mesh = mesh, .projection = projection};
+    render_mesh_batch_t batch = {.pass = pass, .projection = projection};
+    batch.mesh = render_select_mesh(renderer, pass, planar);
     RENDER_TRY(render_collect(renderer, &batch, view, projection));
     render_mesh_state();
     RENDER_TRY(render_shadow_map(renderer, pass));
@@ -627,6 +623,23 @@ static render_status_t render_view(renderer_t *renderer, const render_pass_t *pa
     }
     render_post_present(renderer, pass, destination);
     return RENDER_OK;
+}
+
+static const render_mesh_program_t *render_select_mesh(const renderer_t *renderer,
+                                                        const render_pass_t *pass, bool planar)
+{
+    assert(renderer && pass && pass->scene);
+    if (pass->local_lights.count)
+        return &renderer->lit_mesh;
+    const scene_t *scene = pass->scene;
+    if (planar || !renderer->opaque_mesh.shader.program || scene->count > SCENE_MAX_NODES)
+        return &renderer->mesh;
+    for (size_t i = 0; i < scene->count; ++i) {
+        const scene_node_t *node = &scene->nodes[i];
+        if (node->occupied && node->visible && node->material.blend != SCENE_OPAQUE)
+            return &renderer->mesh;
+    }
+    return &renderer->opaque_mesh;
 }
 
 static render_status_t render_select_plane(render_mesh_batch_t *batch, planar_surface_t *surface,
@@ -701,36 +714,11 @@ static void render_color(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
     mat4_t view_proj = mat_mul(projection, view);
     if (pass->clustered_lights)
         render_forward_upload(renderer, pass->local_lights, view_proj);
-    /* Reflection reverses winding for world geometry, including instanced draws. */
+    if (!batch->capturing && pass->depth_pyramid)
+        render_filter_depth(renderer, pass, view_proj);
     if (batch->capturing)
-        glFrontFace(GL_CW);
+        glFrontFace(GL_CW); /* Reflection reverses winding for meshes and instances. */
 #ifndef NN3D_NO_INSTANCES
-    render_groups(renderer, pass, view_proj, day);
-#endif
-    if (!batch->capturing && pass->depth_pyramid) {
-        depth_view_t raster = {
-            .clip = view_proj, .width_px = renderer->scene_target.width_px,
-            .height_px = renderer->scene_target.height_px
-        };
-        depth_filter(pass->depth_pyramid, &renderer->queue, pass->scene, raster);
-    }
-    render_scene(renderer, batch, view_proj, day);
-    if (!batch->capturing && pass->motion_vectors)
-        render_motion_draw(renderer, pass, view_proj);
-    const particle_gpu_t *particles = pass->particles;
-    if (particles && !batch->capturing) {
-        const particle_ops_t *ops = particles->ops;
-        ops->draw(particles, renderer, view, projection);
-    }
-    if (batch->capturing)
-        glFrontFace(GL_CCW);
-}
-
-#ifndef NN3D_NO_INSTANCES
-static void render_groups(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj,
-                          const render_day_view_t *day)
-{
-    assert(renderer && pass && day);
     if (pass->batch_count)
         render_instances_draw(renderer, pass, view_proj, day);
     if (pass->crowd_count) {
@@ -741,23 +729,39 @@ static void render_groups(renderer_t *renderer, const render_pass_t *pass, mat4_
                 group->draw(group, renderer, &crowd_view);
         }
     }
-}
 #endif
+    render_scene(renderer, batch, view_proj, day);
+    const particle_gpu_t *particles = pass->particles;
+    if (particles && !batch->capturing) {
+        const particle_ops_t *ops = particles->ops;
+        ops->draw(particles, renderer, view, projection);
+    }
+    if (!batch->capturing && pass->motion_vectors)
+        render_motion_draw(renderer, pass, view_proj);
+    if (batch->capturing)
+        glFrontFace(GL_CCW);
+}
+
+static void render_filter_depth(renderer_t *renderer, const render_pass_t *pass, mat4_t view_proj)
+{
+    assert(renderer && pass && pass->depth_pyramid);
+    const render_target_t *target = &renderer->scene_target;
+    depth_view_t raster = {
+        .clip = view_proj, .width_px = target->width_px, .height_px = target->height_px
+    };
+    depth_filter(pass->depth_pyramid, &renderer->queue, pass->scene, raster);
+}
 
 static render_status_t render_collect(renderer_t *renderer, const render_mesh_batch_t *batch,
                                       mat4_t view, mat4_t projection)
 {
     assert(renderer && batch && batch->pass && batch->mesh);
     const render_pass_t *pass = batch->pass;
-    /* Preserve output-resolution LOD and the one-pixel occlusion guard. Reflected,
-     * jittered and downscaled views do not share the main output raster. */
+    /* The one-pixel guard assumes the final raster matches the collection projection. */
     bool scaled = pass->scene_percent && pass->scene_percent < RENDER_FULL_PERCENT;
     bool occlude = !batch->capturing && !pass->temporal && !scaled;
-    /* Temporal jitter changes the final clip after collection. Depth filtering
-     * can change recorded visibility, even with an unchanged camera. */
-    bool cache = !batch->capturing && !pass->temporal && !pass->depth_pyramid;
     draw_view_t gather = {
-        .commands = cache && !pass->occluder ? pass->commands : NULL,
+        .commands = batch->capturing ? NULL : pass->commands,
         .view = view, .projection = projection, .height_px = pass->height_px,
         .program = batch->mesh->shader.program, .shadows = pass->env.shadow.strength > 0,
         .skins = pass->skins, .skin_count = pass->skin_count,
@@ -818,12 +822,19 @@ static render_status_t render_load(renderer_t *renderer)
         return RENDER_ERR_LIMIT;
     renderer->max_skin_joints = count;
     render_status_t status = render_build_skin(&renderer->mesh.shader, GLSL_MESH_VERT,
-                                                GLSL_OPAQUE_FRAG, count);
+                                                GLSL_MESH_FRAG, count);
     if (status == RENDER_OK)
         status = render_build_skin(&renderer->line, GLSL_LINE_VERT, GLSL_LINE_FRAG, count);
-    if (status != RENDER_OK)
+    if (status != RENDER_OK) {
         render_release_programs(renderer);
-    return status;
+        return status;
+    }
+    /* A driver may refuse the extra program. The general program covers every opaque view. */
+    status = render_build_skin(&renderer->opaque_mesh.shader, GLSL_MESH_VERT,
+                               GLSL_OPAQUE_FRAG, count);
+    if (status != RENDER_OK)
+        renderer->opaque_mesh.shader = shader_empty();
+    return RENDER_OK;
 }
 
 static render_status_t render_build_skin(shader_t *out, const char *vertex, const char *fragment,
@@ -860,9 +871,9 @@ static void render_release_programs(renderer_t *renderer)
     assert(renderer != NULL);
     shader_deinit(&renderer->cutout_shadow);
     shader_deinit(&renderer->mesh.shader);
-    shader_deinit(&renderer->masked_mesh.shader);
     shader_deinit(&renderer->lit_mesh.shader);
     shader_deinit(&renderer->hybrid_mesh.shader);
+    shader_deinit(&renderer->opaque_mesh.shader);
     shader_deinit(&renderer->lambert.mesh.shader);
     shader_deinit(&renderer->scalar_ggx.mesh.shader);
     renderer->mesh_program = 0;
@@ -926,54 +937,15 @@ render_lighting_t render_cache_lighting(shader_t shader)
     };
 }
 
-static bool render_needs_general(const render_pass_t *pass)
-{
-    assert(pass && pass->scene);
-    const scene_t *scene = pass->scene;
-    const skybox_t *probe = pass->reflection_probe;
-    if (probe && pass->env.reflection_strength > 0 && texture_is_live(probe->radiance))
-        return true;
-    if ((pass->planar && pass->planar->strength > 0) || scene->count > SCENE_MAX_NODES)
-        return true;
-    for (size_t i = 0; i < scene->count; ++i) {
-        const scene_node_t *node = &scene->nodes[i];
-        if (!node->occupied || !node->visible)
-            continue;
-        const scene_material_t *material = &node->material;
-        if (material->blend != SCENE_OPAQUE || material->clearcoat > 0 ||
-            material->transmission > 0)
-            return true;
-    }
-    return false;
-}
-
-static render_status_t render_prepare_mesh(renderer_t *renderer, const render_pass_t *pass,
-                                           const render_mesh_program_t **out)
-{
-    assert(renderer && pass);
-    bool local = pass->local_lights.count != 0;
-    if (out && !local && !render_needs_general(pass)) {
-        *out = &renderer->mesh;
-        return RENDER_OK;
-    }
-    render_mesh_program_t *mesh = local ? &renderer->lit_mesh : &renderer->masked_mesh;
-    if (!mesh->shader.program) {
-        const char *source = local ? GLSL_LOCAL_FRAG : GLSL_MESH_FRAG;
-        RENDER_TRY(render_build_skin(&mesh->shader, GLSL_MESH_VERT, source,
-                                     renderer->max_skin_joints));
-        render_cache_mesh(mesh);
-    }
-    if (out)
-        *out = mesh;
-    return RENDER_OK;
-}
-
-static render_status_t render_prepare_view(renderer_t *renderer, const render_pass_t *pass,
-                                           const render_mesh_program_t **out)
+static render_status_t render_prepare_view(renderer_t *renderer, const render_pass_t *pass)
 {
     assert(renderer && pass);
     size_t limit = renderer->max_skin_joints;
-    RENDER_TRY(render_prepare_mesh(renderer, pass, out));
+    if (pass->local_lights.count && !renderer->lit_mesh.shader.program) {
+        RENDER_TRY(render_build_skin(&renderer->lit_mesh.shader, GLSL_MESH_VERT,
+                                     GLSL_LOCAL_FRAG, limit));
+        render_cache_mesh(&renderer->lit_mesh);
+    }
     if (pass->env.shadow.strength > 0 && !renderer->cutout_shadow.program) {
         RENDER_TRY(render_build_skin(&renderer->cutout_shadow, GLSL_CUTOUT_VERT,
                                      GLSL_CUTOUT_FRAG, limit));
@@ -1018,6 +990,8 @@ static void render_cache(renderer_t *renderer)
 {
     assert(renderer && renderer->mesh.shader.program && renderer->line.program);
     render_cache_mesh(&renderer->mesh);
+    if (renderer->opaque_mesh.shader.program)
+        render_cache_mesh(&renderer->opaque_mesh);
     renderer->line_skinned = shader_uniform(renderer->line, "u_skinned");
     renderer->line_skin = shader_uniform(renderer->line, "u_skin[0]");
     renderer->line_mvp = shader_uniform(renderer->line, "u_mvp");
@@ -1141,9 +1115,8 @@ static bool render_is_temporal_valid(const render_pass_t *pass)
 
 static render_status_t render_validate_groups(const render_pass_t *pass)
 {
-    assert(pass);
 #ifdef NN3D_NO_INSTANCES
-    return pass->batch_count || pass->crowd_count ? RENDER_ERR_ARG : RENDER_OK;
+    return (pass->batch_count || pass->crowd_count) ? RENDER_ERR_ARG : RENDER_OK;
 #else
     if (pass->crowd_count > SIZE_MAX / sizeof(*pass->crowds))
         return RENDER_ERR_LIMIT;
@@ -1528,33 +1501,45 @@ static void render_scene(renderer_t *renderer, render_mesh_batch_t *batch, mat4_
                          const render_day_view_t *day)
 {
     assert(renderer && batch && batch->mesh);
+    batch->previous = NULL;
+    batch->uploaded = SIZE_MAX;
     const draw_queue_t *queue = batch->capturing ? &renderer->planar.queue : &renderer->queue;
     assert(queue->count <= (size_t)SCENE_MAX_NODES);
     render_select_variant(renderer, batch, queue);
     renderer->mesh_program = batch->mesh->shader.program;
     render_bind_surfaces(renderer, batch, day);
-    batch->previous = NULL;
-    batch->uploaded = SIZE_MAX;
     size_t begin = 0;
     if (batch->surface && !batch->capturing && batch->pass->hybrid_reflections)
         begin = render_hybrid_opaque(renderer, batch, view_proj, day);
     for (size_t i = begin; i < queue->count; i++) {
         const draw_entry_t *entry = &queue->entries[i];
-        if (!entry->visible)
-            continue;
-        bool mirror = batch->surface && entry->node == batch->surface->node.slot;
-        if (mirror && batch->capturing)
-            continue;
-        if (mirror)
-            render_scalar(batch->mesh->planar_strength, batch->surface->strength);
-        render_node(renderer, batch, view_proj, entry);
-        if (mirror)
-            render_scalar(batch->mesh->planar_strength, 0);
+        if (entry->visible)
+            render_entry(renderer, batch, view_proj, entry);
     }
     if (batch->blending) {
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+}
+
+static void render_entry(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
+                         const draw_entry_t *entry)
+{
+    assert(renderer && batch && batch->mesh && entry && entry->visible);
+    bool mirror = batch->surface && entry->node == batch->surface->node.slot;
+    if (mirror && batch->capturing)
+        return;
+    /* Generic attribute values belong to the context. A draw with the array enabled
+     * can leave its value unspecified. Restore white on the next ordinary mesh. */
+    const draw_entry_t *previous = batch->previous;
+    if (!entry->mesh.part_tints && (!previous || previous->mesh.part_tints))
+        glVertexAttrib4f(INSTANCE_SCALE, 1, 1, 1, 1);
+    const render_mesh_program_t *mesh = batch->mesh;
+    if (mirror)
+        render_scalar(mesh->planar_strength, batch->surface->strength);
+    render_node(renderer, batch, view_proj, entry);
+    if (mirror)
+        render_scalar(mesh->planar_strength, 0);
 }
 
 static void render_snapshot(renderer_t *renderer)
@@ -1598,31 +1583,28 @@ static size_t render_hybrid_opaque(renderer_t *renderer, render_mesh_batch_t *ba
 {
     assert(renderer && batch && batch->surface && !batch->capturing);
     const draw_queue_t *queue = &renderer->queue;
+    const scene_t *scene = batch->pass->scene;
     const draw_entry_t *mirror = NULL;
     size_t i = 0;
     for (; i < queue->count; ++i) {
         const draw_entry_t *entry = &queue->entries[i];
         if (!entry->visible)
             continue;
-        if (batch->pass->scene->nodes[entry->node].material.blend == SCENE_BLENDED)
+        if (scene->nodes[entry->node].material.blend == SCENE_BLENDED)
             break;
         if (entry->node == batch->surface->node.slot)
             mirror = entry;
         else
-            render_node(renderer, batch, view_proj, entry);
+            render_entry(renderer, batch, view_proj, entry);
     }
     render_snapshot(renderer);
     batch->mesh = &renderer->hybrid_mesh;
-    /* The receiver has its own transforms, skin flag and light uniforms. */
     batch->previous = NULL;
     batch->uploaded = SIZE_MAX;
     render_bind_surfaces(renderer, batch, day);
     render_bind_snapshot(renderer, batch, view_proj);
-    if (mirror) {
-        render_scalar(batch->mesh->planar_strength, batch->surface->strength);
-        render_node(renderer, batch, view_proj, mirror);
-        render_scalar(batch->mesh->planar_strength, 0);
-    }
+    if (mirror)
+        render_entry(renderer, batch, view_proj, mirror);
     return i;
 }
 
@@ -1863,33 +1845,6 @@ void render_upload_lights(renderer_t *renderer, render_mesh_batch_t *batch, mat4
     glUniform4fv(mesh->local, (GLsizei)(count * GLSL_VECTORS_PER_LIGHT), data);
 }
 
-static mat4_t render_node_matrices(const renderer_t *renderer, const render_mesh_batch_t *batch,
-                                   mat4_t view_proj, const draw_entry_t *entry)
-{
-    assert(renderer && batch && batch->pass && batch->mesh && entry);
-    const render_pass_t *pass = batch->pass;
-    const render_mesh_program_t *mesh = batch->mesh;
-    const draw_entry_t *previous = batch->previous;
-    /* A shared model determines all four matrices, but neither the palette nor the
-     * local light selection. Even coincident parts can have different radii. */
-    bool changed = !previous || memcmp(previous->model.m, entry->model.m, sizeof(entry->model.m));
-    mat4_t clip = {0};
-    if (changed || entry->mesh.meshlets) {
-        bool recorded = !batch->capturing && renderer->queue.recording;
-        clip = recorded ? pass->commands->clips[entry->node] : mat_mul(view_proj, entry->model);
-    }
-    if (changed) {
-        float normal[MAT_NORMAL_FLOATS] = {0};
-        render_fill_normal(normal, entry->model);
-        render_mat4(mesh->model, entry->model);
-        render_mat4(mesh->mvp, clip);
-        if (pass->env.shadow.strength > 0)
-            render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
-        render_mat3(mesh->normal, normal);
-    }
-    return clip;
-}
-
 static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t view_proj,
                         const draw_entry_t *entry)
 {
@@ -1904,27 +1859,40 @@ static void render_node(renderer_t *renderer, render_mesh_batch_t *batch, mat4_t
     }
     const render_mesh_program_t *mesh = batch->mesh;
     const draw_entry_t *previous = batch->previous;
-#ifndef NN3D_NO_INSTANCES
-    /* Restore the generic white attribute on the first ordinary mesh after part tints,
-     * including when the opaque prefix excludes the hybrid mirror. */
-    if (!entry->mesh.part_tints && (!previous || previous->mesh.part_tints))
-        glVertexAttrib4f(INSTANCE_SCALE, 1, 1, 1, 1);
-#endif
     if (!previous || pass->skin_count) {
         const render_skin_t *skin = render_skin_at(renderer, pass, entry->node);
         render_bind_skin(mesh->skinned, mesh->skin, skin);
     }
-    mat4_t clip = render_node_matrices(renderer, batch, view_proj, entry);
+    /* Coincident parts can differ in palette, material or radius while sharing matrices. */
+    if (!previous || memcmp(previous->model.m, entry->model.m, sizeof(entry->model.m))) {
+        float normal[MAT_NORMAL_FLOATS] = {0};
+        render_fill_normal(normal, entry->model);
+        render_mat4(mesh->model, entry->model);
+        /* Temporal jitter changes the raster projection after the queue is collected. */
+        bool reuse = !batch->capturing && !pass->temporal && renderer->queue.recording;
+        batch->clip = reuse ? pass->commands->clips[entry->node] : mat_mul(view_proj, entry->model);
+        render_mat4(mesh->mvp, batch->clip);
+        if (pass->env.shadow.strength > 0)
+            render_mat4(mesh->shadow.clip, mat_mul(renderer->shadow_clip, entry->model));
+        render_mat3(mesh->normal, normal);
+    }
     if (pass->local_lights.count != 0)
         render_upload_lights(renderer, batch, entry->model, entry->radius_m);
     render_apply_material(renderer, batch, &node->material);
+    render_submit_node(renderer, batch, entry, node);
+}
+
+static void render_submit_node(renderer_t *renderer, render_mesh_batch_t *batch,
+                               const draw_entry_t *entry, const scene_node_t *node)
+{
+    assert(renderer && batch && entry && entry->visible && node);
 #ifdef NN3D_DRAW_TRACE
-    batch->bindings.kind = batch->capturing ? RENDER_TRACE_MIRROR : RENDER_TRACE_MESH;
-    batch->bindings.node = (nn_ref_t){entry->node, node->generation};
+    render_trace_kind_t kind = batch->capturing ? RENDER_TRACE_MIRROR : RENDER_TRACE_MESH;
+    render_bind_trace(&batch->bindings, batch->pass->scene, entry->node, kind);
 #endif
     batch->bindings.repeat = node->detail ? &node->detail->repeat : NULL;
-    batch->bindings.time_s = pass->time_s;
-    render_surface_t surface = {.texture = node->texture, .clip = &clip};
+    batch->bindings.time_s = batch->pass->time_s;
+    render_surface_t surface = {.texture = node->texture, .clip = &batch->clip};
     render_submit_color(renderer, &batch->bindings, entry->mesh, surface);
     batch->previous = entry;
 }

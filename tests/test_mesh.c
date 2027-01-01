@@ -4,7 +4,7 @@
 #include <math.h>
 #include <string.h>
 
-#include "../src/mesh_stream_internal.h"
+#include "../src/core/mesh_stream_internal.h"
 #include "../src/meshlets.h"
 #include "nn3d/mesh.h"
 #include "nn3d/mesh_batch.h"
@@ -101,11 +101,11 @@ static void test_mesh_degenerate_uv(mesh_cpu_t *cpu);
 /* Failures must leave the caller's tangent buffer alone. */
 static void test_mesh_tangent_errors(void);
 
-/* Check cache storage boundaries and preserve resident meshes on failed admissions. */
-static void test_mesh_cache(void);
-
 /* Only demand visible levels and hold a resident substitute while loading. */
 static void test_mesh_pages(void);
+
+/* Check cache storage boundaries and preserve resident meshes on failed admissions. */
+static void test_mesh_cache(void);
 
 /* Invalid payloads leave an empty cache uncharged. */
 static void test_mesh_payloads(mesh_cache_t *cache, mesh_t mesh);
@@ -154,13 +154,13 @@ void test_mesh_run(const char *dir)
     test_mesh_errors();
     test_mesh_buffer();
     test_mesh_buffer_limits();
+    test_mesh_pages();
     test_mesh_tangents();
     test_mesh_tangent_errors();
     test_mesh_cache();
     test_mesh_batch();
     test_mesh_batch_transform();
     test_mesh_batch_errors();
-    test_mesh_pages();
     test_meshlet_visibility();
     test_meshlet_crossing();
     test_meshlet_tail();
@@ -168,6 +168,34 @@ void test_mesh_run(const char *dir)
     test_meshlet_rounding();
     test_meshlet_budget();
     test_meshlet_errors();
+}
+
+static void test_mesh_pages(void)
+{
+    mesh_slot_t slots[2] = {0};
+    mesh_page_t pages[2] = {0};
+    mesh_cache_t cache = {0};
+    mesh_t mesh = {.vao = 1, .index_count = 3, .radius_m = 1};
+    if (!test_check(mesh_cache_init(&cache, slots, 2, 8) == MESH_OK &&
+                    mesh_cache_admit(&cache, 1, mesh, 4) == MESH_OK, "resident second page"))
+        return;
+    scene_detail_t detail = {
+        .count = 2, .cache = &cache, .radius_m = 4, .max_error_px = 1,
+        .levels = {{.slot = 0, .error_m = 0.1f}, {.slot = 1, .error_m = 0.3f}}
+    };
+    test_check(mesh_page_request(pages, &detail, SCENE_MAX_LODS) == MESH_OK &&
+               !pages[0].wanted && !pages[1].keep, "culled node has no requests");
+    test_check(mesh_page_request(pages, &detail, 0) == MESH_OK && pages[0].wanted &&
+               !pages[1].wanted && pages[1].keep, "hold resident detail during promotion");
+    detail.radius_m = 2;
+    test_check(mesh_page_request(pages, &detail, 0) == MESH_OK && pages[0].radius_m == 2,
+               "shared page must fit the smallest requested bound");
+    pages[0].failed = true;
+    test_check(mesh_page_request(pages, &detail, 0) == MESH_OK && pages[1].wanted,
+               "failed finest level promotes the next eligible page");
+    detail.levels[1].slot = cache.count;
+    test_check(mesh_page_request(pages, &detail, 1) == MESH_ERR_ARG,
+               "invalid slot rejected before touching page table");
 }
 
 static void test_mesh_cache(void)
@@ -563,34 +591,6 @@ static void test_mesh_batch_errors(void)
     test_check(mesh_batch_next(&out, &used, parts, 2) == MESH_ERR_LIMIT, "reject huge counts");
     test_check(!out.vertices && !out.indices && !out.index_count && !out.vertex_count &&
                used == 42, "failed batch never publishes a partial result");
-}
-
-static void test_mesh_pages(void)
-{
-    mesh_slot_t slots[2] = {0};
-    mesh_page_t pages[2] = {0};
-    mesh_cache_t cache = {0};
-    mesh_t mesh = {.vao = 1, .index_count = 3, .radius_m = 1};
-    if (!test_check(mesh_cache_init(&cache, slots, 2, 8) == MESH_OK &&
-                    mesh_cache_admit(&cache, 1, mesh, 4) == MESH_OK, "resident second page"))
-        return;
-    scene_detail_t detail = {
-        .count = 2, .cache = &cache, .radius_m = 4, .max_error_px = 1,
-        .levels = {{.slot = 0, .error_m = 0.1f}, {.slot = 1, .error_m = 0.3f}}
-    };
-    test_check(mesh_page_request(pages, &detail, SCENE_MAX_LODS) == MESH_OK &&
-               !pages[0].wanted && !pages[1].keep, "culled node has no requests");
-    test_check(mesh_page_request(pages, &detail, 0) == MESH_OK && pages[0].wanted &&
-               !pages[1].wanted && pages[1].keep, "hold resident detail during promotion");
-    detail.radius_m = 2;
-    test_check(mesh_page_request(pages, &detail, 0) == MESH_OK && pages[0].radius_m == 2,
-               "shared page must fit the smallest requested bound");
-    pages[0].failed = true;
-    test_check(mesh_page_request(pages, &detail, 0) == MESH_OK && pages[1].wanted,
-               "failed finest level promotes the next eligible page");
-    detail.levels[1].slot = cache.count;
-    test_check(mesh_page_request(pages, &detail, 1) == MESH_ERR_ARG,
-               "invalid slot rejected before touching page table");
 }
 
 static void test_meshlet_visibility(void)

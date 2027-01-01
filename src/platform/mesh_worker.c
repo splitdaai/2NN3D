@@ -4,7 +4,7 @@
 #include <assert.h>
 #include <stdlib.h>
 
-#include "../mesh_stream_internal.h"
+#include "../core/mesh_stream_internal.h"
 
 struct mesh_worker {
     SDL_Thread *thread;

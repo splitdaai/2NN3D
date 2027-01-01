@@ -8,8 +8,6 @@ if (typeof window !== 'undefined') {
     if (query.get('rewind') === '1') args.push('--rewind');
     if (query.get('camera_motion') === '1') args.push('--camera-motion');
     if (query.get('meshlets') === '1') args.push('--meshlets');
-    const vehicle = query.get('vehicle');
-    if (vehicle === 'classic' || vehicle === 'cybertruck') args.push('--vehicle=' + vehicle);
     if (query.get('grayscale') === '1') args.push('--grayscale');
     if (query.get('probe-bounce') === '1') args.push('--probe-bounce');
     if (query.get('baked-bounce') === '1') args.push('--baked-bounce');
@@ -18,11 +16,11 @@ if (typeof window !== 'undefined') {
     const planar = query.get('planar');
     if (planar === '1') args.push('--planar');
     else if (planar && /^[a-z]+$/.test(planar)) args.push('--planar=' + planar);
-    if (query.get('ibl') === '1') args.push('--ibl');
     if (query.get('hybrid-reflections') === '1') args.push('--hybrid-reflections');
+    if (query.get('ibl') === '1') args.push('--ibl');
     if (query.get('wet-track') === '1') args.push('--wet-track');
-    if (query.get('warm-detail') === '1') args.push('--warm-detail');
     if (query.get('grain') === '1') args.push('--grain');
+    if (query.get('warm-detail') === '1') args.push('--warm-detail');
     const preset = query.get('lod');
     if (['lean', 'full', 'predict'].includes(preset)) args.push('--lod=' + preset);
     if (query.get('lod-run') === '1') args.push('--lod-run');

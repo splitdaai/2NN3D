@@ -110,6 +110,15 @@ typedef struct {
     bool parking_brake;
 } control_vehicle_command_t;
 
+/* Fixed-step state for prediction. Position and contact resolution remain with the
+ * caller. Save the heading, steering, velocity and signed travel together. */
+typedef struct {
+    vec3_t velocity_mps;
+    float yaw_rad;
+    float steer_rad;
+    float distance_m;
+} control_vehicle_motion_t;
+
 /* Each nonzero channel keeps its latest value. The hold flags distinguish taps
  * from continuous input without storing a second command in every checkpoint.
  * Signed travel starts at zero when bound. */
@@ -182,6 +191,18 @@ control_status_t control_attach(control_t *control, size_t node, size_t body,
  * Resets steering and travel. Invalid bindings or configuration return CONTROL_ERR_ARG
  * without modifying the controller. Keep the configuration fixed over replay. */
 control_status_t control_vehicle_bind(control_t *control, control_vehicle_cfg_t cfg);
+
+/* Consume the next latched vehicle command for prediction instead of control_drive.
+ * Held channels repeat. NULL or a non-vehicle binding returns CONTROL_ERR_ARG. */
+control_status_t control_vehicle_take(control_t *control, control_vehicle_command_t *out);
+
+/* Advance the same bicycle model as control_drive without a scene or input device.
+ * Preserves vertical velocity. Zero dt leaves motion unchanged. Invalid pointers,
+ * tuning, commands, non-finite state or negative time fail with CONTROL_ERR_ARG
+ * without modifying motion. The caller integrates position after each tick. */
+control_status_t control_vehicle_advance(control_vehicle_motion_t *motion,
+                                         const control_vehicle_cfg_t *cfg,
+                                         control_vehicle_command_t command, float dt_s);
 
 /* Project the actual displacement after physics onto the final heading. Accumulate
  * per tick for wheel motion. Exclude teleports and restore this sum with the rig. */

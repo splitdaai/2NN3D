@@ -137,6 +137,39 @@ def morph():
     (CORPUS / "morph.gltf").write_bytes(encode(doc) + b"\n")
 
 
+def morph_frame(authored):
+    """Tilt the U edge along (1, 1, 1). Authored tangents deliberately differ."""
+    doc, data = document([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [0, 1, 2], 1)
+    struct.pack_into("<2f", data, 32, 0.75, 0.25)
+    struct.pack_into("<2f", data, 52, 0.25, 0.75)
+    data.extend(bytes(-len(data) % 4))
+
+    def vectors(rows):
+        offset = len(data)
+        width = len(rows[0])
+        for row in rows:
+            data.extend(struct.pack(f"<{width}f", *row))
+        doc["accessors"].append(dict(bufferView=len(doc["bufferViews"]), componentType=5126,
+                                     count=len(rows), type=f"VEC{width}",
+                                     min=list(map(min, zip(*rows))), max=list(map(max, zip(*rows)))))
+        doc["bufferViews"].append(dict(buffer=0, byteOffset=offset, byteLength=len(data)-offset))
+        return len(doc["accessors"]) - 1
+
+    primitive = doc["meshes"][0]["primitives"][0]
+    del primitive["material"], doc["materials"], doc["textures"]
+    primitive["attributes"]["NORMAL"] = vectors([(0, 0, 1)] * 3)
+    target = dict(POSITION=vectors([(0, 0, 0), (0, 1, 1), (0, 0, 0)]),
+                  NORMAL=vectors([(-1, 0, 0), (0, -1, 0), (-1, 0, 1)]))
+    if authored:
+        primitive["attributes"]["TANGENT"] = vectors([(1, 0, 0, 1)] * 3)
+        target["TANGENT"] = vectors([(0, 0, 1), (-1, 1, 1), (0, 1, 0)])
+    primitive["targets"] = [target]
+    uri = "data:application/octet-stream;base64," + base64.b64encode(data).decode()
+    doc["buffers"] = [dict(byteLength=len(data), uri=uri)]
+    name = "morph-authored.gltf" if authored else "morph-rebuilt.gltf"
+    (HERE / name).write_bytes(encode(doc) + b"\n")
+
+
 def named_nodes():
     """Two identical names in reverse document order and exact name-size boundaries."""
     doc = {
@@ -184,5 +217,7 @@ def block():
 if __name__ == "__main__":
     triangles()
     morph()
+    morph_frame(True)
+    morph_frame(False)
     named_nodes()
     block()

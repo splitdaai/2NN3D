@@ -100,8 +100,8 @@ typedef struct {
     camera_t *camera;
     control_t *control;
     input_t *input;
+    bool multiplayer; /* Reserve the solo dust slots for the remote truck. */
     bool meshlets; /* Partition the static terrain for camera culling. */
-    bool truck; /* Use the articulated glTF and engine vehicle controls in solo play. */
     const char *asset_root;
     bool camera_motion; /* Use the optional chase preset on setup and rebuild. */
     bool planar;
@@ -134,15 +134,12 @@ typedef struct {
     wheel_rig_t rig;
     wheel_motion_t wheels;
     scene_material_t steel; /* Borrowed from the truck upload. */
-    mesh_t rover_mesh;
     mesh_t crate_mesh;
     mesh_t crate_trim;
     mesh_t crate_fine;
     mesh_cpu_t staged_trim; /* Optional detail, released on upload or shutdown. */
     mesh_cpu_t staged_fine;
     mesh_t terrain_mesh;
-    texture_t rover_tex;
-    scene_material_t metal_finish; /* Owns the three optional rover maps. */
     texture_t crate_tex;
     texture_t crate_slats;
     texture_t rock_tex;
@@ -151,7 +148,6 @@ typedef struct {
     planar_surface_t mirror;
     pennant_t pennant;
     windsock_t windsock;
-    vec3_t mast_tip;
     nn_ref_t wind_nodes[DEMO_WINDSOCK_BANDS];
     size_t camera_node;
     demo_slot_t player;
@@ -178,6 +174,9 @@ typedef struct {
     bool daylight_active;
     float sky_hour;
 } demo_t;
+
+/* Shared by the local simulation and the two predicted drivers. */
+extern const control_vehicle_cfg_t DEMO_TRUCK_DRIVE;
 
 /* Look up one F7 mode. Unknown selectors use the neutral preset. */
 demo_preset_t demo_preset(demo_output_t output);
@@ -209,10 +208,19 @@ demo_status_t demo_stage_detail(demo_t *demo, bool fine);
  * Fails with DEMO_ERR_ARG for missing state, DEMO_ERR_IO or DEMO_ERR_LIMIT for assets. */
 demo_status_t demo_load_detail(demo_t *demo, bool fine, bool stream);
 
+/* Place a separate truck under a new root in the borrowed scene. All pointers are
+ * required. The caller discards the scene on a slot, model or wheel binding error. */
+demo_status_t demo_add_truck(const demo_t *demo, wheel_rig_t *rig, size_t *node);
+
+/* Fit the player's wheels using actual travel in the supplied simulation. All pointers
+ * are required. A scene, terrain or physics error leaves the motion unchanged. */
+demo_status_t demo_sync_wheels(const demo_t *demo, wheel_motion_t *wheels,
+                               const control_t *control, vec3_t before);
+
 /* Consumes this frame's input snapshot before the physics steps. */
 demo_status_t demo_begin_frame(demo_t *demo, float frame_s);
 
-/* Advances the simulation by dt_s. */
+/* Advance solo play by dt_s. A two-driver session uses its own fixed step. */
 demo_status_t demo_substep(demo_t *demo, float dt_s);
 
 /* Places the chase camera after the last substep using elapsed_s seconds of frame time. */

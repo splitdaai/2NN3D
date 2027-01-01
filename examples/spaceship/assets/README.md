@@ -10,12 +10,14 @@ The renderer and the pilot read the same route.
 ## Meshes
 
 [body.obj](meshes/body.obj) and [wings.obj](meshes/wings.obj) share the same local space.
-The course appends the arrowhead body then the two-sided winglets into one drawable.
-Both parts use white so the local and remote pilots retain their blue and magenta tints.
-To colour just the wings, change the tint passed to their `render_parts_append` call.
+The multipart uploader appends the arrowhead body first and the two-sided winglets second.
+Neutral part tints let the local and remote pilots share the same geometry with their
+own blue and magenta finishes. To colour just the winglets, supply a different tint
+on their `render_parts_append` call. Both use a single drawable per pilot.
 
-[hull.obj](meshes/hull.obj) holds the same triangles in the same order as one mesh for
-desktop preview and the compact package. Keep it in sync when editing either part.
+The [asset compiler](../../../docs/compilation.md) packages both parts for the compact
+web build. The [desktop preview](#desktop-preview) loads [hull.obj](meshes/hull.obj) as
+a single mesh. Keep its ten triangles in the same draw order when editing either part.
 
 [rail.obj](meshes/rail.obj) is a cube scaled to form the gate rails and windsock bands.
 At load time the course batches eight rails into one mesh shared by the six gates.

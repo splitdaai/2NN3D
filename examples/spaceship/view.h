@@ -4,6 +4,19 @@
 #include "course.h"
 #include "nn3d/camera.h"
 
+typedef enum {
+    VIEW_OK = 0,
+    VIEW_ERR_ARG,
+    VIEW_ERR_SCENE,
+    VIEW_ERR_CAMERA,
+    VIEW_ERR_SNAPSHOT,
+    VIEW_ERR_PILOT,
+    VIEW_ERR_WIND,
+    VIEW_ERR_HULL,
+    VIEW_ERR_BAND,
+    VIEW_ERR_INTERPOLATION
+} view_status_t;
+
 /* Keep the camera and the graph used for drawing separate from the fixed-step poses. */
 typedef struct {
     scene_t scene;
@@ -13,16 +26,18 @@ typedef struct {
     flight_look_t look;
 } spaceship_view_t;
 
-/* Bind the chase camera to a fresh scene before placing the course. */
-bool spaceship_view_init(spaceship_view_t *view);
+/* Initialize a required caller-owned view. Report scene or camera failures. */
+view_status_t spaceship_view_init(spaceship_view_t *view);
 
-/* Start both endpoints at the launch or restored pose, including the tail. */
-bool spaceship_view_snap(spaceship_view_t *view, const spaceship_course_t *course,
-                         const spaceship_pilot_t *pilot);
+/* Snap both endpoints to the borrowed pilot. Require all pointers.
+ * Report a bad ship, tail or snapshot. */
+view_status_t spaceship_view_snap(spaceship_view_t *view, const spaceship_course_t *course,
+                                  const spaceship_pilot_t *pilot);
 
-/* Save the previous poses and advance the ship and its tail by one fixed step. */
-bool spaceship_view_step(spaceship_view_t *view, spaceship_course_t *course,
-                         spaceship_pilot_t *pilot, flight_t *controller);
+/* Advance the borrowed flight by one step. Require all pointers.
+ * Report a snapshot, pilot, wind or pose failure. */
+view_status_t spaceship_view_step(spaceship_view_t *view, spaceship_course_t *course,
+                                  spaceship_pilot_t *pilot, flight_t *controller);
 
 /* Borrow the flight controller during presentation to show look between steps. */
 typedef struct {
@@ -30,8 +45,9 @@ typedef struct {
     float alpha;
 } spaceship_frame_t;
 
-/* Interpolate the graph and place the chase camera relative to the displayed ship. */
-bool spaceship_view_present(spaceship_view_t *view, const spaceship_course_t *course,
-                            const spaceship_pilot_t *pilot, spaceship_frame_t frame);
+/* Present a borrowed pilot. Only the frame controller may be NULL.
+ * Report interpolation, hull or camera failure. */
+view_status_t spaceship_view_present(spaceship_view_t *view, const spaceship_course_t *course,
+                                     const spaceship_pilot_t *pilot, spaceship_frame_t frame);
 
 #endif

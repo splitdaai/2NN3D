@@ -15,8 +15,7 @@ bool spaceship_wings_init(spaceship_wings_t *wings)
     char path[PATH_BYTES];
     const char *hull = "assets/meshes/folding.gltf";
     return path_join(path, sizeof(path), host_base_path(), hull) == PATH_OK &&
-           gltf_asset_create(&wings->asset, path) == GLTF_OK &&
-           gltf_gpu_create(&wings->gpu, wings->asset) == GLTF_OK;
+           gltf_asset_create(&wings->asset, path) == GLTF_OK;
 }
 
 bool spaceship_wings_present(const spaceship_wings_t *wings, scene_t *display,
@@ -38,8 +37,7 @@ bool spaceship_wings_present(const spaceship_wings_t *wings, scene_t *display,
 
 void spaceship_wings_deinit(spaceship_wings_t *wings)
 {
-    assert(wings);
-    gltf_gpu_destroy(wings->gpu);
+    assert(wings && !wings->gpu);
     gltf_asset_destroy(wings->asset);
     *wings = (spaceship_wings_t){0};
 }

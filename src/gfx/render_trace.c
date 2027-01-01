@@ -142,7 +142,7 @@ static void render_trace_print_draw(const char *label, const render_trace_draw_t
         [RENDER_TRACE_SHADOW] = "shadow", [RENDER_TRACE_INSTANCES] = "instances",
         [RENDER_TRACE_CROWD] = "crowd", [RENDER_TRACE_SKY] = "sky",
         [RENDER_TRACE_LINES] = "lines", [RENDER_TRACE_POST] = "post",
-        [RENDER_TRACE_MOTION] = "motion", [RENDER_TRACE_PARTICLES] = "particles"
+        [RENDER_TRACE_MOTION] = "motion"
     };
     assert(label && draw);
     if (!draw->draw || (size_t)draw->kind >= sizeof(kinds) / sizeof(kinds[0]))

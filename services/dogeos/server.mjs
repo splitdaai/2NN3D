@@ -67,12 +67,12 @@ function send(res, cookieName, { status = 200, data, cookie, retryAfter }) {
 }
 
 export function createAuthServer({ game, origin, key, cert, trustedProxy, clock = Date.now,
-                                   matchKeys }) {
+                                   matchKeys, shop }) {
   const site = new URL(origin);
   if (site.protocol !== 'https:' || origin !== site.origin) {
     throw new Error('AUTH_ORIGIN must be a canonical HTTPS origin without a trailing slash');
   }
-  const { dispatch, exemptFromAddressLimit } = createService(site, game, clock, matchKeys);
+  const { dispatch, exemptFromAddressLimit } = createService(site, game, clock, matchKeys, shop);
   const cookieName = '__Host-' + game.id;
   const limit = createLimiter(clock, trustedProxy);
   const tls = { key, cert, minVersion: 'TLSv1.2', requestTimeout: 15_000, headersTimeout: 10_000 };
@@ -112,8 +112,18 @@ if (import.meta.main) {
   const { AUTH_TRUSTED_PROXY, AUTH_CLIENT_IP_HEADER, AUTH_PORT = '8443' } = process.env;
   const config = process.argv[2];
   if (!config) throw new Error('Usage: node server.mjs path/to/game.json');
+  const game = JSON.parse(readFileSync(config, 'utf8'));
+  let shop;
+  if (process.env.AUTH_SHOP_CONFIG) {
+    const { createShop } = await import('./shop.mjs');
+    const database = required('AUTH_SHOP_DATABASE');
+    if (database === ':memory:') throw new Error('Use a persistent shop database');
+    shop = createShop({
+      game, database, policy: JSON.parse(readFileSync(process.env.AUTH_SHOP_CONFIG, 'utf8')),
+    });
+  }
   const server = createAuthServer({
-    game: JSON.parse(readFileSync(config, 'utf8')),
+    game, shop,
     origin: required('AUTH_ORIGIN'),
     key: readFileSync(required('AUTH_KEY')),
     cert: readFileSync(required('AUTH_CERT')),
