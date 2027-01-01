@@ -25,7 +25,7 @@ if(NOT EMSCRIPTEN)
     target_compile_options(nn3d_image_formats_test PRIVATE ${NN3D_WARNINGS})
     target_link_libraries(nn3d_image_formats_test PRIVATE m)
     add_test(NAME nn3d_image_formats_test COMMAND nn3d_image_formats_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/../examples/rover/assets/textures/rover.bmp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../examples/rover/assets/textures/crate.bmp"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpu/assets/white.ppm"
         "${CMAKE_CURRENT_SOURCE_DIR}/gpu/assets/memory.png")
 
@@ -64,12 +64,12 @@ add_executable(nn3d_core_test
     test_quality.c
     test_hud.c
     test_menu.c
+    test_calibration.c
+    ../src/gfx/render_calibration.c
     test_shadow.c
     ../src/gfx/render_shadow_tiles.c
     test_render_graph.c
     ../src/gfx/render_graph.c
-    test_calibration.c
-    ../src/gfx/render_calibration.c
     test_render_samples.c
     test_planar.c
     ../src/gfx/render_planar.c

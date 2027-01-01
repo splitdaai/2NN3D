@@ -41,7 +41,7 @@ function requireMatch(state, type) {
 }
 
 // One process owns all transitions. Never cross an await between checking and consuming a grant.
-export function createService(site, game, clock = Date.now, matchKeys = {}) {
+export function createService(site, game, clock = Date.now, matchKeys = {}, shop) {
   const { account, challenge, player, provesWallet } = createWallet(site, game);
   if (!matchKeys || typeof matchKeys !== 'object' || Array.isArray(matchKeys))
     throw new Error('Expected a match key map');
@@ -169,7 +169,11 @@ export function createService(site, game, clock = Date.now, matchKeys = {}) {
     }
     const { pair, fields: { address }, expiresAt } = state;
     tickets.delete(id);
-    if (!pair) return issue(address, 'web', finished);
+    if (!pair) {
+      const result = issue(address, 'web', finished);
+      if (shop) result.data.shopItem = shop.itemId;
+      return result;
+    }
 
     // Signing for desktop grants neither a web session nor permission to redeem.
     tickets.set(id, { type: 'review', address, pair, expiresAt });
@@ -227,6 +231,29 @@ export function createService(site, game, clock = Date.now, matchKeys = {}) {
     return path === '/auth/deny' && state.pair !== undefined;
   }
 
+  function requireLive(id, state) {
+    if (tickets.get(id) !== state || clock() >= state.expiresAt)
+      throw new Failure(401, 'unauthorized');
+  }
+
+  // Optional item lookup cannot consume the native client's entire five-second timeout.
+  async function desktopItem(result, id) {
+    const state = tickets.get(id);
+    let timer;
+    try {
+      const timeout = new Promise(resolve => { timer = setTimeout(resolve, 2500); });
+      const read = shop.entitlement(state.address, () => requireLive(id, state));
+      const item = await Promise.race([read, timeout]);
+      if (item) result.data.itemId = item;
+    } catch {
+      // An unavailable ownership check hides the badge. It cannot invalidate sign-in.
+    } finally {
+      clearTimeout(timer);
+    }
+    requireLive(id, state);
+    return result;
+  }
+
   function dispatch(path, token, body) {
     const now = clock();
     sweep(now);
@@ -237,6 +264,14 @@ export function createService(site, game, clock = Date.now, matchKeys = {}) {
       throw new Failure(401, 'unauthorized');
     }
     switch (path) {
+      case '/auth/shop/item':
+      case '/auth/shop/order':
+      case '/auth/shop/claim':
+        if (!shop) throw new Failure(404, 'not_found');
+        requireMatch(state, 'web');
+        if (account(body) !== state.address) throw new Failure(401, 'account_changed');
+        return shop.request(path.slice('/auth/shop/'.length), state.address, body,
+                            () => requireLive(id, state));
       case '/auth/pass':
         return issuePass(state, 'web', body, now);
       case '/auth/desktop/pass':
@@ -262,15 +297,19 @@ export function createService(site, game, clock = Date.now, matchKeys = {}) {
         return { data: {}, cookie: null };
       case '/auth/desktop/start':
         return start(now);
-      case '/auth/desktop/redeem':
-        return redeem(pair, now);
+      case '/auth/desktop/redeem': {
+        const result = redeem(pair, now);
+        return shop && result.data.token ? desktopItem(result, key(result.data.token)) : result;
+      }
       case '/auth/desktop/cancel':
         if (!pair) throw new Failure(410, 'invalid_pair');
         removePair(pair);
         return { data: {} };
-      case '/auth/desktop/session':
+      case '/auth/desktop/session': {
         requireMatch(state, 'desktop');
-        return { data: { ...player(state.address), expiresAt: state.expiresAt } };
+        const result = { data: { ...player(state.address), expiresAt: state.expiresAt } };
+        return shop ? desktopItem(result, id) : result;
+      }
       case '/auth/desktop/logout':
         requireMatch(state, 'desktop');
         revoke(id);

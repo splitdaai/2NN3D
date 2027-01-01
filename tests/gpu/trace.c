@@ -100,7 +100,7 @@ static bool gpu_trace_ids(const game_t *game)
             shadow = true;
         if (draw->kind == RENDER_TRACE_MESH && draw->node.slot == game->ground.slot &&
             draw->node.generation == game->ground.generation && draw->vao == game->ridge.vao &&
-            draw->program == renderer->mesh.shader.program)
+            draw->program == renderer->mesh_program)
             ground = true;
         if (draw->kind == RENDER_TRACE_POST && nn_ref_is_none(draw->node) &&
             draw->program == renderer->output.shader.program)
@@ -146,12 +146,15 @@ static bool gpu_trace_totals(const renderer_t *renderer)
         trace->largest_stream.kind != RENDER_TRACE_INSTANCES ||
         trace->largest_stream.stream_bytes != sizeof(instance_t))
         return false;
+    const render_instances_t *instances = &renderer->instances;
+    uint32_t shader = trace->largest_stream.program;
+    if (!shader || (shader != instances->general.shader.program &&
+                    shader != instances->solid.shader.program &&
+                    shader != instances->plain.shader.program))
+        return false;
     for (size_t i = 0; i < trace->program_count; i++) {
         const render_trace_program_t *program = &trace->programs[i];
-        const render_instances_t *instances = &renderer->instances;
-        if (program->program == instances->plain.shader.program ||
-            program->program == instances->solid.shader.program ||
-            program->program == instances->general.shader.program)
+        if (program->program == shader)
             return program->draws == GPU_TRACE_BATCHES && !program->gpu_samples &&
                    program->stream_bytes == sizeof(instance_t) * GPU_TRACE_BATCHES &&
                    program->stream_bytes == renderer->stats.stream_bytes;

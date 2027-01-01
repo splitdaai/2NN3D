@@ -1,7 +1,7 @@
 #ifndef NN_MESH_FORECAST_H
 #define NN_MESH_FORECAST_H
 
-#include "../mesh_stream_internal.h"
+#include "../core/mesh_stream_internal.h"
 #include "nn3d/mesh_stream.h"
 
 typedef struct mesh_forecast mesh_forecast_t;

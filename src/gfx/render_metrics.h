@@ -23,6 +23,12 @@ typedef struct {
     const mat4_t *clip;
 } render_surface_t;
 
+#ifdef NN3D_DRAW_TRACE
+/* Copy a live scene node's identity into the borrowed bindings for its submitted draws. */
+void render_bind_trace(render_bindings_t *bindings, const scene_t *scene, size_t slot,
+                       render_trace_kind_t kind);
+#endif
+
 /* Draw colour using the original index buffer, selecting meshlet ranges if present. */
 void render_submit_color(renderer_t *renderer, render_bindings_t *bindings, mesh_t mesh,
                          render_surface_t surface);

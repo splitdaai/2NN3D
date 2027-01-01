@@ -11,9 +11,10 @@ typedef struct {
     const render_pass_t *pass;
     const render_mesh_program_t *mesh;
     render_bindings_t bindings;
+    const draw_entry_t *previous; /* Last visible mesh submitted in this view, initially NULL. */
     const planar_surface_t *surface;
-    const draw_entry_t *previous; /* Last visible mesh submitted in this view. */
     mat4_t projection;
+    mat4_t clip; /* Exact model-to-clip matrix uploaded for the previous entry. */
     bool capturing;
     bool blending;
     size_t uploaded;

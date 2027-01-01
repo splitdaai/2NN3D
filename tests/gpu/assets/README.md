@@ -22,8 +22,14 @@ the left. The other face is filled with RGB (128, 0, 0), approximating the
 split face's final mip. The GPU test loads the split image as +Z and uses
 the half-red image for the other five faces.
 
-Regenerate both files from the repository root with
-`python3 tests/gpu/assets/make_probes.py`.
+The 512 × 512 linear RGB faces `probe-stripes.png` and `probe-stripes-green.png`
+were created for nn3d under the same license. Their red columns repeat 0, 255,
+255, 0. A 128 × 128 reflection should average all four columns. Only the +Z
+face has green light, so cosine weighting gives it more than a third of the
+diffuse response along +Z.
+
+Regenerate all four files from the repository root with
+`python3 -B tests/gpu/assets/make_probes.py`.
 
 ## KTX2 rows
 

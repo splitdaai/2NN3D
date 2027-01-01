@@ -82,6 +82,30 @@ dogeos_status_t dogeos_report(dogeos_t *session, const dogeos_event_t *event)
     return DOGEOS_OK;
 }
 
+dogeos_status_t dogeos_set_item(dogeos_t *session, uint64_t request, const char *item)
+{
+    if (!session || !request || !item)
+        return DOGEOS_ERR_ARG;
+    if (session->current.request != request)
+        return DOGEOS_STALE;
+    if (session->current.kind != DOGEOS_SIGNED_IN || session->current.fixture)
+        return DOGEOS_ERR_STATE;
+    size_t len = 0;
+    while (len <= DOGEOS_ITEM_MAX && item[len])
+        ++len;
+    if (len > DOGEOS_ITEM_MAX || (len && !dogeos_is_identifier(item, len)))
+        return DOGEOS_ERR_ARG;
+    memmove(session->item, item, len);
+    memset(session->item + len, 0, sizeof(session->item) - len);
+    return DOGEOS_OK;
+}
+
+bool dogeos_has_item(const dogeos_t *session, const char *item)
+{
+    return session && session->current.kind == DOGEOS_SIGNED_IN &&
+           item && *item && !strcmp(session->item, item);
+}
+
 dogeos_status_t dogeos_cancel(dogeos_t *session, uint64_t request)
 {
     dogeos_event_t event = {.request = request, .kind = DOGEOS_CANCELLED};

@@ -1,18 +1,20 @@
+# OpenGL renderer
+
 The only code that includes OpenGL, always through `gl.h`. Stay inside the calls shared by OpenGL 3.3 core and OpenGL ES 3.0 so the web build works. `glsl.c` holds the built-in shader sources without a `#version` line; `shader.c` prepends the dialect.
 
 For a stationary view, give `render_pass_t.commands` a zero-initialized `draw_commands_t`.
 Keep that storage at a fixed address for the life of the recording. The first rigid
 pass records the ordered draw list in the renderer's existing queue and retains the
 clip transforms used for culling. An identical pass skips gathering, culling, sorting
-and recomputing those transforms. `commands->replays` counts hits. Lighting, shadow
+and recomputing those transforms. Temporal draws reuse the list and apply the current
+subpixel offset to the raster projection. `commands->replays` counts hits. Lighting, shadow
 drawing, material uniforms and framebuffer output still run every frame.
 
 Camera, projection, target height, shader, shadow enablement and all visible slots
 (including offscreen objects) must match. A slot's generation, transform, mesh,
-texture or material change forces a rebuild. Skins, detail levels, temporal jitter,
-occlusion and uncached passes invalidate the recording. Reflections use a separate
-queue. Leave the pointer null for moving views to avoid the extra per-slot storage
-and input comparisons.
+texture or material change forces a rebuild. Skins, detail levels, an occluder or an
+uncached pass invalidate the recording. Reflections use a separate queue. Leave the
+pointer null for moving views to avoid the extra per-slot storage and input comparisons.
 The same option is available to core callers through `draw_view_t.commands`.
 
 Games enable directional shadows through `render_env_t.shadow`. Set `center` in world coordinates.
@@ -21,13 +23,21 @@ uses the same light direction as the material shader. A smaller radius concentra
 available texels. Use a normalized depth bias to suppress self-shadowing and a strength
 from zero (disabled) to one (no direct light in shadow). Outside the map, lighting is unchanged.
 
+With a nonzero `cache_revision`, set `env.shadow.cache_regions` to restrict each stable
+tile's depth work to one rectangle. It covers both the old and new projected caster
+bounds. The renderer clears depth there and resubmits every overlapping caster,
+including stationary geometry revealed by motion. Removed casters still contribute
+their last bounds. Large changes can cover the whole tile. A moved projection or
+a changed revision requires a complete tile redraw. Increment the revision after
+editing mesh buffers or cutout texture contents, changing their sampling state or
+recycling GPU names. Leave the revision at zero when those changes cannot be tracked.
+
 ## Clustered forward lighting
 
 Set `pass.clustered_lights = true` with a nonempty `pass.local_lights` list to
 select point and spot emitters per fragment. This covers ordinary meshes and
 full-material instanced props (`appearance.lighting.light_props`). Grass, ordinary
-instance lighting and crowd shading stay unchanged. [Spaceship](../../examples/spaceship/README.md)
-can compare this mode with the default nearest-eight draw selection.
+instance lighting and crowd shading stay unchanged.
 
 For up to `LIGHT_CLUSTER_MAX` (256) lights, each colour view projects the range
 spheres into 12 × 8 tiles and 16 logarithmic eye-depth slices. Depth limits double
@@ -41,24 +51,6 @@ The first use allocates one 112 KiB CPU table and one matching nearest-filtered
 RGBA32F texture per renderer. Both persist until `render_deinit`. Large overlapping
 lights can erase the benefit of tile lookup. Lists above 256 lights revert to
 ordinary nearest-eight selection. A zero light count skips the atlas entirely.
-
-## Rigid meshlets
-
-Use `mesh_upload_meshlets(&mesh, &cpu, max_draws)` for large indexed triangle lists
-ordered by location. A meshlet spans up to 32 consecutive triangles (at most 96 vertices).
-Upload retains one local bounding box per meshlet alongside the original buffers.
-Release the owning handle with `mesh_deinit` after its last borrowed copy leaves use.
-
-For each ordinary scene colour view, including planar captures, the renderer tests those
-boxes against the current model-to-clip matrix. It skips only runs outside the frustum.
-A budget of one trims the ends. Larger budgets up to `MESHLET_MAX_DRAWS` also skip
-interior gaps, drawing through the smallest gaps when necessary. No index rewriting,
-per-frame allocation or triangle reordering occurs. A shadow view still sees the full
-caster. Instanced submissions and direct `mesh_draw` calls also use the whole mesh.
-
-Inspect `renderer.stats.triangles` and `renderer.stats.draw_calls` for the tradeoff.
-Meshes whose neighbours in index order are far apart may see little benefit.
-Keep ordinary `mesh_upload` for such assets and `mesh_upload_skin` for animated geometry.
 
 ## Dynamic instance uploads
 
@@ -78,7 +70,7 @@ attribute changes, so measure on the target device before enabling it.
 With the instances module enabled, start with a zeroed `render_tints_t`. Call
 `render_tints_init(&tints, items, count)` once and check for `RENDER_OK`. Keep the usual
 mesh, material, texture, count and visibility cells. Set `batch.tints = &tints` and
-`batch.instances = NULL`. The original instance array can be released.
+`batch.instances = NULL`. Leave `batch.resident` null. The original array can be released.
 
 Call `render_tints_update(&tints, first, rgb, count)` between draws with contiguous
 linear `vec3_t` colours. Indices refer to the original array, including hidden cells.
@@ -93,14 +85,23 @@ Keep streamed instances for moving objects. To move fixed transforms or change t
 count, release the snapshot and create a new one with updated cell bounds. Call
 `render_tints_deinit` while the original context is current and rebuild on restoration.
 
-With a nonzero `cache_revision`, set `env.shadow.cache_regions` to restrict each stable
-tile's depth work to one rectangle. It covers both the old and new projected caster
-bounds. The renderer clears depth there and resubmits every overlapping caster,
-including stationary geometry revealed by motion. Removed casters still contribute
-their last bounds. Large changes can cover the whole tile. A moved projection or
-a changed revision requires a complete tile redraw. Increment the revision after
-editing mesh buffers or cutout texture contents, changing their sampling state or
-recycling GPU names. Leave the revision at zero when those changes cannot be tracked.
+## Rigid meshlets
+
+Use `mesh_upload_meshlets(&mesh, &cpu, max_draws)` for large indexed triangle lists
+ordered by location. A meshlet spans up to 32 consecutive triangles (at most 96 vertices).
+Upload retains one local bounding box per meshlet alongside the original buffers.
+Release the owning handle with `mesh_deinit` after its last borrowed copy leaves use.
+
+For each ordinary scene colour view, including planar captures, the renderer tests those
+boxes against the current model-to-clip matrix. It skips only runs outside the frustum.
+A budget of one trims the ends. Larger budgets up to `MESHLET_MAX_DRAWS` also skip
+interior gaps, drawing through the smallest gaps when necessary. No index rewriting,
+per-frame allocation or triangle reordering occurs. A shadow view still sees the full
+caster. Instanced submissions and direct `mesh_draw` calls also use the whole mesh.
+
+Inspect `renderer.stats.triangles` and `renderer.stats.draw_calls` for the tradeoff.
+Meshes whose neighbours in index order are far apart may see little benefit.
+Keep ordinary `mesh_upload` for such assets and `mesh_upload_skin` for animated geometry.
 
 ## Scene light and display output
 
@@ -119,13 +120,31 @@ neutral gain. Zero produces black. The default Narkowicz ACES fit and optional m
 AgX curve compress highlights. `RENDER_TONE_NONE` skips the curve and retains sRGB encoding.
 The engine adds deterministic interleaved gradient noise below half of an 8-bit step.
 
+## GPU particle jets
+
+Use `particle_gpu_create` in [particle_gpu.h](../../include/nn3d/particle_gpu.h) once per
+graphics context. Fill an array of `particle_jet_t` values, call `particle_gpu_set`, then
+borrow the handle in `render_pass_t.particles`. Update placement and time before drawing.
+Use zero jets to hide the effect. Call `particle_gpu_destroy` before releasing the context.
+
+The GPU computes ballistic motion in the emitter frame at the supplied time, so a jet
+follows its parent, even across a teleport. The stream starts full. Rewinding the clock
+recreates the same pattern. Each jet submits one instanced draw of camera-facing quads,
+with no per-particle uploads. Light adds in linear space after transparent geometry,
+before bloom and tone mapping. Opaque depth blocks the effect. Jets do not write depth,
+cast shadows or enter mirror captures. Use the CPU [emitter](../../include/nn3d/particle.h)
+when gameplay needs individual particle positions.
+
 ## Scene resolution and temporal antialiasing
 
 Leave `render_pass_t.scene_percent` at zero for full resolution. Values from 50 to 100
 scale the scene and its planar capture. `quality_scene_pixels` rounds each axis up.
-Projection aspect and detail selection still use the display size. Tone mapping,
-post-processing and HUD output retain their requested dimensions. Reducing scene
-resolution can soften fine detail. Leave adaptive scaling off for fixed-quality comparisons.
+Projection aspect and detail selection still use the display size. The single-face occlusion
+test runs only in the main view at full resolution with temporal sampling off.
+Its pixel margin assumes the same projection and pixel grid for collection and
+drawing. Tone mapping, post-processing and HUD output retain their requested
+dimensions. Reducing scene resolution can soften fine detail. Leave adaptive
+scaling off for fixed-quality comparisons.
 
 For adaptive rendering, initialize a `quality_t` with `quality_init` and call
 `render_draw_adaptive(renderer, &pass, &quality, paused)` once per frame. Set the budget
@@ -154,17 +173,30 @@ changed meshes and nodes returning after a gap reject old samples for the first 
 The pass uses one RGBA16UI texture (8 bytes per scene pixel), released on disable.
 Switching the mode restarts history. Skinned, cutout, blended and instanced draws retain
 camera-only reprojection. Transparent surfaces and disocclusion at similar depths can
-still leave trails. Use `--motion-vectors` in Spaceship to try it.
+still leave trails.
 
 Enable `pass.supersample` with `pass.temporal` to spread the samples over sixteen
 positions per pixel. The sequence visits every cell of a 4 by 4 grid and every
-sixteenth of each axis once. It still draws one scene sample per frame. A still
-pixel averages accepted samples during warmup, then keeps 15/16 of the bounded
-history on each frame. Motion smoothly restores the ordinary filter by 0.75
-display pixels of travel per frame. The same depth rejection and colour limits
-apply. Switching modes resets history without adding any render targets.
-Use motion vectors for moving rigid surfaces as in Spaceship's `--supersample`
-mode. Fast lighting changes or motion without vectors can take longer to settle.
+sixteenth of each axis once. It still draws one scene sample per frame. After warmup
+a stationary pixel normally keeps 15/16 of the bounded history. Motion restores
+the ordinary filter by 0.75 display pixels of travel per frame. Switching modes
+resets history without adding render targets.
+
+With motion vectors enabled, the renderer can verify that both the camera and
+the visible rigid meshes stayed still. In that case it averages the sky along
+with the surface, even when a thin edge misses every nearby sample for a phase.
+After one still cycle it keeps 63/64 of the history to reduce flicker between
+cycles. The usual depth and colour checks still apply to covered samples with
+valid depth history. Movement or a change in the visible set ends this extra
+accumulation. A time step on an animated row ends it even with the camera and
+anchor fixed. Skinned, blended, cutout, instanced, particle and collider draws
+prevent it. A paused row can still accumulate samples.
+
+When you edit vertices in place, advance `mesh_t.vertex_revision` and rebind
+every copy with `scene_set_drawable` before rendering. `gltf_gpu_morph` advances
+the revision for you. A new revision ends the still view even if the vertex
+array and transform are unchanged. For abrupt
+lighting or material changes, set `reset_history` on the affected frame.
 
 Each renderer tracks one view and allocates two display-sized colour histories on first
 use. Together these cost 16 bytes per display pixel in RGBA16F or 8 in RGBA8. A sampleable
@@ -172,21 +204,6 @@ depth texture replaces the scene depth renderbuffer. Disabling temporal renderin
 both histories. Changing the camera node, clipping planes, scene size, display size
 or target format starts fresh, as does a failed draw. Set `reset_history` for one frame
 on teleports, camera cuts, scene replacement and long pauses. That frame is unjittered.
-
-## GPU particle jets
-
-Use `particle_gpu_create` in [particle_gpu.h](../../include/nn3d/particle_gpu.h) once per
-graphics context. Fill an array of `particle_jet_t` values, call `particle_gpu_set`, then
-borrow the handle in `render_pass_t.particles`. Update placement and time before drawing.
-Use zero jets to hide the effect. Call `particle_gpu_destroy` before releasing the context.
-
-The GPU computes ballistic motion in the emitter frame at the supplied time, so a jet
-follows its parent, even across a teleport. The stream starts full. Rewinding the clock
-recreates the same pattern. Each jet submits one instanced draw of camera-facing quads,
-with no per-particle uploads. Light adds in linear space after transparent geometry,
-before bloom and tone mapping. Opaque depth blocks the effect. Jets do not write depth,
-cast shadows or enter mirror captures. Use the CPU [emitter](../../include/nn3d/particle.h)
-when gameplay needs individual particle positions.
 
 ## Procedural rows
 
@@ -303,7 +320,7 @@ Read `renderer.planar.captures` to count completed captures.
 
 Set `pass.hybrid_reflections = true` alongside `pass.planar` to trace the shading
 normal, including normal maps and water ripples. The renderer saves the opaque
-scene before drawing the receiver or any blended mesh. The extra full-size target
+scene before drawing the receiver or any blended mesh. The extra scene-sized target
 holds linear colour in the scene format and 24-bit depth. Both attachments are
 copied together, resolving MSAA if enabled. The receiver never samples its own
 draw target. Blended draws keep their relative order.
@@ -316,8 +333,10 @@ ends or the shading normal departs from the plane. Screen rays only see the firs
 opaque layer and can miss thin geometry. The ordinary planar path remains preferable
 for a perfectly flat mirror or when the extra copy and ray tracing cost too much.
 
-The receiver variant compiles on first visible use. Clearing the flag, removing the
-plane or setting its strength to zero releases the additional target on the next draw.
+To link the receiver during loading, call `render_prepare` with both `pass.planar` and
+`pass.hybrid_reflections` set. Otherwise it compiles on first visible use. Clearing the flag,
+removing the plane or setting its strength to zero releases the additional target on the next
+draw.
 
 ## Proxy lighting
 
@@ -385,6 +404,8 @@ Keep the source and cache separate. Each sweep freezes its inputs and publishes
 all 27 probes together, so a change during a sweep can take almost two sweeps
 to appear. Unchanged inputs skip further tracing. A zero budget pauses work.
 Moving or resizing the grid invalidates both fields on the next nonzero budget.
+Keep the grid fixed or move it in coarse steps. With a partial budget, following a
+moving object every frame restarts each sweep before it can publish.
 Clear the cache for camera cuts. Disable the baked contribution while spacing is
 zero. The same interpolation, fade and receiver restrictions apply as for a bake.
 
@@ -488,8 +509,10 @@ or render_deinit.
 
 For an effect with two inputs, declare an active `uniform sampler2D u_stage` in its
 fragment shader and set `secondary` to an earlier stage number, counting from one.
-The usual `u_scene` input still selects the previous result or the display. For example,
-[Spaceship's comparison view](../../examples/spaceship/README.md) uses two stages.
+The usual `u_scene` input still selects the previous result or the display. To compare
+the original display with a grayscale version, render grayscale in the first stage.
+The second stage samples the display through `u_scene` and the grayscale result through
+`u_stage`.
 
 ```c
 const render_stage_t effects[] = {
@@ -512,7 +535,8 @@ scene, bloom, display, FXAA and HUD order.
 
 Set `pass.reuse_stage_targets` when each effect overwrites every pixel in its output.
 The renderer can then write to a matching RGBA8 target after its last read in the
-same frame. A later `RENDER_DISPLAY` read keeps the display image live. FXAA and
+same frame. A later `RENDER_DISPLAY` read keeps the display image live. A `secondary`
+input keeps its producer's texture live through the last stage that samples it. FXAA and
 four full-size game stages followed by `pass.post` need two RGBA8 images in place
 of six when each stage reads its predecessor. Bloom retains its own float targets.
 `renderer.pool_used` counts active physical slots, excluding the output mapper's
@@ -523,43 +547,6 @@ Set pass.measure_stages to query elapsed GPU time for bloom, output and the game
 together as three independent groups. This takes precedence over measure_gpu because
 elapsed queries cannot nest. The fifth profiler row shows the last completed results
 in milliseconds and N/A when unavailable. Leave both flags off during external queries.
-
-## Scene inspection
-
-Keep a zeroed `inspector_t` per view. After a successful `render_draw`, call
-`render_draw_inspector(renderer, &inspector, &pass, INSPECTOR_STAY)` before swapping.
-Pass `INSPECTOR_NEXT` or `INSPECTOR_PREVIOUS` once per selection edge. Skip the call
-to hide it. The overlay uses ordinary HUD submissions, counted separately from scene
-draws. No GPU readback or extra scene draw is required.
-
-The marker tracks the selected mesh origin. The panel reports the node, parent, world
-metres, main queue membership and triangle count for the selected mesh level. A caster
-is eligible for shadow drawing even if a cached map needs no redraw. The last row counts
-draws and triangles for the whole frame. The chip shows the linear tint encoded for
-display, before texture, lighting or tone mapping. Material values are the node inputs.
-The texture number is a handle in this context.
-
-Call `inspector_sample` directly for a headless snapshot. Supply the unchanged scene
-and its collected queue. Selection includes hidden and culled mesh nodes, skips empty
-slots, wraps in slot order and starts fresh after removal or scene reset. Empty scenes
-clear the reference and draw no overlay. Instance batches outside the scene graph are
-included only in frame totals.
-
-## Schedule optional GPU work
-
-Set `pass.measure_gpu` on a single-view frame. After its required draws, call
-[`gpu_schedule_begin`](../../include/nn3d/gpu_schedule.h) once with the renderer's
-current stats, elapsed CPU work and your budget minus a safety margin, in nanoseconds.
-Start with a zeroed schedule. Reserve each optional task in priority order with
-`gpu_schedule_claim`. Submit it only on `GPU_SCHEDULE_OK`. A deferred task spends
-nothing, so a smaller one can still run. Required work bypasses this budget.
-
-A fresh whole-draw timer result can arrive several frames late. The scheduler charges
-the sum of CPU work and GPU time, even if they overlapped. It takes the smaller of
-two successive headroom estimates. Cached results grant nothing. CPU pressure can
-reduce the next grant while a query is pending. Unsupported, disjoint or stage-only
-measurements clear the history. Pass a zero limit on interruptions. No call waits
-for a timer, changes render quality or measures the optional tasks themselves.
 
 ## Draw tracing
 
@@ -595,6 +582,43 @@ peaks to stdout without clearing them.
   switching timing modes discards any pending draw result. A WebGL disjoint event also
   invalidates pending intervals. Previously completed peaks remain available.
 
+## Schedule optional GPU work
+
+Set `pass.measure_gpu` on a single-view frame. After its required draws, call
+[`gpu_schedule_begin`](../../include/nn3d/gpu_schedule.h) once with the renderer's
+current stats, elapsed CPU work and your budget minus a safety margin, in nanoseconds.
+Start with a zeroed schedule. Reserve each optional task in priority order with
+`gpu_schedule_claim`. Submit it only on `GPU_SCHEDULE_OK`. A deferred task spends
+nothing, so a smaller one can still run. Required work bypasses this budget.
+
+A fresh whole-draw timer result can arrive several frames late. The scheduler charges
+the sum of CPU work and GPU time, even if they overlapped. It takes the smaller of
+two successive headroom estimates. Cached results grant nothing. CPU pressure can
+reduce the next grant while a query is pending. Unsupported, disjoint or stage-only
+measurements clear the history. Pass a zero limit on interruptions. No call waits
+for a timer, changes render quality or measures the optional tasks themselves.
+
+## Scene inspection
+
+Keep a zeroed `inspector_t` per view. After a successful `render_draw`, call
+`render_draw_inspector(renderer, &inspector, &pass, INSPECTOR_STAY)` before swapping.
+Pass `INSPECTOR_NEXT` or `INSPECTOR_PREVIOUS` once per selection edge. Skip the call
+to hide it. The overlay uses ordinary HUD submissions, counted separately from scene
+draws. No GPU readback or extra scene draw is required.
+
+The marker tracks the selected mesh origin. The panel reports the node, parent, world
+metres, main queue membership and triangle count for the selected mesh level. A caster
+is eligible for shadow drawing even if a cached map needs no redraw. The last row counts
+draws and triangles for the whole frame. The chip shows the linear tint encoded for
+display, before texture, lighting or tone mapping. Material values are the node inputs.
+The texture number is a handle in this context.
+
+Call `inspector_sample` directly for a headless snapshot. Supply the unchanged scene
+and its collected queue. Selection includes hidden and culled mesh nodes, skips empty
+slots, wraps in slot order and starts fresh after removal or scene reset. Empty scenes
+clear the reference and draw no overlay. Instance batches outside the scene graph are
+included only in frame totals.
+
 ## GGX materials
 
 Start with `scene_material_default()` and assign the result with `scene_set_material`.
@@ -607,11 +631,11 @@ meshes that all use Lambert or all use GGX with scalar parameters. Base colour t
 and scalar emission still work. Mixed queues, local lights, and normal, emissive or
 metallic-roughness maps keep the usual program. Instance and crowd shaders are unchanged.
 
-The renderer checks each view separately and keeps draw order intact. It links at most
-two extra programs, once each on first use. A failed link falls back to the usual program
-until renderer reinitialization. The extra scan and first-use cost vary by scene and
-device. Compare with the flag off and check `renderer.mesh_program` after a draw to see
-which program the main view used.
+The renderer checks each view separately and keeps draw order intact. Call `render_prepare`
+with the flag set to link both extra programs before gameplay. Otherwise each links on
+first use. A failed link falls back to the usual program until renderer reinitialization.
+The extra scan and first-use cost vary by scene and device. Compare with the flag off
+and check `renderer.mesh_program` after a draw to see which program the main view used.
 
 Use a base colour texture in `TEXTURE_SRGB` and a linear RGB tint. Set `metallic` and
 `roughness` from zero to one. A packed `TEXTURE_LINEAR` map multiplies the factors by
@@ -623,7 +647,8 @@ For a varnished or glazed surface, set a GGX material's `clearcoat` weight and
 `clearcoat_roughness` independently of its base roughness. Both take values in [0, 1].
 The second GGX lobe uses the same normal with 4% reflectance at normal incidence.
 Its Fresnel weight attenuates the base layer, including emission, so the two finishes
-share the incoming light. See [Spaceship's hull](../../examples/spaceship/course.c).
+share the incoming light. The coat reflects the sky or reflection probe. Local sphere
+proxies contribute to the base layer only.
 
 Set `transmission` in [0, 1] to replace some or all of the dielectric diffuse component
 with light from the refracted view ray. This uses an air-to-glass index ratio of 1/1.5,
@@ -663,28 +688,6 @@ Supply a tangent-space normal map in `TEXTURE_LINEAR`. A flat texel is (128, 128
 For emission, set a linear `emissive` colour and a positive `emissive_strength`. An
 optional `TEXTURE_SRGB` emissive map multiplies the result, including in shadow.
 The scene borrows all texture handles. Keep them live until the material is removed.
-
-## Rigid parts with different colours
-
-When adjacent opaque parts differ only in their linear tint, use the multipart
-uploader to draw them as one scene node. This also combines their shadow casters.
-All positions must already be in the same local space. Each group shares one pose,
-material, texture, visibility bound, detail selection and set of local lights. Keep
-moving parts, independently hidden objects and differing finishes separate.
-
-With `NN3D_WITH_INSTANCES` enabled, reserve the exact vertex and index totals with
-`render_parts_init`. Append each source mesh in triangle order with
-`render_parts_append`, releasing its CPU storage after the call. Pass a zeroed
-`mesh_t` to `render_parts_drawable` and use the borrowed mesh in
-`scene_set_drawable`. Set the shared material tint to white to preserve the
-original colours. Other tints multiply the per-part colours. The GPU retains an
-extra four floats per vertex. Texture coordinates, tangents and normals are unchanged.
-
-Keep the `render_parts_t` owner alive through the last draw and release it with
-`render_parts_deinit`, including on error. Never release the borrowed mesh
-separately. For a resident instance batch use `render_parts_finish` instead.
-The [Copper Wash drive](../../tests/benchmark/ORBIT.md#compare-material-batching)
-shows how to stage a single source part at a time.
 
 ## Optional browser instance backend
 
@@ -753,3 +756,23 @@ copy this image. A WebGL blit places it in the game without filtering. Device lo
 adapter denial or a rejected transfer return the inset to WebGL 2. Each module can
 own either one inset or one standalone instance device. The main scene, materials,
 shadows and HUD still run in WebGL 2.
+
+## Rigid parts with different colours
+
+When adjacent opaque parts differ only in their linear tint, use the multipart
+uploader to draw them as one scene node. This also combines their shadow casters.
+All positions must already be in the same local space. Each group shares one pose,
+material, texture, visibility bound, detail selection and set of local lights. Keep
+moving parts, independently hidden objects and differing finishes separate.
+
+Reserve the exact vertex and index totals with
+`render_parts_init`. Append each source mesh in triangle order with
+`render_parts_append`, releasing its CPU storage after the call. Pass a zeroed
+`mesh_t` to `render_parts_drawable` and use the borrowed mesh in
+`scene_set_drawable`. Set the shared material tint to white to preserve the
+original colours. Other tints multiply the per-part colours. The GPU retains an
+extra four floats per vertex. Texture coordinates, tangents and normals are unchanged.
+
+Keep the `render_parts_t` owner alive through the last draw and release it with
+`render_parts_deinit`, including on error. Never release the borrowed mesh
+separately. For a resident instance batch use `render_parts_finish` instead.

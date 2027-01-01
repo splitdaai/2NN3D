@@ -7,7 +7,7 @@
 
 #include "gpu.h"
 
-/* Advance timer queries on one host frame before starting other GPU tests. */
+/* Advance the borrowed fixture's GPU timer check. Report a failed phase to the host. */
 static game_status_t gpu_timer_frame(game_t *game);
 
 /* Runs the regression checks once before showing the overlay. */
@@ -27,6 +27,8 @@ game_status_t game_create(game_t **out_game, int argc, char **argv)
     gpu_status_t status = gpu_parse_options(game, argc, argv);
     if (status == GPU_OK)
         status = gpu_fixture_init(game);
+    if (status == GPU_OK)
+        status = gpu_check_prepare();
     if (status == GPU_OK)
         status = gpu_check_reload(game);
     if (status != GPU_OK) {
@@ -51,12 +53,6 @@ game_status_t game_frame(game_t *game)
         return GAME_ERR;
     if (game->timer_check != GPU_TIMER_CHECK_DONE)
         return gpu_timer_frame(game);
-    if (!game->shader_checked) {
-        gpu_status_t status = gpu_check_post_job(game);
-        if (status != GPU_OK)
-            fprintf(stderr, "FAIL submitted effect (status %d)\n", status);
-        return status == GPU_OK ? GAME_OK : GAME_ERR;
-    }
 #ifdef NN3D_DRAW_TRACE
     if (!game->trace_done) {
         gpu_status_t check = gpu_check_trace(game);
@@ -65,6 +61,14 @@ game_status_t game_frame(game_t *game)
         return check == GPU_OK ? GAME_OK : GAME_ERR;
     }
 #endif
+    if (!game->shader_checked) {
+        gpu_status_t status = gpu_check_post_job(game);
+        if (status != GPU_OK) {
+            fprintf(stderr, "FAIL submitted effect (status %d)\n", status);
+            return GAME_ERR;
+        }
+        return GAME_OK;
+    }
     if (!game->field_done) {
         gpu_status_t field = gpu_check_field(game);
         if (field != GPU_OK)
@@ -95,9 +99,12 @@ static game_status_t gpu_timer_frame(game_t *game)
 {
     assert(game && game->timer_check != GPU_TIMER_CHECK_DONE);
     gpu_status_t timer = gpu_check_timer(game);
-    if (timer != GPU_OK)
-        fprintf(stderr, "FAIL GPU timer flags (phase %d, status %d)\n", game->timer_check, timer);
-    return timer == GPU_OK ? GAME_OK : GAME_ERR;
+    if (timer != GPU_OK) {
+        fprintf(stderr, "FAIL GPU timer flags (phase %d, status %d)\n",
+                game->timer_check, timer);
+        return GAME_ERR;
+    }
+    return GAME_OK;
 }
 
 static game_status_t gpu_regression_checks(game_t *game)

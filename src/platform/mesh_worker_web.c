@@ -5,7 +5,7 @@
 #include <emscripten/em_macros.h>
 #include <stdlib.h>
 
-#include "../mesh_stream_internal.h"
+#include "../core/mesh_stream_internal.h"
 
 EM_JS_DEPS(mesh_requests, "$UTF8ToString");
 

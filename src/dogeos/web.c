@@ -6,7 +6,8 @@
 #include "nn3d/dogeos_web.h"
 
 /* JS import. Bind the borrowed session until detach. Zero means no available host. */
-extern uint32_t dogeos_web_attach(dogeos_t *session, size_t player_limit, size_t address_length);
+extern uint32_t dogeos_web_attach(dogeos_t *session, size_t player_limit, size_t address_length,
+                                  size_t item_limit);
 
 /* JS import. Revoke the required session's closures before the caller frees it. */
 extern void dogeos_web_detach(dogeos_t *session);
@@ -27,7 +28,8 @@ dogeos_status_t dogeos_web_init(dogeos_t *session)
 {
     if (session == NULL)
         return DOGEOS_ERR_ARG;
-    uint32_t attached = dogeos_web_attach(session, DOGEOS_PLAYER_MAX, DOGEOS_ADDRESS_CHARS);
+    uint32_t attached = dogeos_web_attach(session, DOGEOS_PLAYER_MAX, DOGEOS_ADDRESS_CHARS,
+                                          DOGEOS_ITEM_MAX);
     if (!attached)
         return DOGEOS_UNAVAILABLE;
     return dogeos_init(session);

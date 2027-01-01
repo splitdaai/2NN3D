@@ -1,16 +1,5 @@
 # Engine tests
 
-The [renderer benchmark](benchmark/README.md) defaults to the Orbit Rush Cybertruck on
-Copper Wash. Run `--controls` for the five synthetic workloads. The example games keep
-their independent CTest checks and reference images.
-
-The headless quality tests feed synthetic work and cadence samples to the controller.
-Checking `window_set_frame_budget` itself requires the GPU harness. The opaque window
-owns an SDL window and GL context, and only a native swap without vsync uses the period.
-On a display that refuses vsync, compare swap intervals at two requested budgets, then
-pass zero to restore the fallback. With vsync or browser pacing, swap timing cannot
-verify the software limit.
-
 `nn3d_core_test` links only the core library. Its module suites write small fixtures into the directory passed on the command line. Use `-DNN3D_HEADLESS=ON` to build without SDL or OpenGL, or use `ctest -LE gpu` to skip window tests in a full build.
 
 With `-DNN3D_DRAW_TRACE=ON`, `nn3d_trace_test` runs even in a headless build. A
@@ -20,8 +9,10 @@ views, then checks that sampling restarts when the long view disappears.
 `nn3d_gpu_test` is a public `game.h` client with its own camera, ridge, block and texture. It checks shadows, fog and post-processing individually against an all-off frame, samples lit and shadowed ground, checks the grayscale output, and requires byte-identical readback after bypass. It draws at 320 × 180 and 160 × 90 to exercise post-target resizing.
 
 The renderer check starts a second renderer with three programs and prepares shadows,
-local lighting and FXAA separately. It checks for reused links and no render target
-allocation. Bad material, mesh and shader edits must leave the original red ridge
+local lighting, FXAA and temporal antialiasing. It checks for reused links and no target
+allocation.
+
+Bad material, mesh and shader edits must leave the original red ridge
 byte-identical. A valid post effect turns the ridge blue. Swapping the geometry and material
 then replaces it with a smaller green block.
 
@@ -55,6 +46,8 @@ every byte, as must a zero normal scale. Separate X and Y tilts test which side 
 the quad brightens with ordinary UVs, mirrored U and a reflected model. An unclipped
 sample under a grazing light must agree with the CPU evaluation within two sRGB codes.
 A black metal isolates the clearcoat highlight under both sun and local light.
+With direct light off, the same black metal isolates the coat's reflection of a split
+cubemap. Its bright red half contributes 4% at near-normal incidence.
 Through glass, both sides of a split reflection sample the same opposite cube face.
 On pure metal, changing transmission must preserve the entire framebuffer.
 Single-texel linear maps exercise
@@ -86,7 +79,10 @@ For supersampling, a sloped edge crosses one column in sixteen rows. Its exact
 pixel coverage equals its width at each row's midpoint. The harness decodes the
 displayed sRGB values and compares both temporal modes against that area over
 sixteen frames after warmup. It also checks rigid motion, target reuse and a
-fresh frame when switching back to the shorter pattern.
+fresh frame when switching back to the shorter pattern. A 3/8-pixel rail must stay
+visible for two cycles, clear its old pixels after a move, then disappear when hidden.
+A translated edge with changed lighting must match the ordinary filter within two
+colour codes.
 
 The harness prints the actual sample count obtained with the scene framebuffer bound. WebGL
 reports supported counts separately for each colour and depth format. A request for two
@@ -147,10 +143,6 @@ cover projection changes, moved and removed casters, skins, mesh selection,
 cutouts, atlas layout and explicit resource revisions.
 See the [Rover camera tour](../examples/rover/README.md#compare-the-two-presets)
 for matching native and WebGL 2 frame samples.
-
-The [WebGL 2 comparison](benchmark/README.md) measures the instance pass against a
-streaming control, Three.js and Babylon.js. It includes deterministic scenes,
-per-frame samples, triangle counts and matched image checks.
 
 The grass check scatters 20,736 tufts across 36 cells. It verifies draw counts, wind
 motion, repeatable captures, shadow reception and fully culled batches. It compares
@@ -223,6 +215,15 @@ the driver withholds the timer. The reference image is captured before the overl
 
 ![Performance overlay on the GPU test scene in Chrome](performance-overlay.png)
 
+## Frame budget
+
+The headless quality tests feed synthetic work and cadence samples to the controller.
+Checking `window_set_frame_budget` itself requires the GPU harness. The opaque window
+owns an SDL window and GL context, and only a native swap without vsync uses the period.
+On a display that refuses vsync, compare swap intervals at two requested budgets, then
+pass zero to restore the fallback. With vsync or browser pacing, swap timing cannot
+verify the software limit.
+
 ## Audio mixer
 
 The headless harness renders float stereo buffers in `test_mixer.c`. The full native build
@@ -239,7 +240,7 @@ For a full Emscripten build serve the build directory over HTTP, visit `tests/au
 and press **Play two voices**. After the first pass, switch tabs and return. A second pair
 must finish without another click. The page reports both results in sequence.
 
-The SDL 3.4.2 Emscripten backend uses a main-thread ScriptProcessor callback. Its
+The SDL Emscripten backend uses a main-thread ScriptProcessor callback. Its
 default Web Audio block is twice SDL's normal frame count, 2048 at 44.1 and 48 kHz.
 The input byte request can differ when SDL resamples. The mixer uses the requested
 byte count and renders in chunks of at most 256 frames. Native callbacks can run
@@ -283,6 +284,9 @@ Its [tracked seed](fuzz/corpus/asset_pack/two-entries.pack) contains `first.bin`
 `second.bin` with the corresponding ASCII payloads `first` and `second`.
 Recreate it with `write_pack` from [the pack writer](../tools/asset_pack.py). The
 loader's index and read checks also run in the ordinary core suite.
+
+The KTX2 target reads the BC3 and zlib fixtures from the GPU tests. It checks the
+container without a graphics context and decodes small RGBA levels into a fixed buffer.
 
 ## glTF scene checks
 
@@ -409,13 +413,12 @@ Run `ctest --test-dir build -R '^spaceship_' --output-on-failure` for the flight
 - The native audio check plays the camera cue through SDL's dummy driver.
 - The native GPU check `spaceship_inspector_test` [replays a flight twice](../examples/spaceship/README.md#inspect-a-flight)
   and checks every gameplay hash, per-tick work bounds and final RGB equality.
-- The other native window checks cover the hull and HUD, scripted flight and reset,
+- Native window checks cover the visible hull and HUD, scripted flight and reset,
   desktop preview with F5, grayscale rendering, clustered gate lights, hull occlusion,
-  adaptive scaling with temporal antialiasing, rigid motion vectors and temporal
-  supersampling. Multiplayer checks cover two pilots
-  switching seats on a loopback link and delayed reconciliation with historical queries.
-
-Without a display, exclude the windowed checks and the flight replay with `-LE gpu`.
+  adaptive resolution with temporal antialiasing, rigid motion vectors, supersampling,
+  two pilots switching seats on a loopback link and delayed reconciliation with
+  historical queries.
+  Exclude them with `-LE gpu` without a display.
 
 For a browser check, build the
 [WebAssembly client](../examples/spaceship/README.md#run-from-this-checkout) with window
@@ -568,8 +571,7 @@ tab writes an incompatible value during play.
 
 Build the optional test with Emscripten and run it with Python Playwright and a
 WebGPU-capable Chrome. The test uses a [fixed hull fixture](assets/formation/README.md).
-The wasm CI job builds the comparison. Run the pixel and ID checks locally
-with the commands below. Neither example needs to be built.
+Run the pixel and ID checks locally with the commands below. Neither example needs to be built.
 
 ```sh
 emcmake cmake -S . -B build-web -DNN3D_BUILD_TESTS=ON -DNN3D_BUILD_EXAMPLES=OFF
@@ -591,7 +593,7 @@ Pan the camera and toggle the leader to expose the instance below it.
 ### WebGPU host timings
 
 Use the same Release build of `formation` and a quiet GPU. The checkout needs the
-fork commit `d8b1b50c9f7c0e2c89701954f0a55ec8bee8f207` in its local Git history.
+chart commit `18a7703751cf09888d7ea4fc1651b1ac9920584e` in its local Git history.
 The script reads the original host and WGSL from it without changing the checkout.
 
 ```sh

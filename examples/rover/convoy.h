@@ -24,4 +24,7 @@ rover_status_t convoy_draw(const convoy_t *convoy, renderer_t *renderer, hud_vie
 /* True once both clients have received one another's snapshots. */
 bool convoy_is_live(const convoy_t *convoy);
 
+/* Borrow the other truck's rig for the life of the session. NULL until first placement. */
+const wheel_rig_t *convoy_remote_rig(const convoy_t *convoy);
+
 #endif

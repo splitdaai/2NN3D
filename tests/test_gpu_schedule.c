@@ -49,7 +49,8 @@ static void test_gpu_schedule_pending(void)
     perf_render_t draw = {
         .gpu_supported = true, .gpu_available = true, .gpu_fresh = true, .gpu_ns = 1
     };
-    test_check(gpu_schedule_begin(&schedule, &draw, 0, 50) == GPU_SCHEDULE_OK, "GPU first draw");
+    test_check(gpu_schedule_begin(&schedule, &draw, 0, 50) == GPU_SCHEDULE_OK &&
+               gpu_schedule_begin(&schedule, &draw, 0, 50) == GPU_SCHEDULE_OK, "GPU unspent grant");
     draw.gpu_fresh = false;
     test_check(gpu_schedule_begin(&schedule, &draw, 45, 50) == GPU_SCHEDULE_OK &&
                gpu_schedule_claim(&schedule, 1) == GPU_SCHEDULE_DEFER, "GPU stale draw");

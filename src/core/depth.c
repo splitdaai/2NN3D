@@ -87,17 +87,34 @@ static bool depth_test(const float *cells, depth_rect_t rect, double nearest);
 
 draw_status_t depth_capture(depth_source_t *out, mesh_t mesh, const mesh_cpu_t *cpu)
 {
-    if (!out || !cpu || !cpu->vertices || !cpu->indices || !mesh_is_live(mesh) ||
-        mesh.index_count <= 0 || (size_t)mesh.index_count != cpu->index_count ||
-        cpu->index_count % MESH_TRIANGLE_CORNERS || mesh.skin_vbo ||
-        cpu->vertex_count > SIZE_MAX / sizeof(*cpu->vertices))
+    return depth_capture_parts(out, mesh, cpu, 1);
+}
+
+draw_status_t depth_capture_parts(depth_source_t *out, mesh_t mesh, const mesh_cpu_t *parts,
+                                  size_t count)
+{
+    if (!out || !parts || !count || !mesh_is_live(mesh) || mesh.index_count <= 0 ||
+        mesh.skin_vbo || count > (size_t)mesh.index_count / MESH_TRIANGLE_CORNERS)
         return DRAW_ERR_ARG;
-    size_t count = cpu->index_count < DEPTH_CORNERS ? cpu->index_count : DEPTH_CORNERS;
-    depth_source_t source = {.node = NN_REF_NONE, .mesh = mesh, .count = count};
+    depth_source_t source = {.node = NN_REF_NONE, .mesh = mesh};
+    size_t remaining = (size_t)mesh.index_count;
     for (size_t i = 0; i < count; ++i) {
-        if (!depth_copy_point(&source.points[i], cpu, i))
+        const mesh_cpu_t *cpu = &parts[i];
+        if (!cpu->vertices || !cpu->indices || !cpu->index_count || cpu->index_count > remaining ||
+            cpu->index_count % MESH_TRIANGLE_CORNERS ||
+            cpu->vertex_count > SIZE_MAX / sizeof(*cpu->vertices))
             return DRAW_ERR_ARG;
+        remaining -= cpu->index_count;
+        size_t available = DEPTH_CORNERS - source.count;
+        size_t take = cpu->index_count < available ? cpu->index_count : available;
+        for (size_t j = 0; j < take; ++j) {
+            if (!depth_copy_point(&source.points[source.count], cpu, j))
+                return DRAW_ERR_ARG;
+            ++source.count;
+        }
     }
+    if (remaining)
+        return DRAW_ERR_ARG;
     *out = source;
     return DRAW_OK;
 }
@@ -132,6 +149,8 @@ void depth_filter(depth_pyramid_t *pyramid, draw_queue_t *queue, const scene_t *
         if (!entry->visible || entry->node >= scene->count || queue->skin_by_slot[entry->node])
             continue;
         if (depth_hidden(cells, mat_mul(view.clip, entry->model), entry->radius_m)) {
+            /* A recorded queue must never replay this view's hidden flags. */
+            queue->recording = 0;
             entry->visible = false;
             ++pyramid->hidden;
         }

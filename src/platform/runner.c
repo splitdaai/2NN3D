@@ -1,5 +1,18 @@
 /* Native fixed-step playback under the same SDL callbacks as interactive games.
  * Callback adapters use the SDL game boundary's single GAME_ERR failure path. */
+#ifndef __EMSCRIPTEN__
+#include <assert.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "nn3d/host.h"
+#include "nn3d/path.h"
+#include "nn3d/render.h"
+#include "nn3d_revision.h"
+#endif
 #include "nn3d/runner.h"
 #include "runner_internal.h"
 
@@ -34,18 +47,6 @@ void runner_deinit(void)
 }
 
 #else
-
-#include <assert.h>
-#include <inttypes.h>
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "nn3d/host.h"
-#include "nn3d/path.h"
-#include "nn3d/render.h"
-#include "nn3d_revision.h"
 
 enum {
     RUNNER_OPTION = 1, RUNNER_FILE, RUNNER_CAPTURE, RUNNER_IDS, RUNNER_ARGC,

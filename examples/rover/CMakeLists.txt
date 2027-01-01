@@ -5,13 +5,14 @@ set(rover_asset_dir "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 
 # Game-specific checks run without a window.
 if(NN3D_BUILD_TESTS)
-    add_executable(rover_course_test test_course.c course.c)
-    add_executable(rover_preferences_test test_preferences.c preferences.c pause.c course.c
+    add_executable(rover_course_test tests/test_course.c course.c)
+    add_executable(rover_preferences_test tests/test_preferences.c preferences.c pause.c course.c
                    login.c)
     target_link_libraries(rover_preferences_test PRIVATE nn3d_preferences_fixture nn3d_dogeos)
-    add_executable(rover_login_test test_login.c login.c course.c)
+    add_executable(rover_login_test tests/test_login.c login.c course.c)
     target_link_libraries(rover_login_test PRIVATE nn3d_dogeos)
     foreach(check IN ITEMS rover_course_test rover_preferences_test rover_login_test)
+        target_include_directories(${check} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
         target_link_libraries(${check} PRIVATE nn3d_core)
         target_compile_options(${check} PRIVATE ${NN3D_WARNINGS})
         if(EMSCRIPTEN)
@@ -26,7 +27,7 @@ if(NN3D_BUILD_TESTS)
     add_test(NAME rover_login_test COMMAND rover_login_test "${rover_asset_dir}/course.txt")
     add_test(NAME rover_course_test COMMAND rover_course_test
         "${CMAKE_CURRENT_BINARY_DIR}/course-fixture.txt" "${rover_asset_dir}/course.txt")
-    add_executable(rover_truck_core_test test_truck.c)
+    add_executable(rover_truck_core_test tests/test_truck.c)
     target_link_libraries(rover_truck_core_test PRIVATE nn3d_core)
     target_compile_options(rover_truck_core_test PRIVATE ${NN3D_WARNINGS})
     if(EMSCRIPTEN)
@@ -46,16 +47,17 @@ endif()
 
 nn3d_require_image_formats(Rover BMP PNG)
 add_executable(rover game.c convoy.c convoy_link.c lod.c rollback.c rover.c pause.c demo.c course.c
-               preferences.c selftest.c turf.c pennant.c login.c)
+               preferences.c tests/selftest.c turf.c pennant.c login.c)
+target_include_directories(rover PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rover PRIVATE nn3d_main nn3d)
 target_compile_options(rover PRIVATE ${NN3D_WARNINGS})
-option(NN3D_ROVER_ROTATE_UPLOADS "Rotate the grass preview's instance uploads" OFF)
-if(NN3D_ROVER_ROTATE_UPLOADS)
-    target_compile_definitions(rover PRIVATE NN3D_ROVER_ROTATE_UPLOADS)
-endif()
 option(NN3D_ROVER_SHADOW_REGIONS "Redraw only changed regions of cached shadow maps" OFF)
 if(NN3D_ROVER_SHADOW_REGIONS)
     target_compile_definitions(rover PRIVATE NN3D_ROVER_SHADOW_REGIONS)
+endif()
+option(NN3D_ROVER_ROTATE_UPLOADS "Rotate the grass preview's instance uploads" OFF)
+if(NN3D_ROVER_ROTATE_UPLOADS)
+    target_compile_definitions(rover PRIVATE NN3D_ROVER_ROTATE_UPLOADS)
 endif()
 option(NN3D_ROVER_PENNANT_CROWD "Draw a line of GPU-animated flags beside the pennant" OFF)
 if(NN3D_ROVER_PENNANT_CROWD)
@@ -195,7 +197,7 @@ endif()
 if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
     # An invalid game option also stops startup before a window if the parser regresses.
     add_test(NAME rover_duplicate_actions_test
-        COMMAND rover --nn3d-replay unused.nnrp unused.ppm 0,0,5 --invalid-replay-option)
+        COMMAND rover --nn3d-replay unused.nnrp unused.ppm 0,0,25 --invalid-replay-option)
     set_tests_properties(rover_duplicate_actions_test PROPERTIES PASS_REGULAR_EXPRESSION
         "RUNNER_ERR_ARG")
     add_test(NAME rover_compare_test
@@ -203,27 +205,26 @@ if(NN3D_BUILD_TESTS AND NOT EMSCRIPTEN)
             run --spec "${CMAKE_CURRENT_SOURCE_DIR}/compare.json" --binary "$<TARGET_FILE:rover>")
     set_tests_properties(rover_compare_test PROPERTIES LABELS gpu TIMEOUT 360)
     add_test(NAME rover_self_test COMMAND rover --self-test)
-    add_test(NAME rover_truck_test COMMAND rover --vehicle=cybertruck --self-test)
-    add_test(NAME rover_warm_detail_test COMMAND rover --vehicle=cybertruck --warm-detail --self-test)
-    set_tests_properties(rover_warm_detail_test PROPERTIES LABELS gpu)
     add_test(NAME rover_hybrid_test
-        COMMAND rover --vehicle=cybertruck --wet-track --hybrid-reflections --self-test)
+        COMMAND rover --wet-track --hybrid-reflections --self-test)
     set_tests_properties(rover_hybrid_test PROPERTIES LABELS gpu)
+    add_test(NAME rover_warm_detail_test COMMAND rover --warm-detail --self-test)
+    set_tests_properties(rover_warm_detail_test PROPERTIES LABELS gpu)
     add_test(NAME rover_low_quality_test COMMAND rover --self-test --quality=low)
     add_test(NAME rover_adaptive_quality_test
         COMMAND rover --quality=auto60 --quality-check --self-test)
     add_test(NAME rover_grayscale_test COMMAND rover --grayscale --self-test)
     add_test(NAME rover_live_bounce_test COMMAND rover --self-test --live-bounce)
     set_tests_properties(rover_live_bounce_test PROPERTIES LABELS gpu)
-    add_test(NAME rover_probe_bounce_test COMMAND rover --vehicle=cybertruck --self-test --probe-bounce)
+    add_test(NAME rover_probe_bounce_test COMMAND rover --self-test --probe-bounce)
     set_tests_properties(rover_probe_bounce_test PROPERTIES LABELS gpu)
     add_test(NAME rover_multiplayer_test COMMAND rover --multiplayer --self-test)
     add_test(NAME rover_rewind_test COMMAND rover --rewind --self-test)
-    set_tests_properties(rover_self_test rover_truck_test rover_low_quality_test
+    set_tests_properties(rover_self_test rover_low_quality_test
                          rover_grayscale_test rover_adaptive_quality_test rover_multiplayer_test
                          rover_rewind_test PROPERTIES LABELS gpu)
 
-    add_executable(rover_audio_test audio_test.c)
+    add_executable(rover_audio_test tests/audio_test.c)
     target_link_libraries(rover_audio_test PRIVATE nn3d)
     target_compile_options(rover_audio_test PRIVATE ${NN3D_WARNINGS})
     add_test(NAME rover_audio_test COMMAND rover_audio_test

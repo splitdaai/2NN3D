@@ -257,8 +257,6 @@ static bool gpu_stream_forecast(gpu_stream_t *test)
     test->renderer->request_slots = test->scene->count = 3;
     scene_detail_t detail[2] = {0};
     for (size_t i = 0; i < 2; ++i) {
-        test->renderer->queue.history[i] = (draw_history_t){0};
-        test->renderer->planar.queue.history[i] = (draw_history_t){0};
         detail[i] = (scene_detail_t){
             .count = 1, .cache = mesh_stream_cache(test->stream), .max_error_px = 1,
             .radius_m = 16, .levels = {{.slot = i, .error_m = 2}}
@@ -271,8 +269,10 @@ static bool gpu_stream_forecast(gpu_stream_t *test)
         };
     }
     test->scene->nodes[2] = (scene_node_t){.occupied = true, .generation = 1};
-    camera_t camera = {.node = {.slot = 2, .generation = 1},
-                       .cfg.lens = {.fov_y_rad = 0.45f, .near_m = 0.1f, .far_m = 100}};
+    camera_t camera = {
+        .node = {.slot = 2, .generation = 1},
+        .cfg.lens = {.fov_y_rad = 0.45f, .near_m = 0.1f, .far_m = 100}
+    };
     render_pass_t pass = {
         .scene = test->scene, .camera = &camera, .width_px = 768, .height_px = 768
     };

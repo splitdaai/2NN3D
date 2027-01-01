@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "fixture": "../../tests/replay/push-jump.nnrp",
+  "fixture": "tests/drive.nnrp",
   "ticks": 300,
-  "action_ids": [0, 1, 5],
+  "action_ids": [0, 1, 25],
   "settings": {
     "filtered_shadows": false,
     "lean_lod": false,

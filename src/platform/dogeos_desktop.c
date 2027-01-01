@@ -1,13 +1,13 @@
 /* dogeos_desktop.c: keep the game session on the main thread and HTTPS on one worker. */
 
-#include "desktop_internal.h"
-#include "dogeos_https.h"
-#include "match_internal.h"
-
 #include <SDL3/SDL.h>
 #include <assert.h>
 #include <limits.h>
 #include <stdlib.h>
+
+#include "desktop_internal.h"
+#include "dogeos_https.h"
+#include "match_internal.h"
 
 enum { SHUTDOWN_GRACE_MS = 250 };
 
@@ -21,6 +21,7 @@ struct dogeos_desktop {
     uint64_t requested;
     uint64_t stop_ms; /* Zero until shutdown. Shared by the current POST and revocation. */
     dogeos_event_t event;
+    char item[DOGEOS_ITEM_MAX + 1];
     desktop_pass_t pass;
 };
 
@@ -76,12 +77,22 @@ dogeos_status_t dogeos_desktop_update(dogeos_desktop_t *client)
         SDL_SignalCondition(client->changed);
     }
     dogeos_event_t event = client->event;
+    char item[DOGEOS_ITEM_MAX + 1];
+    memcpy(item, client->item, sizeof(item));
     client->event = (dogeos_event_t){0};
     SDL_UnlockMutex(client->mutex);
 
     if (!event.request || event.request != state.request)
         return DOGEOS_OK;
-    dogeos_status_t status = dogeos_report(client->session, &event);
+    /* Session checks can replace an unread sign-in or refresh its display without
+     * submitting a second sign-in event to the game. */
+    bool refresh = state.kind == DOGEOS_SIGNED_IN && event.kind == DOGEOS_SIGNED_IN;
+    dogeos_status_t status = refresh ? DOGEOS_OK : dogeos_report(client->session, &event);
+    if (status == DOGEOS_OK && event.kind == DOGEOS_SIGNED_IN) {
+        status = dogeos_set_item(client->session, event.request, item);
+        if (status == DOGEOS_ERR_ARG)
+            return dogeos_set_item(client->session, event.request, "");
+    }
     if (status == DOGEOS_OK && event.kind == DOGEOS_PAIRING && !client->site.manual)
         (void)SDL_OpenURL(client->site.page);
     return status;
@@ -189,13 +200,18 @@ bool desktop_should_abort(void *context)
     return deadline && desktop_now() >= deadline;
 }
 
-void desktop_publish(const desktop_job_t *job, const dogeos_event_t *event)
+void desktop_publish(const desktop_job_t *job, const dogeos_event_t *event, const char *item)
 {
-    assert(job && job->client && event && event->request == job->request);
+    assert(job && job->client && event && event->request == job->request && item);
     dogeos_desktop_t *client = job->client;
     SDL_LockMutex(client->mutex);
-    if (desktop_active(job))
+    if (desktop_active(job)) {
         client->event = *event;
+        size_t length = strlen(item);
+        memset(client->item, 0, sizeof(client->item));
+        if (length < sizeof(client->item))
+            memcpy(client->item, item, length);
+    }
     SDL_UnlockMutex(client->mutex);
 }
 

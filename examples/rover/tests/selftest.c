@@ -6,18 +6,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "convoy.h"
 #include "selftest.h"
 
 enum {
+    SELFTEST_SEAT_TICKS = 5 * ROVER_SIM_HZ,
+    SELFTEST_WHEEL_TICKS = 3,
     SELFTEST_TRUCK_TURN_STEPS = 30,
     SELFTEST_TRUCK_BRAKE_STEPS = 24,
     SELFTEST_TRUCK_WHEELS = 4,
     SELFTEST_STEERING_WHEELS = 2,
     SELFTEST_FORWARD_STEPS = 90,
-    SELFTEST_STRAFE_STEPS = 90,
     SELFTEST_PUSH_STEPS = 120,
-    SELFTEST_PLATFORM_TICK = 30,
-    SELFTEST_LANE_TICKS = 120,
     SELFTEST_LIVE_FRAMES = 3,
     SELFTEST_TOP_BLUE = 100,
     SELFTEST_VIEW_SLICE = 8,
@@ -37,6 +37,8 @@ enum {
     SELFTEST_QUALITY_SETTLE_FRAMES = 24
 };
 
+static const float SELFTEST_ROLL_DOT_MAX = 0.999f;
+static const float SELFTEST_STOP_TRAVEL_M = 0.01f;
 static const float SELFTEST_STEER_Z_MIN = 0.1f;
 static const float SELFTEST_ROLL_Y_MAX = 0.9f;
 static const float SELFTEST_STOP_SPEED_MPS = 0.1f;
@@ -45,12 +47,6 @@ static const float SELFTEST_MOVE_M = 1.0f;
 static const float SELFTEST_PUSH_M = 0.2f;
 static const float SELFTEST_BEHIND_M = 2.0f;
 static const float SELFTEST_WINDSOCK_SPAN_M = 0.25f;
-
-/* The practice lane starts at the spawn and runs toward -X. */
-static const float SELFTEST_STEP_HEIGHT_M = 0.2f;
-static const float SELFTEST_STEP_TOLERANCE_M = 0.01f;
-static const float SELFTEST_SLOPE_START_M = 7.0f;
-static const float SELFTEST_SLOPE_LIMIT_M = 8.0f;
 
 /* One frame read back from the device. pixels is owned, RGBA, with a
  * bottom-left origin. */
@@ -70,32 +66,38 @@ typedef struct {
             return selftest_try_s_;                 \
     } while (0)
 
+/* Step a borrowed live room for the requested number of input frames. */
+static selftest_status_t selftest_drive_room(rover_t *rover, size_t ticks);
+
+/* Compare a rear wheel's rotation over several ordinary ticks, away from seat switches. */
+static selftest_status_t selftest_remote_roll(rover_t *rover);
+
 /* Drives forward and checks the motion and the chase camera. */
 static selftest_status_t selftest_forward(rover_t *rover);
-
-/* Resets, strafes, and checks motion along +X. */
-static selftest_status_t selftest_strafe(rover_t *rover);
 
 /* Use the shipped keys to turn right, check the four local axles and brake. */
 static selftest_status_t selftest_truck(rover_t *rover);
 
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+/* Draw the borrowed truck after braking. Fail if its cached fixed shadow was not refreshed. */
+static selftest_status_t selftest_truck_shadow(rover_t *rover);
+#endif
+
 /* Publish a changed grid within one sweep, with warm reflected light at spawn. */
 static selftest_status_t selftest_bounce(rover_t *rover, uint64_t previous);
-
-/* Draw the collider view, verify any staged work, then leave a normal frame for capture. */
-static selftest_status_t selftest_draw(rover_t *rover, uint64_t initial, bool warm);
 
 /* Check the turn, wheel rotation and steering after the scripted drive. */
 static selftest_status_t selftest_axles(rover_t *rover);
 
-/* Check that Space supplies both the jump press and the held state. */
-static selftest_status_t selftest_jump_binding(rover_t *rover);
-
-/* Drive left over the practice step to the steep bank. */
-static selftest_status_t selftest_practice_lane(rover_t *rover);
+/* Check the parking brake press, hold and release on the shipped key. */
+static selftest_status_t selftest_parking_brake(rover_t *rover);
 
 /* Resets, drives into the crate, and checks it moved toward -Z. */
 static selftest_status_t selftest_push(rover_t *rover);
+
+/* Check the borrowed rover's rendered frame. An optional borrowed path saves the image.
+ * Propagate draw, picture or file failures. */
+static selftest_status_t selftest_draw_scene(rover_t *rover, const char *frame_path);
 
 /* Checks the course's F3 binding through the environment submitted by Rover. */
 static selftest_status_t selftest_shadow_toggle(rover_t *rover);
@@ -180,23 +182,45 @@ selftest_status_t selftest_run(rover_t *rover, const char *frame_path)
         initial = indirect_revision(&rover->indirect);
     }
     SELFTEST_TRY(selftest_forward(rover));
-    if (!rover->demo.host.truck) {
-        SELFTEST_TRY(selftest_strafe(rover));
-        SELFTEST_TRY(selftest_jump_binding(rover));
-        SELFTEST_TRY(selftest_practice_lane(rover));
-    }
+    SELFTEST_TRY(selftest_parking_brake(rover));
     SELFTEST_TRY(selftest_push(rover));
-    if (rover->demo.host.truck)
-        SELFTEST_TRY(selftest_truck(rover));
-    bool warm = rover->warm_limit_ns != 0;
-    SELFTEST_TRY(selftest_draw(rover, initial, warm));
-    SELFTEST_TRY(selftest_picture(rover, frame_path));
-    SELFTEST_TRY(selftest_shadow_toggle(rover));
-    if (rover->quality.level == QUALITY_LOW)
-        SELFTEST_TRY(selftest_low_quality(rover));
-    if (warm)
-        SELFTEST_TRY(selftest_preview_detail(rover));
+    SELFTEST_TRY(selftest_truck(rover));
+    if (rover->bounce)
+        SELFTEST_TRY(selftest_bounce(rover, initial));
+    SELFTEST_TRY(selftest_draw_scene(rover, frame_path));
     return selftest_live_frames(rover);
+}
+
+selftest_status_t selftest_convoy(rover_t *rover)
+{
+    if (!rover || !rover->convoy)
+        return SELFTEST_ERR_ARG;
+    input_t *input = &rover->input;
+    SELFTEST_TRY(selftest_drive_room(rover, SELFTEST_SEAT_TICKS - 2 * ROVER_SIM_HZ));
+    input_feed_key(input, INPUT_KEY_W, true);
+    input_feed_key(input, INPUT_KEY_D, true);
+    SELFTEST_TRY(selftest_drive_room(rover, ROVER_SIM_HZ));
+    wheel_motion_t turn = rover->demo.wheels;
+    if (turn.distance_m <= 0 || turn.steer_rad >= 0)
+        return SELFTEST_ERR_MOTION;
+    input_feed_key(input, INPUT_KEY_W, false);
+    input_feed_key(input, INPUT_KEY_D, false);
+    input_feed_key(input, INPUT_KEY_LSHIFT, true);
+    SELFTEST_TRY(selftest_drive_room(rover, ROVER_SIM_HZ - SELFTEST_WHEEL_TICKS));
+    float distance = rover->demo.wheels.distance_m;
+    SELFTEST_TRY(selftest_remote_roll(rover));
+    if (fabsf(rover->demo.wheels.distance_m - distance) > SELFTEST_STOP_TRAVEL_M)
+        return SELFTEST_ERR_MOTION;
+    input_feed_key(input, INPUT_KEY_LSHIFT, false);
+    float spawn = rover->demo.player.spawn.x;
+    input_feed_key(input, INPUT_KEY_TAB, true);
+    convoy_latch(rover->convoy, input);
+    input_feed_key(input, INPUT_KEY_TAB, false);
+    if (rover->demo.player.spawn.x == spawn)
+        return SELFTEST_ERR_MOTION;
+    SELFTEST_TRY(selftest_drive_room(rover, SELFTEST_SEAT_TICKS - SELFTEST_WHEEL_TICKS));
+    SELFTEST_TRY(selftest_remote_roll(rover));
+    return rover_draw(rover, false) == ROVER_OK ? SELFTEST_OK : SELFTEST_ERR_RUN;
 }
 
 selftest_status_t selftest_adaptive_quality(rover_t *rover)
@@ -234,6 +258,28 @@ selftest_status_t selftest_picture(rover_t *rover, const char *frame_path)
     free(frame.pixels);
     window_swap(rover->window);
     return status;
+}
+
+static selftest_status_t selftest_draw_scene(rover_t *rover, const char *frame_path)
+{
+    assert(rover);
+    if (rover_draw(rover, true) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    bool warm = rover->warm_limit_ns != 0;
+    if (warm)
+        SELFTEST_TRY(selftest_warm_detail(rover));
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    if (rover->demo.host.hybrid_reflections &&
+        (!rover->renderer.planar.captures || !rover->renderer.planar.snapshot.framebuffer))
+        return SELFTEST_ERR_RUN;
+    SELFTEST_TRY(selftest_picture(rover, frame_path));
+    SELFTEST_TRY(selftest_shadow_toggle(rover));
+    if (rover->quality.level == QUALITY_LOW)
+        SELFTEST_TRY(selftest_low_quality(rover));
+    if (warm)
+        SELFTEST_TRY(selftest_preview_detail(rover));
+    return SELFTEST_OK;
 }
 
 static selftest_status_t selftest_warm_detail(rover_t *rover)
@@ -298,6 +344,35 @@ static quality_level_t selftest_quality_overload(quality_t *quality, size_t coun
     return quality->level;
 }
 
+static selftest_status_t selftest_drive_room(rover_t *rover, size_t ticks)
+{
+    assert(rover && rover->convoy);
+    assert(ticks <= SELFTEST_SEAT_TICKS);
+    for (size_t tick = 0; tick < ticks; ++tick) {
+        if (rover_tick(rover) != ROVER_OK)
+            return SELFTEST_ERR_RUN;
+        input_end_frame(&rover->input);
+    }
+    return SELFTEST_OK;
+}
+
+static selftest_status_t selftest_remote_roll(rover_t *rover)
+{
+    assert(rover && rover->convoy);
+    const wheel_rig_t *rig = convoy_remote_rig(rover->convoy);
+    if (!rig || rig->count != SELFTEST_TRUCK_WHEELS || !convoy_is_live(rover->convoy))
+        return SELFTEST_ERR_MOTION;
+    size_t node = NN_NONE;
+    nn_ref_t axle = rig->wheels[SELFTEST_STEERING_WHEELS].node;
+    if (scene_resolve_ref(&rover->scene, &node, axle) != SCENE_OK)
+        return SELFTEST_ERR_RUN;
+    quat_t before = rover->scene.nodes[node].rotation;
+    SELFTEST_TRY(selftest_drive_room(rover, SELFTEST_WHEEL_TICKS));
+    quat_t after = rover->scene.nodes[node].rotation;
+    float dot = vec_dot(before.imaginary, after.imaginary) + before.w * after.w;
+    return fabsf(dot) < SELFTEST_ROLL_DOT_MAX ? SELFTEST_OK : SELFTEST_ERR_MOTION;
+}
+
 static selftest_status_t selftest_forward(rover_t *rover)
 {
     size_t player = rover->demo.player.node;
@@ -310,22 +385,6 @@ static selftest_status_t selftest_forward(rover_t *rover)
     if (delta.z >= -SELFTEST_MOVE_M || fabsf(delta.x) >= fabsf(delta.z))
         return SELFTEST_ERR_MOTION;
     if (!selftest_camera_is_behind(rover))
-        return SELFTEST_ERR_MOTION;
-    return SELFTEST_OK;
-}
-
-static selftest_status_t selftest_strafe(rover_t *rover)
-{
-    size_t player = rover->demo.player.node;
-
-    SELFTEST_TRY(selftest_reset(rover));
-
-    vec3_t start = selftest_position(rover, player);
-    SELFTEST_TRY(selftest_hold(rover, DEMO_ACTION_STRAFE, (size_t)SELFTEST_STRAFE_STEPS));
-
-    vec3_t delta = vec_sub(selftest_position(rover, player), start);
-    selftest_log("strafe delta", delta);
-    if (delta.x <= SELFTEST_MOVE_M || !selftest_windsock(rover, vec_make(-1, 0, 0)))
         return SELFTEST_ERR_MOTION;
     return SELFTEST_OK;
 }
@@ -349,34 +408,6 @@ static selftest_status_t selftest_axles(rover_t *rover)
             turned != (i < SELFTEST_STEERING_WHEELS))
             return SELFTEST_ERR_MOTION;
     }
-    return SELFTEST_OK;
-}
-
-static selftest_status_t selftest_draw(rover_t *rover, uint64_t initial, bool warm)
-{
-    assert(rover);
-    if (rover_draw(rover, true) != ROVER_OK)
-        return SELFTEST_ERR_RUN;
-#ifdef NN3D_ROVER_SHADOW_REGIONS
-    const render_shadow_history_t *history = &rover->renderer.shadow_history;
-    if (rover->demo.host.truck && history->revision && !history->cascades &&
-        !rover->demo.daylight_active) {
-        if (history->region_mask != 1)
-            return SELFTEST_ERR_RUN;
-        render_shadow_region_t r = history->regions[0];
-        fprintf(stderr, "truck shadow: %" PRId32 " x %" PRId32 " of %" PRIu32 " square\n",
-                r.right - r.left, r.top - r.bottom, history->tile_px);
-    }
-#endif
-    if (rover->bounce)
-        SELFTEST_TRY(selftest_bounce(rover, initial));
-    if (warm)
-        SELFTEST_TRY(selftest_warm_detail(rover));
-    if (rover_draw(rover, false) != ROVER_OK)
-        return SELFTEST_ERR_RUN;
-    if (rover->demo.host.hybrid_reflections &&
-        (!rover->renderer.planar.captures || !rover->renderer.planar.snapshot.framebuffer))
-        return SELFTEST_ERR_RUN;
     return SELFTEST_OK;
 }
 
@@ -415,7 +446,7 @@ static selftest_status_t selftest_truck(rover_t *rover)
     }
     SELFTEST_TRY(selftest_axles(rover));
 #ifdef NN3D_ROVER_SHADOW_REGIONS
-    /* Prime the cache in motion so the saved frame exercises a partial refresh. */
+    /* Prime the cache in motion so braking exercises a partial refresh. */
     if (rover_draw(rover, false) != ROVER_OK)
         return SELFTEST_ERR_RUN;
 #endif
@@ -432,47 +463,43 @@ static selftest_status_t selftest_truck(rover_t *rover)
     if (physics_velocity(&rover->physics, &velocity, rover->demo.player.body) != PHYSICS_OK)
         return SELFTEST_ERR_RUN;
     selftest_log("truck braked", velocity);
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+    SELFTEST_TRY(selftest_truck_shadow(rover));
+#endif
     return vec_length(velocity) < SELFTEST_STOP_SPEED_MPS ? SELFTEST_OK : SELFTEST_ERR_MOTION;
 }
 
-static selftest_status_t selftest_jump_binding(rover_t *rover)
+#ifdef NN3D_ROVER_SHADOW_REGIONS
+static selftest_status_t selftest_truck_shadow(rover_t *rover)
 {
-    SELFTEST_TRY(selftest_reset(rover));
+    assert(rover && rover->demo.truck);
+    /* A probe sweep can draw several more frames, replacing the braking region. */
+    if (rover_draw(rover, false) != ROVER_OK)
+        return SELFTEST_ERR_RUN;
+    const render_shadow_history_t *history = &rover->renderer.shadow_history;
+    if (!history->revision || history->cascades || rover->demo.daylight_active)
+        return SELFTEST_OK;
+    if (history->region_mask != 1)
+        return SELFTEST_ERR_RUN;
+    render_shadow_region_t region = history->regions[0];
+    fprintf(stderr, "truck shadow: %" PRId32 " x %" PRId32 " of %" PRIu32 " square\n",
+            region.right - region.left, region.top - region.bottom, history->tile_px);
+    return SELFTEST_OK;
+}
+#endif
+
+static selftest_status_t selftest_parking_brake(rover_t *rover)
+{
+    assert(rover);
     input_t *input = &rover->input;
     input_script_enable(input, false);
     input_feed_key(input, INPUT_KEY_SPACE, true);
-    bool jump = input_is_pressed(input, DEMO_ACTION_JUMP) &&
-                input_axis(input, DEMO_ACTION_JUMP) > 0;
-    input_feed_key(input, INPUT_KEY_SPACE, false);
+    bool pressed = input_is_pressed(input, DEMO_ACTION_PARKING_BRAKE);
     input_end_frame(input);
-    if (!jump || input_axis(input, DEMO_ACTION_JUMP) != 0)
+    bool held = input_axis(input, DEMO_ACTION_PARKING_BRAKE) > 0;
+    input_feed_key(input, INPUT_KEY_SPACE, false);
+    if (!pressed || !held || input_axis(input, DEMO_ACTION_PARKING_BRAKE) != 0)
         return SELFTEST_ERR_RUN;
-    return SELFTEST_OK;
-}
-
-static selftest_status_t selftest_practice_lane(rover_t *rover)
-{
-    SELFTEST_TRY(selftest_reset(rover));
-    input_t *input = &rover->input;
-    input_script_enable(input, false);
-    size_t node = rover->demo.player.node;
-    vec3_t start = selftest_position(rover, node);
-    input_feed_key(input, INPUT_KEY_A, true);
-    float rise = 0;
-    for (size_t tick = 1; tick <= SELFTEST_LANE_TICKS; ++tick) {
-        if (rover_tick(rover) != ROVER_OK)
-            return SELFTEST_ERR_RUN;
-        input_end_frame(input);
-        if (tick == SELFTEST_PLATFORM_TICK)
-            rise = selftest_position(rover, node).y - start.y;
-    }
-    input_feed_key(input, INPUT_KEY_A, false);
-    float distance = start.x - selftest_position(rover, node).x;
-    fprintf(stderr, "practice step %.3f m, bank at %.3f m\n", (double)rise, (double)distance);
-    bool climbed = fabsf(rise - SELFTEST_STEP_HEIGHT_M) <= SELFTEST_STEP_TOLERANCE_M;
-    bool stopped = distance >= SELFTEST_SLOPE_START_M && distance <= SELFTEST_SLOPE_LIMIT_M;
-    if (!climbed || !stopped)
-        return SELFTEST_ERR_MOTION;
     return SELFTEST_OK;
 }
 

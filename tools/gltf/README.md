@@ -20,7 +20,7 @@ The importer handles `EXT_meshopt_compression`, `KHR_meshopt_compression` and
 `KHR_mesh_quantization` without applying a second round of lossy compression.
 Any loss in the source is permanent. The importer rejects other declared
 extensions, including optional ones, so unsupported material effects cannot
-disappear silently. The [runtime's glTF limits](../../README.md#loading-a-gltf-scene)
+disappear silently. The [runtime's glTF limits](../../docs/gltf.md)
 still apply, including a 64 MiB limit on the resulting file.
 
 ## Checking a truck and its wheel pivots

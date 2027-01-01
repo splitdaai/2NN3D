@@ -1,13 +1,14 @@
 /* Persistent workers take fixed stripes of a borrowed batch. No per-tick allocation. */
-#include "nn3d/jobs.h"
-
 #include <assert.h>
+#ifdef NN3D_JOB_THREADS
+#include <pthread.h>
+#endif
 #include <stdatomic.h>
 #include <stdlib.h>
 
-#ifdef NN3D_JOB_THREADS
-#include <pthread.h>
+#include "nn3d/jobs.h"
 
+#ifdef NN3D_JOB_THREADS
 typedef struct {
     jobs_t *pool;
     pthread_t thread;

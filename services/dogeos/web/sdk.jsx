@@ -1,6 +1,7 @@
 import { WalletConnectProvider, useWalletHost, useWalletConnect, useAccount, useDogeOSAuth }
   from '@dogeos/dogeos-sdk';
 import '@dogeos/dogeos-sdk/style.css';
+import { sendTransfer } from './orders.js';
 
 const { clientId, game } = __GAME_CONFIG__;
 const chikyu = {
@@ -27,7 +28,8 @@ export function useWallet() {
   const { connect, isNativeHost } = useWalletHost();
   const { disconnect } = useWalletConnect();
   const { logout: logoutMyDoge } = useDogeOSAuth();
-  const { address, chainId, chainType, signMessage, currentWallet } = useAccount();
+  const { address, chainId, chainType, signMessage, currentWallet, currentProvider } = useAccount();
   return { connect, disconnect, logoutMyDoge, isNativeHost, address, chainId, chainType, signMessage,
-           embedded: currentWallet?.isEmbeddedWallet };
+           embedded: currentWallet?.isEmbeddedWallet,
+           transfer: order => sendTransfer(currentProvider, order) };
 }

@@ -9,6 +9,7 @@ typedef struct {
     uint64_t generation;
     uint64_t frame;
     uint32_t vao;
+    uint16_t vertex_revision;
 } render_motion_pose_t;
 
 /* Private lazily allocated state. target.depth borrows the main scene depth attachment. */
@@ -25,6 +26,10 @@ typedef struct render_motion {
     float offset_y;
     uintptr_t scene;
     uint64_t frame;
+    size_t visible; /* Prior rigid count, or SIZE_MAX for untracked geometry. */
+    unsigned still_frames; /* Consecutive verified frames, capped at one sample cycle. */
+    float time_s; /* Last simulation time used by procedural rows. */
+    bool still; /* Same unjittered camera and complete set of stationary rigid draws. */
     bool active; /* A changed surface needs this frame's velocity texture. */
     render_motion_pose_t poses[SCENE_MAX_NODES];
 } render_motion_t;

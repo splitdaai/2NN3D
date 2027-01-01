@@ -38,9 +38,15 @@ typedef struct {
  * bind out->node with scene_capture_ref. Recapture before reusing any device names. */
 draw_status_t depth_capture(depth_source_t *out, mesh_t mesh, const mesh_cpu_t *cpu);
 
+/* As depth_capture for parts appended in order without transforms. The borrowed
+ * parts must cover the entire upload. Each part keeps its own local indices. */
+draw_status_t depth_capture_parts(depth_source_t *out, mesh_t mesh, const mesh_cpu_t *parts,
+                                  size_t count);
+
 /* Rebuild from the freshly collected queue for this scene. Pass the final unclipped main
- * camera including jitter, in scene pixels. Only visible flags change. A missing argument,
- * invalid viewport or uncertain coverage leaves draws in place. No allocation or readback. */
+ * camera including jitter, in scene pixels. Hiding a draw clears the queue recording so
+ * the next collection restores visibility. A missing argument, invalid viewport or uncertain
+ * coverage leaves draws in place. No allocation or readback. */
 void depth_filter(depth_pyramid_t *pyramid, draw_queue_t *queue, const scene_t *scene,
                   depth_view_t view);
 

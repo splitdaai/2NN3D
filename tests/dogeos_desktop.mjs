@@ -79,7 +79,8 @@ async function run(tls, name, scenario, expected) {
     if (route === 'session') {
       assert.ok(now - poll >= 29900, 'early session check');
       if (name === 'session-drop') return res.destroy();
-      if (name === 'session-busy') return send(503, { error: 'busy' });
+      if (name === 'item-refresh') return send(200, { ...session, itemId: 'badge' });
+      if (name === 'session-busy' || name === 'item-busy') return send(503, { error: 'busy' });
       if (name === 'session-limit') return send(429, {}, { 'Retry-After': '60' });
       if (name === 'session-401') return send(401, { error: 'unauthorized' });
       if (name === 'session-other') return send(200, { ...session, playerId: 'B'.repeat(43) });
@@ -113,7 +114,8 @@ async function run(tls, name, scenario, expected) {
     if (name === 'wrong-chain') session.chainId++;
     if (name === 'missing-address') delete session.address;
     if (name === 'echo') session.playerId = device;
-    send(200, { ...session, token });
+    const itemId = ['item-revoke', 'item-busy'].includes(name) ? 'badge' : undefined;
+    send(200, { ...session, token, itemId });
   });
   server.on('connection', () => ++connections);
   server.listen(0, '127.0.0.1');
@@ -167,6 +169,8 @@ try {
     run(valid, 'success', 'success', 'start redeem redeem redeem logout'),
     ...['drop', 'busy', 'hang', 'long-interval'].map(name =>
       run(valid, name, 'success', 'start redeem redeem logout')),
+    ...['item-refresh', 'item-revoke', 'item-busy'].map(name =>
+      run(valid, name, name, 'start redeem session logout')),
     ...['drop', 'busy', 'limit', '401', 'other', 'longer'].map(reason =>
       run(valid, 'session-' + reason, 'session-expiry', 'start redeem session logout')),
   ]);

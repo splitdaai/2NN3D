@@ -4,7 +4,7 @@
 #include <math.h>
 #include <stdlib.h>
 
-#include "../mesh_stream_internal.h"
+#include "mesh_stream_internal.h"
 #include "scene_internal.h"
 
 /* Merge a visible request into the borrowed page, retrying a failed prediction. */

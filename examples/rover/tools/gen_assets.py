@@ -138,11 +138,6 @@ def inset_crate(box, rings):
     return vertices, indices
 
 
-def rover_mesh():
-    """Box hull. The -Z face is the nose. The bottom sits on y = -0.55, the sphere radius."""
-    return box_mesh((-0.40, -0.55, -0.85), (0.40, 0.25, 0.55))
-
-
 def practice_lane(x_m, z_m):
     """Blend the lane left of the spawn into the hills over its outer two metres."""
     across = min(1.0, max(0.0, (5.0 - abs(z_m - 16.0)) / 2.0))
@@ -203,44 +198,6 @@ def crate_color(x, y, width, height):
     if plank:
         return 186, 122, 64
     return 150, 96, 48
-
-
-def rover_color(x, y, width, height):
-    # Left edge of the texture is the nose stripe. OBJ u=0 is that edge on every face,
-    # which is enough to mark the hull without a second material.
-    if x < width // 5:
-        return 230, 190, 40
-    if (x // 6 + y // 6) % 2 == 0:
-        return 36, 78, 150
-    return 24, 54, 110
-
-
-def rover_normal(x, y, width, height):
-    # Raised panels. Green points up the image, opposite to the row index.
-    def bevel(pixel):
-        return (-0.65, -0.35, -0.12, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0.12, 0.35, 0.65)[pixel % 16]
-
-    nx, ny = bevel(x), -bevel(y)
-    nz = math.sqrt(1 - nx * nx - ny * ny)
-    return round(128 + 127 * nx), round(128 + 127 * ny), round(127.5 * (1 + nz))
-
-
-def rover_packed(x, y, width, height):
-    # Red darkens the panel seams, green is roughness and blue is metalness.
-    seam = (x % 16) < 2 or (y % 16) < 2
-    occlusion = 150 if seam else 255
-    if x < width // 5:
-        return occlusion, 215, 0
-    polished = (x // 16 + y // 16) % 2 == 0
-    return occlusion, 82 if polished else 175, 255
-
-
-def rover_lamps(x, y, width, height):
-    # The shared UVs repeat this segmented running light on each face.
-    if 18 <= x < 60 and 44 <= y < 49 and (x - 18) % 15 < 12:
-        return 255, 108, 16
-    return 0, 0, 0
 
 
 def rock_color(x, y, width, height):
@@ -345,21 +302,21 @@ panel 0 13.5 4 0.012 8 0.10 0.22 0.26 0.84
 
 axis forward keys w s
 axis forward keys up down
-axis strafe keys d a
-axis strafe keys right left
+axis steer keys d a
+axis steer keys right left
 axis rise keys space lctrl
-axis jump keys space none
+axis parking-brake keys space none
 axis look-x mouse-x
 axis look-y mouse-y
 axis forward pad-forward
-axis strafe pad-left-x
+axis steer pad-left-x
 axis look-x pad-right-x
 axis look-y pad-right-y
-axis jump keys pad-south none
+axis parking-brake keys pad-south none
 axis brake keys lshift none
 axis brake pad-left-trigger
-edge jump space
-edge jump pad-south
+edge parking-brake space
+edge parking-brake pad-south
 edge rumble pad-west
 edge rumble 9
 edge stop-rumble pad-east
@@ -429,24 +386,17 @@ def main():
 
     (ROOT / "assets" / "course.txt").write_text(COURSE, encoding="ascii")
     crate = box_mesh((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5))
-    rover = rover_mesh()
     assert_outward(*crate)
     trim = inset_crate(crate[0], [(0.12, 0.045)])
     fine = inset_crate(crate[0], [(0.06, 0), (0.12, 0.045), (0.16, 0.045), (0.19, 0.025)])
-    assert_outward(*rover)
     write_obj(MESHES / "crate.obj", *crate)
     write_obj(MESHES / "crate-trim.obj", *trim)
     write_obj(MESHES / "crate-fine.obj", *fine)
-    write_obj(MESHES / "rover.obj", *rover)
     shutil.copyfile(ROOT.parents[1] / "tests/assets/gltf/marker.glb", MESHES / "marker.glb")
     write_bmp(TEXTURES / "terrain_height.bmp", GRID, GRID, height_color)
     terrain_color = rgb_png(GRID, GRID, albedo_color)
     write_pack(TEXTURES / "terrain.pack", {"terrain_color.png": terrain_color})
     write_bmp(TEXTURES / "crate.bmp", 64, 64, crate_color)
-    write_bmp(TEXTURES / "rover.bmp", 64, 64, rover_color)
-    write_bmp(TEXTURES / "rover_normal.bmp", 64, 64, rover_normal)
-    write_bmp(TEXTURES / "rover_packed.bmp", 64, 64, rover_packed)
-    write_bmp(TEXTURES / "rover_lamps.bmp", 64, 64, rover_lamps)
     write_bmp(TEXTURES / "rock.bmp", 64, 64, rock_color)
     for face in ("pos_x", "neg_x", "pos_y", "neg_y", "pos_z", "neg_z"):
         write_bmp(TEXTURES / ("sky_" + face + ".bmp"), 128, 128, sky_color(face))

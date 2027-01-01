@@ -14,26 +14,22 @@ static const render_trace_draw_t *trace_view(renderer_t *renderer, size_t draws)
 /* Require the entire long view in order, then a restart when it stops appearing. */
 static bool trace_rotation(renderer_t *renderer, size_t period, size_t short_draws);
 
-/* Advance the monotonic test clock by one nanosecond per call. */
 uint64_t host_ticks_ns(void)
 {
     static uint64_t ticks;
     return ++ticks;
 }
 
-/* Accept one query only when the borrowed test timer is idle. */
 bool render_measure_begin(renderer_t *renderer, render_timer_t *timer, perf_stage_t *sample)
 {
     return renderer && sample && !timer->pending;
 }
 
-/* Make the completed interval available to the next poll. */
 void render_timer_end(render_timer_t *timer)
 {
     timer->pending = true;
 }
 
-/* Consume the pending interval once and honour discard requests. */
 bool render_timer_poll(renderer_t *renderer, render_timer_t *timer)
 {
     bool ready = renderer && timer->pending && !timer->discard_pending;

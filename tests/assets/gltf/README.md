@@ -26,6 +26,9 @@ python3 examples/rover/tools/gen_assets.py
   data to exercise the two texture encodings.
 - [morph.gltf](../../fuzz/corpus/gltf/morph.gltf) reorders triangle indices, overrides
   mesh weights at the node and animates two shape targets with different interpolation.
+- [morph-authored.gltf](morph-authored.gltf) offsets the positions, normals and tangents
+  of one triangle. [morph-rebuilt.gltf](morph-rebuilt.gltf) omits the tangents so the
+  importer must derive them from the posed edges and UVs.
 - [occlusion-no-index.gltf](occlusion-no-index.gltf) omits the occlusion texture index
   and keeps the metallic-roughness map. [occlusion-no-maps.gltf](occlusion-no-maps.gltf)
   omits both texture references. Both exercise the importer's handling of incomplete views.

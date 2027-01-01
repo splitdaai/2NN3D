@@ -9,6 +9,7 @@ enum {
     DOGEOS_CODE_MAX = 16,
     DOGEOS_ADDRESS_CHARS = 42,
     DOGEOS_PLAYER_MAX = 64,
+    DOGEOS_ITEM_MAX = 32,
     DOGEOS_TEXT_BYTES = DOGEOS_PLAYER_MAX + 1,
     DOGEOS_QUEUE_CAPACITY = 3 /* At most one pairing, connection and sign-in per request. */
 };
@@ -58,6 +59,7 @@ typedef struct {
     dogeos_event_t current;
     size_t count;
     dogeos_event_t events[DOGEOS_QUEUE_CAPACITY];
+    char item[DOGEOS_ITEM_MAX + 1];
 } dogeos_t;
 
 typedef enum {
@@ -99,6 +101,14 @@ dogeos_status_t dogeos_begin(dogeos_t *session, uint64_t *out_request);
  * a mismatch gives STALE before payload validation. Invalid data or a supplied fixture flag
  * gives ERR_ARG. Out-of-order updates give ERR_STATE. Closing replaces all unread progress. */
 dogeos_status_t dogeos_report(dogeos_t *session, const dogeos_event_t *event);
+
+/* Replace the active player's cosmetic display item without queuing another sign-in.
+ * Hosts supply a service-verified identifier or "" to clear it. Require a live, signed-in
+ * non-fixture request. The identifier follows the player alphabet, up to DOGEOS_ITEM_MAX. */
+dogeos_status_t dogeos_set_item(dogeos_t *session, uint64_t request, const char *item);
+
+/* Query display state only. Authorization remains with the service. False for NULL or empty. */
+bool dogeos_has_item(const dogeos_t *session, const char *item);
 
 /* Cancel a pending request locally. Stop the host operation separately. A NULL session or
  * zero ID gives ERR_ARG, a different ID gives STALE, a signed-in session gives ERR_STATE. */

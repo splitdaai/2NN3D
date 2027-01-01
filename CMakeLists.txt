@@ -172,16 +172,6 @@ if(NN3D_WITH_GLTF)
         src/core/gltf_image.c)
 endif()
 
-if(NOT EMSCRIPTEN)
-    add_executable(nn3d_asset_source EXCLUDE_FROM_ALL tools/asset_source.c)
-    target_link_libraries(nn3d_asset_source PRIVATE nn3d_core)
-    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
-    if(NN3D_BATCH_RECIPE)
-        target_sources(nn3d_asset_source PRIVATE "${NN3D_BATCH_RECIPE}")
-        target_compile_definitions(nn3d_asset_source PRIVATE NN3D_BATCH_RECIPE)
-    endif()
-endif()
-
 # Jobs are optional, including for headless servers. Browser builds need no shared memory.
 add_library(nn3d_jobs STATIC EXCLUDE_FROM_ALL src/platform/jobs.c src/platform/jobs_world.c)
 target_link_libraries(nn3d_jobs PUBLIC nn3d_core)
@@ -271,6 +261,16 @@ if(NN3D_BUILD_FUZZERS)
     add_subdirectory(tests/fuzz)
 endif()
 
+if(NOT EMSCRIPTEN)
+    add_executable(nn3d_asset_source EXCLUDE_FROM_ALL tools/asset_source.c)
+    target_link_libraries(nn3d_asset_source PRIVATE nn3d_core)
+    target_compile_options(nn3d_asset_source PRIVATE ${NN3D_WARNINGS} -ffp-contract=off)
+    if(NN3D_BATCH_RECIPE)
+        target_sources(nn3d_asset_source PRIVATE "${NN3D_BATCH_RECIPE}")
+        target_compile_definitions(nn3d_asset_source PRIVATE NN3D_BATCH_RECIPE)
+    endif()
+endif()
+
 if(NN3D_BUILD_TESTS)
     enable_testing()
     if(NOT EMSCRIPTEN)
@@ -352,15 +352,16 @@ add_library(nn3d STATIC
     src/gfx/particle_gpu.c
     src/gfx/mesh_stream.c
     src/gfx/mesh_forecast.c
+    src/gfx/render_parts.c
     src/gfx/texture.c
     src/gfx/texture_ktx.c
     src/gfx/shader.c
     src/gfx/reload.c
     src/gfx/glsl.c
     src/gfx/skybox.c
-    src/gfx/sky_lighting.c
     src/gfx/light_tiles.c
     src/gfx/render_forward.c
+    src/gfx/sky_lighting.c
     src/gfx/render_metrics.c
     src/gfx/render.c
     src/gfx/render_graph.c
@@ -379,6 +380,17 @@ if(NN3D_DRAW_TRACE)
     target_compile_definitions(nn3d PUBLIC NN3D_DRAW_TRACE)
     target_sources(nn3d PRIVATE src/gfx/render_trace.c)
 endif()
+if(NN3D_WITH_GLTF)
+    target_sources(nn3d PRIVATE src/gfx/gltf_gpu.c)
+endif()
+if(NN3D_WITH_INSTANCES)
+    target_sources(nn3d PRIVATE src/gfx/grass.c src/gfx/crowd.c
+        src/gfx/glsl_instances.c src/gfx/render_instances.c
+        src/gfx/render_faces.c src/gfx/render_tints.c)
+else()
+    target_compile_definitions(nn3d PUBLIC NN3D_NO_INSTANCES)
+    target_compile_definitions(nn3d_core PRIVATE NN3D_NO_INSTANCES)
+endif()
 if(EMSCRIPTEN)
     target_sources(nn3d PRIVATE src/platform/mesh_worker_web.c)
     add_executable(nn3d_mesh_worker EXCLUDE_FROM_ALL src/platform/mesh_decode.c)
@@ -388,17 +400,6 @@ if(EMSCRIPTEN)
         -sWASM_ASYNC_COMPILATION=0 -sALLOW_MEMORY_GROWTH=1 -sFORCE_FILESYSTEM=1 -sEXIT_RUNTIME=0)
 else()
     target_sources(nn3d PRIVATE src/platform/mesh_worker.c)
-endif()
-if(NN3D_WITH_GLTF)
-    target_sources(nn3d PRIVATE src/gfx/gltf_gpu.c)
-endif()
-if(NN3D_WITH_INSTANCES)
-    target_sources(nn3d PRIVATE src/gfx/grass.c src/gfx/crowd.c
-        src/gfx/glsl_instances.c src/gfx/render_instances.c src/gfx/render_tints.c
-        src/gfx/render_parts.c src/gfx/render_faces.c)
-else()
-    target_compile_definitions(nn3d PUBLIC NN3D_NO_INSTANCES)
-    target_compile_definitions(nn3d_core PRIVATE NN3D_NO_INSTANCES)
 endif()
 target_compile_options(nn3d PRIVATE ${NN3D_WARNINGS})
 target_link_libraries(nn3d PUBLIC nn3d_core nn3d_platform_deps)

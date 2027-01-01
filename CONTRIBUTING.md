@@ -74,7 +74,3 @@ The [README](README.md#build-and-test) has the build commands.
 The [main ruleset](.github/rulesets/main.json) requires one approving review and dismisses
 approvals when the diff changes. It also blocks force pushes and deletion. It has no bypass
 actors. CI still runs on pull requests.
-
-GitHub only enforces the ruleset once it is installed in repository settings. To install it
-for the first time, go to **Settings → Rules → Rulesets → New ruleset → Import a ruleset**
-and select the JSON file. Verify that enforcement is active and that the target is `main`.

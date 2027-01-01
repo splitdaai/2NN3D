@@ -1,5 +1,6 @@
 // Only the test bundle can load this provider. Signing stays in the test process.
 import { Fragment, useState, useLayoutEffect } from 'react';
+import { sendTransfer } from '../orders.js';
 
 export function Provider({ children }) {
   const [key, setKey] = useState(0);
@@ -36,6 +37,10 @@ export function useWallet() {
       if (window.delayConnect) await new Promise(resolve => { window.finishConnect = resolve; });
       setAccount(window.testAccount);
       return window.testAccount;
+    },
+    transfer(order) {
+      if (!navigator.userActivation.isActive) throw new Error('Missing gesture');
+      return sendTransfer({ request: window.testTransfer }, order);
     },
     async signMessage({ message }) {
       if (window.rejectSign) throw Object.assign(new Error(), { code: 4001 });

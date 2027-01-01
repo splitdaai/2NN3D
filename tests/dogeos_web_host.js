@@ -26,12 +26,15 @@ addToLibrary({
       !next.connected(address, 4294967297) && !next.connected(address, 0) &&
       !next.connected('0x' + 'a'.repeat(39) + '\0', 1) && next.connected(address, 1) &&
       !next.signedIn('a'.repeat(65)) && !next.signedIn('x\0y') &&
-      next.signedIn('player_7') && !next.finish('cancelled');
+      !next.item('before') && next.signedIn('player_7') && !next.finish('cancelled') &&
+      !host.old.item('stale') && !next.item('a'.repeat(33)) && !next.item('x\0y') &&
+      next.item('') && next.item('item_1');
     host.old = next;
     return Number(valid);
   },
   test_reuse() {
     const host = Module.dogeos;
-    return Number(!host.oldBegin() && !host.old.finish('logout') && host.begin() !== null);
+    return Number(!host.oldBegin() && !host.old.finish('logout') && !host.old.item('late') &&
+                  host.begin() !== null);
   }
 });

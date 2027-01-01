@@ -109,7 +109,7 @@ static bool flight_advance(flight_rewind_t *run, flight_command_t axes, bool rep
 {
     assert(run && run->gates);
     vec3_t start = run->pilot.state.motion.position;
-    if (!spaceship_replay(&run->pilot, axes, run->gates, STEP_S))
+    if (spaceship_replay(&run->pilot, axes, run->gates, STEP_S) != PILOT_OK)
         return false;
     vec3_t velocity = vec_scale(vec_sub(run->pilot.state.motion.position, start), STEP_HZ);
     if (scene_snapshot(&run->scene) != SCENE_OK ||

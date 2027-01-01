@@ -215,6 +215,9 @@ static void test_gltf_bad_material(cgltf_data *data, size_t bytes);
 /* Reject unsupported texture layers only when required by the borrowed document. */
 static void test_gltf_layer_maps(cgltf_data *data, size_t bytes);
 
+/* Check the base material fallback for optional maps in the borrowed document. */
+static void test_gltf_optional_layers(const cgltf_data *data, size_t bytes, const char *label);
+
 /* Exercise packed occlusion alongside a distinct base-color texture. */
 static void test_gltf_occlusion(cgltf_data *data, size_t bytes);
 
@@ -681,24 +684,46 @@ static void test_gltf_layer_maps(cgltf_data *data, size_t bytes)
     cgltf_material original = *material;
     cgltf_data copy = *data;
     char *required[] = {GLTF_CLEARCOAT, GLTF_TRANSMISSION};
-    material->clearcoat.clearcoat_factor = 1;
-    material->clearcoat.clearcoat_texture = material->normal_texture;
-    material->transmission.transmission_factor = 1;
-    material->transmission.transmission_texture = material->normal_texture;
+    const cgltf_texture_view map = material->normal_texture;
+    if (!test_check(map.texture != NULL, "source texture for layer maps"))
+        return;
+    const struct {
+        cgltf_clearcoat coat;
+        const char *label;
+    } cases[] = {
+        {{.clearcoat_texture = map}, "optional clearcoat weight map disables coat"},
+        {{.clearcoat_roughness_texture = map}, "optional clearcoat roughness map disables coat"},
+        {{.clearcoat_normal_texture = map}, "optional clearcoat normal map disables coat"}
+    };
     copy.extensions_required = required;
     copy.extensions_required_count = 1;
-    test_gltf_mesh_budget(&copy, bytes, GLTF_ERR_UNSUPPORTED);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        material->clearcoat = cases[i].coat;
+        material->clearcoat.clearcoat_factor = 1;
+        test_gltf_mesh_budget(&copy, bytes, GLTF_ERR_UNSUPPORTED);
+        test_gltf_optional_layers(data, bytes, cases[i].label);
+    }
+    material->clearcoat = original.clearcoat;
+    material->transmission.transmission_factor = 1;
+    material->transmission.transmission_texture = map;
     copy.extensions_required = required + 1;
     test_gltf_mesh_budget(&copy, bytes, GLTF_ERR_UNSUPPORTED);
-    gltf_asset_t *asset = calloc(1, sizeof(*asset));
-    if (test_check(asset != NULL, "allocate textured layer test asset")) {
-        gltf_status_t status = gltf_read_meshes(asset, data, bytes);
-        const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
-        test_check(status == GLTF_OK && mesh && mesh->material.clearcoat == 0 &&
-                   mesh->material.transmission == 0, "optional mapped layers use base material");
-        gltf_asset_destroy(asset);
-    }
+    test_gltf_optional_layers(data, bytes, "optional transmission map disables transmission");
+    material->clearcoat = (cgltf_clearcoat){.clearcoat_factor = 1, .clearcoat_texture = map};
+    test_gltf_optional_layers(data, bytes, "optional mapped layers use base material");
     *material = original;
+}
+
+static void test_gltf_optional_layers(const cgltf_data *data, size_t bytes, const char *label)
+{
+    gltf_asset_t *asset = calloc(1, sizeof(*asset));
+    if (!test_check(asset != NULL, "allocate textured layer test asset"))
+        return;
+    gltf_status_t status = gltf_read_meshes(asset, data, bytes);
+    const gltf_mesh_t *mesh = gltf_asset_mesh(asset, 0);
+    test_check(status == GLTF_OK && mesh && mesh->material.clearcoat == 0 &&
+               mesh->material.transmission == 0, label);
+    gltf_asset_destroy(asset);
 }
 
 static void test_gltf_occlusion(cgltf_data *data, size_t bytes)

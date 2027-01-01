@@ -10,7 +10,11 @@ function(nn3d_add_fuzzer loader)
     target_link_options(${target} PRIVATE -fsanitize=fuzzer,address,undefined)
 
     set(scratch "${CMAKE_CURRENT_BINARY_DIR}/corpus/${loader}")
-    set(seeds "${CMAKE_CURRENT_SOURCE_DIR}/corpus/${loader}")
+    if(loader STREQUAL "ktx")
+        set(seeds "${CMAKE_CURRENT_BINARY_DIR}/seeds/ktx")
+    else()
+        set(seeds "${CMAKE_CURRENT_SOURCE_DIR}/corpus/${loader}")
+    endif()
     add_custom_target("smoke_${target}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${scratch}"
         COMMAND ${target} -max_total_time=30 "${scratch}" "${seeds}"
@@ -27,6 +31,11 @@ nn3d_add_fuzzer(gltf)
 nn3d_add_fuzzer(world)
 
 nn3d_add_fuzzer(asset_pack)
+
+# Keep a single copy of each known-good KTX2 fixture in the source tree.
+configure_file(../gpu/assets/rows.ktx2 seeds/ktx/rows.ktx2 COPYONLY)
+configure_file(../gpu/assets/plain.ktx2 seeds/ktx/plain.ktx2 COPYONLY)
+nn3d_add_fuzzer(ktx)
 
 foreach(parser IN ITEMS ws_handshake ws_frame)
     nn3d_add_fuzzer(${parser})

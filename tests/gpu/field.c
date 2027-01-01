@@ -62,6 +62,16 @@ static bool gpu_field_scatter(gpu_field_t *field, const terrain_t *terrain);
 /* Two disjoint visible ranges must not submit the instances between them. */
 static bool gpu_field_spans(game_t *game, render_pass_t pass);
 
+/* Fill all slots, then submit different spans on later frames until a slot is reused. */
+static gpu_status_t gpu_field_rotation(game_t *game, gpu_field_t *field);
+
+/* Report rotations only after checking both upload paths against the same reference. */
+static bool gpu_field_uploads(game_t *game, render_pass_t pass, render_batch_t split,
+                              uint64_t *out_rotations);
+
+/* Simulate unsupported sync before the first allocation. Restore the pool on return. */
+static bool gpu_field_disabled(game_t *game, const render_pass_t *pass);
+
 /* A zero cutoff keeps every texel, including fully transparent ones, like opaque. */
 static bool gpu_field_solid(game_t *game, render_pass_t pass);
 
@@ -81,16 +91,6 @@ static bool gpu_field_bounds(render_resident_t *resident, const instance_t *item
 
 /* Refuse ambiguous or out-of-bounds sources before submitting any draws. */
 static bool gpu_field_mismatch(game_t *game, render_pass_t pass, render_resident_t *resident);
-
-/* Fill all slots, then submit different spans on later frames until a slot is reused. */
-static gpu_status_t gpu_field_rotation(game_t *game, gpu_field_t *field);
-
-/* Report rotations only after checking both upload paths against the same reference. */
-static bool gpu_field_uploads(game_t *game, render_pass_t pass, render_batch_t split,
-                              uint64_t *out_rotations);
-
-/* Simulate unsupported sync before the first allocation. Restore the pool on return. */
-static bool gpu_field_disabled(game_t *game, const render_pass_t *pass);
 
 /* A fully rejected batch must have the same state cost and image as no batch. */
 static bool gpu_field_empty(game_t *game, render_pass_t pass);
@@ -133,7 +133,9 @@ gpu_status_t gpu_check_field(game_t *game)
         return status;
     if (scene_set_visible(&field->scene, field->ground, false) != SCENE_OK)
         return GPU_ERR_SCENE;
-    if (!gpu_field_shadow(game, field->pass) || !gpu_field_solid(game, field->pass))
+    if (!gpu_field_shadow(game, field->pass))
+        return GPU_ERR_PICTURE;
+    if (!gpu_field_solid(game, field->pass))
         return GPU_ERR_PICTURE;
     bool resident = gpu_field_resident(game, field, field->pass);
     printf("%s resident grass, streamed edits and disjoint ranges\n", resident ? "PASS" : "FAIL");
@@ -322,6 +324,78 @@ static bool gpu_field_spans(game_t *game, render_pass_t pass)
            stats->draw_calls == 2 + split.cell_count + GPU_OUTPUT_DRAWS;
 }
 
+static gpu_status_t gpu_field_rotation(game_t *game, gpu_field_t *field)
+{
+    assert(game && field && !game->field_done);
+    render_batch_t split = field->batch;
+    instance_cell_t cells[RENDER_UPLOAD_SLOTS + 1] = {0};
+    size_t shift = field->frames ? 1 : 0;
+    split.cells = cells;
+    split.cell_count = RENDER_UPLOAD_SLOTS + 1 - shift;
+    for (size_t i = 0; i < split.cell_count; ++i)
+        cells[i] = field->cells[2 * i + shift];
+    uint64_t rotations = 0;
+    if (!gpu_field_uploads(game, field->pass, split, &rotations) || !render_device_is_ok())
+        return GPU_ERR_PICTURE;
+    field->frames++;
+    /* WebGL may first signal a fence after returning to the browser event loop. */
+    if (field->frames > 1 && rotations) {
+        game->field_done = true;
+        printf("PASS grass reused %" PRIu64 " upload slots on frame %zu\n", rotations,
+               field->frames);
+        return GPU_OK;
+    }
+    if (field->frames < FIELD_REUSE_LIMIT)
+        return GPU_OK;
+    fprintf(stderr, "FAIL no upload slot reused in %zu grass frames\n", field->frames);
+    return GPU_ERR_RUN;
+}
+
+static bool gpu_field_uploads(game_t *game, render_pass_t pass, render_batch_t split,
+                              uint64_t *out_rotations)
+{
+    assert(game && split.cells && !split.rotate_uploads && out_rotations);
+    pass.batches = &split;
+    if (!gpu_field_frame(game, &pass, &game->baseline))
+        return false;
+    perf_render_t before = game->renderer.stats;
+    split.rotate_uploads = true;
+    if (split.cell_count > RENDER_UPLOAD_SLOTS && !gpu_field_disabled(game, &pass))
+        return false;
+    if (!gpu_field_frame(game, &pass, &game->candidate))
+        return false;
+    perf_render_t after = game->renderer.stats;
+    if (split.cell_count > RENDER_UPLOAD_SLOTS &&
+        (after.stream_rotations != RENDER_UPLOAD_SLOTS || after.stream_fallbacks != 1))
+        return false;
+    if (before.stream_rotations || before.stream_fallbacks ||
+        before.stream_bytes != after.stream_bytes || before.draw_calls != after.draw_calls ||
+        after.stream_rotations + after.stream_fallbacks != split.cell_count ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
+        return false;
+    /* An ordinary draw must restore both attributes after the last rotated span. */
+    split.rotate_uploads = false;
+    if (!gpu_field_frame(game, &pass, &game->candidate) ||
+        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
+        return false;
+    *out_rotations = after.stream_rotations;
+    return true;
+}
+
+static bool gpu_field_disabled(game_t *game, const render_pass_t *pass)
+{
+    assert(game && pass && pass->batches && pass->batches->rotate_uploads);
+    render_upload_pool_t *pool = &game->renderer.instances.uploads;
+    bool disabled = pool->disabled;
+    pool->disabled = true;
+    bool drawn = gpu_field_frame(game, pass, &game->candidate);
+    pool->disabled = disabled;
+    const perf_render_t *stats = &game->renderer.stats;
+    return drawn && !stats->stream_rotations &&
+           stats->stream_fallbacks == pass->batches->cell_count &&
+           !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
+}
+
 static bool gpu_field_solid(game_t *game, render_pass_t pass)
 {
     assert(game && pass.batches);
@@ -469,78 +543,6 @@ static bool gpu_field_mismatch(game_t *game, render_pass_t pass, render_resident
     render_status_t wrong_mesh = render_draw(&game->renderer, &pass);
     return ambiguous == RENDER_ERR_ARG && oversized == RENDER_ERR_ARG &&
            wrong_mesh == RENDER_ERR_ARG;
-}
-
-static gpu_status_t gpu_field_rotation(game_t *game, gpu_field_t *field)
-{
-    assert(game && field && !game->field_done);
-    render_batch_t split = field->batch;
-    instance_cell_t cells[RENDER_UPLOAD_SLOTS + 1] = {0};
-    size_t shift = field->frames ? 1 : 0;
-    split.cells = cells;
-    split.cell_count = RENDER_UPLOAD_SLOTS + 1 - shift;
-    for (size_t i = 0; i < split.cell_count; ++i)
-        cells[i] = field->cells[2 * i + shift];
-    uint64_t rotations = 0;
-    if (!gpu_field_uploads(game, field->pass, split, &rotations) || !render_device_is_ok())
-        return GPU_ERR_PICTURE;
-    field->frames++;
-    /* WebGL may first signal a fence after returning to the browser event loop. */
-    if (field->frames > 1 && rotations) {
-        game->field_done = true;
-        printf("PASS grass reused %" PRIu64 " upload slots on frame %zu\n", rotations,
-               field->frames);
-        return GPU_OK;
-    }
-    if (field->frames < FIELD_REUSE_LIMIT)
-        return GPU_OK;
-    fprintf(stderr, "FAIL no upload slot reused in %zu grass frames\n", field->frames);
-    return GPU_ERR_RUN;
-}
-
-static bool gpu_field_uploads(game_t *game, render_pass_t pass, render_batch_t split,
-                              uint64_t *out_rotations)
-{
-    assert(game && split.cells && !split.rotate_uploads && out_rotations);
-    pass.batches = &split;
-    if (!gpu_field_frame(game, &pass, &game->baseline))
-        return false;
-    perf_render_t before = game->renderer.stats;
-    split.rotate_uploads = true;
-    if (split.cell_count > RENDER_UPLOAD_SLOTS && !gpu_field_disabled(game, &pass))
-        return false;
-    if (!gpu_field_frame(game, &pass, &game->candidate))
-        return false;
-    perf_render_t after = game->renderer.stats;
-    if (split.cell_count > RENDER_UPLOAD_SLOTS &&
-        (after.stream_rotations != RENDER_UPLOAD_SLOTS || after.stream_fallbacks != 1))
-        return false;
-    if (before.stream_rotations || before.stream_fallbacks ||
-        before.stream_bytes != after.stream_bytes || before.draw_calls != after.draw_calls ||
-        after.stream_rotations + after.stream_fallbacks != split.cell_count ||
-        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
-        return false;
-    /* An ordinary draw must restore all three attributes after the last rotated span. */
-    split.rotate_uploads = false;
-    if (!gpu_field_frame(game, &pass, &game->candidate) ||
-        memcmp(&game->baseline, &game->candidate, sizeof(game->baseline)) != 0)
-        return false;
-    *out_rotations = after.stream_rotations;
-    return true;
-}
-
-static bool gpu_field_disabled(game_t *game, const render_pass_t *pass)
-{
-    assert(game && pass && pass->batches && pass->batches->rotate_uploads);
-    render_upload_pool_t *pool = &game->renderer.instances.uploads;
-    bool disabled = pool->disabled;
-    pool->disabled = true;
-    bool drawn = gpu_field_frame(game, pass, &game->candidate);
-    pool->disabled = disabled;
-    const perf_render_t *stats = &game->renderer.stats;
-    return drawn && !stats->stream_rotations &&
-           stats->stream_fallbacks == pass->batches->cell_count &&
-           !memcmp(&game->baseline, &game->candidate, sizeof(game->baseline));
 }
 
 static bool gpu_field_empty(game_t *game, render_pass_t pass)

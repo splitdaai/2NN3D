@@ -12,9 +12,8 @@ typedef enum {
     SELFTEST_ERR_FILE = -5
 } selftest_status_t;
 
-/* Drives a started rover with scripted input and checks the result:
- * forward moves along -Z with the chase camera behind, the classic rover
- * strafes along +X or the truck rolls, turns and brakes. Both push the crate. A drawn frame
+/* Checks forward travel with the chase camera behind the truck, pushing
+ * the crate, steering, wheel rotation and braking. A drawn frame
  * shows sky above ground, and a few real presented frames run cleanly. A low preset
  * compares its draw count to high. frame_path, when not NULL, receives
  * the drawn frame as a PPM.
@@ -23,6 +22,10 @@ typedef enum {
  * step or draw fails, SELFTEST_ERR_MOTION or SELFTEST_ERR_PICTURE when a
  * check fails, SELFTEST_ERR_FILE when the PPM cannot be written. */
 selftest_status_t selftest_run(rover_t *rover, const char *frame_path);
+
+/* Exercise a live two-truck session. A missing convoy gives SELFTEST_ERR_ARG.
+ * Report failed steps and draws as SELFTEST_ERR_RUN or bad motion as SELFTEST_ERR_MOTION. */
+selftest_status_t selftest_convoy(rover_t *rover);
 
 /* Drive two quality reductions and compare the real draw counts at a fixed pose. */
 selftest_status_t selftest_adaptive_quality(rover_t *rover);

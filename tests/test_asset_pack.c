@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../src/mesh_stream_internal.h"
+#include "../src/core/mesh_stream_internal.h"
 #include "nn3d/asset_pack.h"
 #include "nn3d/path.h"
 #include "test.h"

@@ -11,18 +11,15 @@
 #include "gl.h"
 #include "glsl.h"
 #include "nn3d/quality.h"
-#include "render_temporal.h"
 #include "render_aa.h"
+#include "render_graph.h"
 #include "render_metrics.h"
 #include "render_motion.h"
 #include "render_post.h"
+#include "render_temporal.h"
 #include "render_units.h"
 
-enum {
-    RENDER_POST_TRIANGLE_VERTICES = 3,
-    RENDER_EFFECT_OUTPUTS = RENDER_GAME_STAGES + 1, /* Include the original display. */
-    RENDER_EFFECT_SLOTS = RENDER_EFFECT_OUTPUTS + 1 /* Also allow an FXAA target. */
-};
+enum { RENDER_POST_TRIANGLE_VERTICES = 3 };
 
 /* The oversized triangle covers the viewport without an internal diagonal. */
 static const char RENDER_POST_VERTEX[] =
@@ -77,21 +74,6 @@ static const char RENDER_OUTPUT_FRAGMENT[] =
 
 _Static_assert(RENDER_TONE_ACES == 0 && RENDER_TONE_AGX == 1, "GLSL tone selectors");
 
-/* A plan names the required outputs without allocating or discarding any attachments. */
-typedef struct {
-    int32_t width_px;
-    int32_t height_px;
-    bool floating;
-} render_request_t;
-
-/* Slot zero is post_target. Subsequent slots are RGBA8 pool entries after bloom.
- * A slot can be overwritten only after the last draw sampling its current value. */
-typedef struct {
-    render_request_t outputs[RENDER_EFFECT_SLOTS];
-    size_t last_read[RENDER_EFFECT_SLOTS];
-    size_t count;
-} render_stage_pool_t;
-
 /* The source is always the preceding result unless the caller selected the original
  * display image. The destination is NULL only for the final full-size draw. */
 typedef struct {
@@ -115,29 +97,11 @@ static GLuint render_upscale_level(renderer_t *renderer, GLuint source, size_t i
 /* Select the explicit game stage or the implicit full-resolution post stage. */
 static render_stage_t render_choose_stage(const render_pass_t *pass, size_t index);
 
-/* Count the optional legacy final effect with the ordered display stages. */
-static size_t render_count_stages(const render_pass_t *pass);
-
 /* Prepare all intermediate targets before drawing into the scene. */
 static render_status_t render_prepare_targets(renderer_t *renderer, const render_pass_t *pass);
 
-/* Fill the writable tail after bloom with one request per physical game target. */
-static size_t render_collect_stages(renderer_t *renderer, render_request_t *requests,
-                                    const render_pass_t *pass);
-
-/* Number game draws from one. Record the last consumer of each logical colour. */
-static void render_stage_lifetimes(size_t *last_read, const render_pass_t *pass);
-
-/* Choose a compatible expired slot or return the append position in the borrowed plan. */
-static size_t render_find_stage_slot(const render_stage_pool_t *pool, render_request_t request,
-                                     size_t step);
-
 /* Release unused attachments from earlier chains after the new pool is complete. */
 static void render_trim_pool(renderer_t *renderer, bool display);
-
-/* Describe a scaled output, rounding each dimension up to at least one pixel. */
-static render_request_t render_plan_target(const render_pass_t *pass, uint32_t divisor,
-                                           bool floating);
 
 /* Reserve every reusable output before fitting replacements for the remaining requests. */
 static render_status_t render_fit_pool(renderer_t *renderer, const render_pass_t *pass,
@@ -382,6 +346,16 @@ void render_output_deinit(renderer_t *renderer)
     assert(renderer->target_objects == 0);
 }
 
+static void render_post_cache(render_post_t *post)
+{
+    assert(post && render_post_is_live(post));
+    assert(!post->pending.program);
+    post->scene_sampler = shader_uniform(post->shader, "u_scene");
+    post->stage_sampler = shader_uniform(post->shader, "u_stage");
+    post->resolution = shader_uniform(post->shader, "u_resolution");
+    post->time = shader_uniform(post->shader, "u_time");
+}
+
 static render_status_t render_post_prepare_scene(renderer_t *renderer, const render_pass_t *pass)
 {
     assert(renderer != NULL && pass != NULL);
@@ -406,12 +380,13 @@ static render_status_t render_post_fit(renderer_t *renderer, render_target_t *ta
                                          const render_pass_t *pass, bool floating)
 {
     assert(renderer != NULL && target != NULL && pass != NULL);
-    bool depth = (target == &renderer->scene_target && pass->temporal) ||
-                 target == &renderer->planar.snapshot;
+    bool main_view = target == &renderer->scene_target;
+    bool snapshot = target == &renderer->planar.snapshot;
+    bool depth = snapshot || (main_view && pass->temporal);
     if (target->depth_texture == depth &&
         render_is_target_match(target, render_plan_target(pass, 1, floating)))
         return RENDER_OK;
-    bool scene = target == &renderer->scene_target || target == &renderer->planar.target || depth;
+    bool scene = main_view || snapshot || target == &renderer->planar.target;
     render_target_t replacement = {.floating = floating, .depth_texture = depth};
     render_status_t status = render_post_allocate(renderer, &replacement, pass, scene);
     if (status != RENDER_OK) {
@@ -467,72 +442,11 @@ static render_status_t render_prepare_targets(renderer_t *renderer, const render
             return status;
     }
     if (game)
-        count += render_collect_stages(renderer, requests + count, pass);
+        count += render_collect_stages(renderer->stage_slots, requests + count, pass);
     status = render_fit_pool(renderer, pass, requests, count);
     if (status == RENDER_OK && pass->reuse_stage_targets)
         render_trim_pool(renderer, game || pass->fxaa);
     return status;
-}
-
-static size_t render_collect_stages(renderer_t *renderer, render_request_t *requests,
-                                    const render_pass_t *pass)
-{
-    assert(renderer && requests && pass && render_count_stages(pass));
-    assert(pass->stage_count <= RENDER_GAME_STAGES);
-    size_t last_read[RENDER_EFFECT_OUTPUTS] = {0};
-    render_stage_lifetimes(last_read, pass);
-    render_stage_pool_t pool = {.count = 1};
-    pool.outputs[0] = render_plan_target(pass, 1, false);
-    if (pass->fxaa) {
-        pool.outputs[1] = pool.outputs[0];
-        pool.count++;
-    }
-    pool.last_read[pool.count - 1] = last_read[0];
-    const render_stage_t *stages = pass->stages;
-    size_t count = render_count_stages(pass);
-    for (size_t i = 0; i + 1 < count; i++) {
-        render_request_t request = render_plan_target(pass, stages[i].divisor, false);
-        size_t slot = pass->reuse_stage_targets ?
-            render_find_stage_slot(&pool, request, i + 1) : pool.count;
-        assert(slot < RENDER_EFFECT_SLOTS);
-        if (slot == pool.count)
-            pool.count++;
-        pool.outputs[slot] = request;
-        pool.last_read[slot] = last_read[i + 1];
-        renderer->stage_slots[i] = slot;
-    }
-    size_t used = pool.count - 1;
-    memcpy(requests, pool.outputs + 1, used * sizeof(*requests));
-    return used;
-}
-
-static void render_stage_lifetimes(size_t *last_read, const render_pass_t *pass)
-{
-    assert(last_read && pass && pass->stage_count <= RENDER_GAME_STAGES);
-    const render_stage_t *stages = pass->stages;
-    last_read[0] = 1;
-    for (size_t i = 0; i < pass->stage_count; i++) {
-        size_t step = i + 1;
-        last_read[step] = step + 1;
-        if (stages[i].input == RENDER_DISPLAY)
-            last_read[0] = step;
-        if (stages[i].secondary)
-            last_read[stages[i].secondary] = step;
-    }
-}
-
-static size_t render_find_stage_slot(const render_stage_pool_t *pool, render_request_t request,
-                                     size_t step)
-{
-    assert(pool && pool->count < RENDER_EFFECT_SLOTS);
-    assert(step && !request.floating);
-    for (size_t i = 0; i < pool->count; i++) {
-        render_request_t existing = pool->outputs[i];
-        if (pool->last_read[i] < step && existing.width_px == request.width_px &&
-            existing.height_px == request.height_px)
-            return i;
-    }
-    return pool->count;
 }
 
 static void render_trim_pool(renderer_t *renderer, bool display)
@@ -554,17 +468,6 @@ static void render_collect_bloom(render_request_t *requests, size_t count,
         size_t level = i < RENDER_BLOOM_LEVELS ? i + 1 : count - i - 1;
         requests[i] = render_plan_target(pass, 1u << level, true);
     }
-}
-
-static render_request_t render_plan_target(const render_pass_t *pass, uint32_t divisor,
-                                           bool floating)
-{
-    assert(pass != NULL && divisor > 0);
-    return (render_request_t){
-        .width_px = 1 + (pass->width_px - 1) / (int32_t)divisor,
-        .height_px = 1 + (pass->height_px - 1) / (int32_t)divisor,
-        .floating = floating
-    };
 }
 
 static render_status_t render_fit_pool(renderer_t *renderer, const render_pass_t *pass,
@@ -767,7 +670,7 @@ static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
         display = renderer->pool[next].color;
     }
     GLuint previous = display;
-    GLuint outputs[RENDER_EFFECT_OUTPUTS] = {0};
+    GLuint outputs[RENDER_GAME_STAGES + 1] = {0};
     for (size_t i = 0; i < count; i++) {
         render_stage_t stage = render_choose_stage(pass, i);
         render_link_t link = {
@@ -776,6 +679,8 @@ static void render_draw_stages(renderer_t *renderer, const render_pass_t *pass,
             .source = stage.input == RENDER_DISPLAY ? display : previous,
             .target = i + 1 == count ? NULL : render_stage_target(renderer, next, i)
         };
+        assert(!link.target || (link.target->color != link.source &&
+                                link.target->color != link.secondary));
         render_draw_link(renderer, pass, link, destination);
         if (link.target != NULL) {
             previous = link.target->color;
@@ -805,12 +710,6 @@ static render_stage_t render_choose_stage(const render_pass_t *pass, size_t inde
         return stages[index];
     }
     return (render_stage_t){.program = pass->post, .input = RENDER_PREVIOUS, .divisor = 1};
-}
-
-static size_t render_count_stages(const render_pass_t *pass)
-{
-    assert(pass != NULL);
-    return pass->stage_count + (pass->post != NULL);
 }
 
 void render_post_draw_triangle(renderer_t *renderer, const render_post_t *post,
@@ -937,14 +836,4 @@ static render_status_t render_history_fit(renderer_t *renderer, const render_pas
         status = render_post_fit(renderer, target, pass, floating);
     }
     return status;
-}
-
-static void render_post_cache(render_post_t *post)
-{
-    assert(post && render_post_is_live(post));
-    assert(!post->pending.program);
-    post->scene_sampler = shader_uniform(post->shader, "u_scene");
-    post->stage_sampler = shader_uniform(post->shader, "u_stage");
-    post->resolution = shader_uniform(post->shader, "u_resolution");
-    post->time = shader_uniform(post->shader, "u_time");
 }

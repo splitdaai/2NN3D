@@ -6,7 +6,7 @@ same relative filenames in both. Each directory needs its own generated JavaScri
 WebAssembly, preloaded data and external textures. Reducing the Lite mesh and texture
 sizes before packaging avoids allocating the full assets at startup.
 
-Copy [web_build.mjs](web_build.mjs) beside the page. This example uses a classic
+Copy [web_build.mjs](../src/platform/web_build.mjs) beside the page. This example uses a classic
 Emscripten script with a global `Module`, a 2 GiB device memory threshold and a
 canvas with the id `canvas`. Replace the static game script tag. Avoid preloading
 files from either build in the HTML.

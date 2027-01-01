@@ -1,3 +1,5 @@
+# Core engine
+
 The headless half of the engine covers math, scene, physics, terrain, camera, controller,
 input state, timestep, paths, OBJ parsing and glTF 2.0 import. It uses libm, stb_image
 for image decoding and cgltf for parsing `.gltf` and `.glb` files.

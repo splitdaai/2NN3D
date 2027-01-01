@@ -11,6 +11,7 @@
 enum {
     TEMPORAL_PHASES = 4,
     SUPERSAMPLE_PHASES = 16,
+    STILL_HISTORY = 4 * SUPERSAMPLE_PHASES,
     TEMPORAL_Z = 2,
     TEMPORAL_W = 3,
     TEMPORAL_XX = 0,
@@ -49,15 +50,24 @@ static const char TEMPORAL_FRAGMENT[] =
     "#endif\n"
     "uniform mat4 u_transform;\n"
     "uniform vec4 u_clip;\n"
-    /* Negative discards history, zero selects the ordinary filter and positive
-     * values supply its replacement weight at stationary pixels. */
-    "uniform float u_reuse;\n"
+    /* X is negative on reset, zero for ordinary filtering, positive for supersampling.
+     * Y marks a verified still view where uncovered samples can contribute. */
+    "uniform vec2 u_reuse;\n"
     "out vec4 f_color;\n"
     "float encode_depth(float z) { return 0.5 + log2(z) / 32.0; }\n"
     "void main() {\n"
     "    vec3 current = texture(u_scene, v_uv).rgb;\n"
     "    float depth = texture(u_depth, v_uv).r;\n"
     "    f_color = vec4(current, 0.0);\n"
+    /* A subpixel silhouette can miss the entire neighbourhood. For verified still
+     * draws, integrate the sky contribution even on a phase with no depth. */
+    "    bool silhouette = false;\n"
+    "    if (u_reuse.y > 0.0) {\n"
+    "        vec4 prior = texelFetch(u_past, ivec2(gl_FragCoord.xy), 0);\n"
+    "        silhouette = depth >= 1.0 || prior.a == 0.0;\n"
+    "        if (silhouette) f_color.rgb = mix(current, prior.rgb, u_reuse.x);\n"
+    "        if (depth >= 1.0) return;\n"
+    "    }\n"
     "    vec2 step_uv = 1.0 / vec2(textureSize(u_depth, 0));\n"
     "    if (depth >= 1.0) {\n"
     "        vec2 x = vec2(step_uv.x, 0.0), y = vec2(0.0, step_uv.y);\n"
@@ -70,7 +80,7 @@ static const char TEMPORAL_FRAGMENT[] =
     "    float code = encode_depth(z);\n"
     "    if (!(code > 0.0 && code < 1.0)) return;\n"
     "    f_color.a = code;\n"
-    "    if (u_reuse < 0.0) return;\n"
+    "    if (u_reuse.x < 0.0 || silhouette) return;\n"
     "    vec2 uv;\n"
     "    float expected;\n"
     "#ifdef OBJECT_MOTION\n"
@@ -103,9 +113,9 @@ static const char TEMPORAL_FRAGMENT[] =
     "    vec3 bounded = clamp(past, lo, hi);\n"
     "    float delta = length(current - bounded) / (1.0 + length(current));\n"
     "    float weight = 0.75 - 0.375 * smoothstep(0.15, 0.7, delta);\n"
-    "    if (u_reuse > 0.0) {\n"
+    "    if (u_reuse.x > 0.0) {\n"
     "        float travel = length((uv - v_uv) * vec2(size));\n"
-    "        weight = mix(u_reuse, weight, smoothstep(0.0, 0.75, travel));\n"
+    "        weight = mix(u_reuse.x, weight, smoothstep(0.0, 0.75, travel));\n"
     "    }\n"
     "    f_color.rgb = mix(current, bounded, weight);\n"
     "}\n";
@@ -118,6 +128,12 @@ static render_status_t render_temporal_link(render_post_t *resolve,
 /* Bind a temporal input or detach it after sampling, without retaining a scene target. */
 static void render_temporal_texture(renderer_t *renderer, int32_t sampler, GLint unit,
                                      GLuint texture);
+
+/* Record the unjittered camera for this motion pass. All inputs are borrowed. */
+static void render_temporal_camera(render_temporal_t *state, mat4_t current, const float *offset);
+
+/* Warm up the required still view after every move. Return its history weight. */
+static float render_temporal_still_weight(render_motion_t *motion);
 
 /* Advance the borrowed view's capped history count to compute its stationary blend. */
 static float render_temporal_weight(render_temporal_t *state);
@@ -166,13 +182,10 @@ mat4_t render_temporal_project(renderer_t *renderer, const render_pass_t *pass, 
         state->phase = 0;
     const float *offset = state->supersample ? SUPERSAMPLE_OFFSETS[state->phase]
                                              : TEMPORAL_OFFSETS[state->phase];
-    if (pass->motion_vectors) {
-        render_motion_t *motion = state->motion;
-        motion->previous = state->previous;
-        motion->offset_x = offset[0] * 0.5f / (float)scene->width_px;
-        motion->offset_y = offset[1] * 0.5f / (float)scene->height_px;
-    }
-    state->previous = mat_mul(projection, view);
+    mat4_t current = mat_mul(projection, view);
+    if (pass->motion_vectors)
+        render_temporal_camera(state, current, offset);
+    state->previous = current;
     state->projection = projection;
     if (!state->used)
         return projection;
@@ -201,7 +214,11 @@ uint32_t render_temporal_draw(renderer_t *renderer, uint32_t source)
     if (vectors)
         render_temporal_texture(renderer, inputs->velocity, RENDER_UNIT_PACKED,
                                 motion->target.color);
-    glUniform1f(inputs->reuse, render_temporal_weight(state));
+    float weight = render_temporal_weight(state);
+    bool still = motion && motion->still;
+    if (still)
+        weight = render_temporal_still_weight(state->motion);
+    glUniform2f(inputs->reuse, weight, still ? 1 : 0);
     const float *m = state->projection.m;
     glUniform4f(inputs->clip, m[TEMPORAL_XX], m[TEMPORAL_YY], m[TEMPORAL_ZZ], m[TEMPORAL_WZ]);
     glUniformMatrix4fv(inputs->transform, 1, GL_FALSE, state->reproject.m);
@@ -244,6 +261,31 @@ static void render_temporal_texture(renderer_t *renderer, int32_t sampler, GLint
     render_bind_texture(renderer, GL_TEXTURE_2D, texture);
     if (texture)
         glUniform1i(sampler, unit);
+}
+
+static void render_temporal_camera(render_temporal_t *state, mat4_t current, const float *offset)
+{
+    assert(state && state->motion && offset);
+    assert(state->width_px > 0 && state->height_px > 0);
+    render_motion_t *motion = state->motion;
+    motion->still = state->used && state->supersample &&
+                    !memcmp(current.m, state->previous.m, sizeof(current.m));
+    motion->previous = state->previous;
+    motion->offset_x = offset[0] * 0.5f / (float)state->width_px;
+    motion->offset_y = offset[1] * 0.5f / (float)state->height_px;
+}
+
+static float render_temporal_still_weight(render_motion_t *motion)
+{
+    assert(motion && motion->still);
+    assert(motion->still_frames <= SUPERSAMPLE_PHASES);
+    /* Settle over one cycle, then reduce the ripple from periodic single hits.
+     * Keep admitting fresh colour so a lighting change cannot freeze the image. */
+    if (motion->still_frames < SUPERSAMPLE_PHASES) {
+        ++motion->still_frames;
+        return 1.0f - 1.0f / (float)(motion->still_frames + 1);
+    }
+    return 1.0f - 1.0f / (float)STILL_HISTORY;
 }
 
 static float render_temporal_weight(render_temporal_t *state)

@@ -1,3 +1,5 @@
+/* Configure the tail cloth response to airflow at the hull mount. */
+
 #include "wind.h"
 
 const windsock_cfg_t SHIP_CLOTH = {

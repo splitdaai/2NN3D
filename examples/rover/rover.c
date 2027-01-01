@@ -588,6 +588,7 @@ static render_pass_t rover_prepare_pass(const rover_t *rover, bool colliders)
         .env = demo_env(&rover->demo),
         .post = render_post_is_live(&rover->grayscale) ? &rover->grayscale : NULL,
         .force_rgba8 = demo_preset(rover->demo.output).force_rgba8,
+        .measure_gpu = rover->warm_limit_ns && !rover->pause.open,
         .draw_colliders = colliders
     };
 }
@@ -714,7 +715,6 @@ static rover_status_t rover_draw_scene(rover_t *rover, render_pass_t *pass)
         pass->env.shadow.cache_regions = true;
     }
 #endif
-    pass->measure_gpu = rover->warm_limit_ns && !rover->pause.open;
     render_status_t status = render_draw_adaptive(&rover->renderer, pass, &rover->quality,
                                                   rover->pause.open);
     if (status != RENDER_OK)
@@ -830,8 +830,7 @@ static mesh_stream_frame_t rover_step_pages(rover_t *rover, const render_pass_t 
 {
     assert(rover && rover->pages && pass);
     mesh_lookahead_t motion = {.horizon_s = ROVER_LOOKAHEAD_S, .upload_bytes = ROVER_PAGE_BYTES};
-    if (rover->predict_lod && !rover->lookahead && !rover->pause.open &&
-        demo_is_chasing(&rover->demo) &&
+    if (rover->predict_lod && !rover->pause.open && demo_is_chasing(&rover->demo) &&
         physics_velocity(&rover->physics, &motion.velocity_mps, rover->demo.player.body) ==
             PHYSICS_OK)
         return mesh_stream_step_ahead(rover->pages, &rover->renderer, pass, motion);
@@ -1293,7 +1292,7 @@ static rover_status_t rover_boot_demo(rover_t *rover, rover_options_t options)
         .control = &rover->control,
         .input = &rover->input,
         .meshlets = options.meshlets,
-        .truck = options.truck,
+        .multiplayer = options.multiplayer,
         .grain = options.grain,
         .asset_root = assets,
         .camera_motion = options.camera_motion

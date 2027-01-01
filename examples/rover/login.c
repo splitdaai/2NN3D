@@ -33,6 +33,13 @@ static const char *const LOGIN_NOTICES[] = {
     [DOGEOS_SIGNED_OUT] = "SIGNED OUT"
 };
 
+#ifdef NN3D_ROVER_MATCH
+static const char *const LOGIN_PHASES[] = {
+    [DOGEOS_MATCH_IDLE] = "SIGNED IN", [DOGEOS_MATCH_CONNECTING] = "JOINING MATCH",
+    [DOGEOS_MATCH_JOINED] = "MATCH JOINED", [DOGEOS_MATCH_REFUSED] = "JOIN FAILED"
+};
+#endif
+
 _Static_assert((int)DEMO_ACTION_COUNT <= (int)INPUT_MAX_ACTIONS, "Input action capacity");
 
 /* Format a live host's public state and current controls. */
@@ -218,12 +225,9 @@ static rover_status_t login_live_prompt(char *out, size_t capacity, const rover_
     assert(out && capacity && login && map);
     dogeos_event_t state = {0};
     dogeos_current(&login->online, &state);
+    const char *badge = dogeos_has_item(&login->online, "trail-badge") ? "   TRAIL BADGE" : "";
 #ifdef NN3D_ROVER_MATCH
-    static const char *const phases[] = {
-        [DOGEOS_MATCH_IDLE] = "SIGNED IN", [DOGEOS_MATCH_CONNECTING] = "JOINING MATCH",
-        [DOGEOS_MATCH_JOINED] = "MATCH JOINED", [DOGEOS_MATCH_REFUSED] = "JOIN FAILED"
-    };
-    const char *signed_in = phases[login->phase];
+    const char *signed_in = LOGIN_PHASES[login->phase];
 #else
     const char *signed_in = "SIGNED IN";
 #endif
@@ -235,7 +239,7 @@ static rover_status_t login_live_prompt(char *out, size_t capacity, const rover_
         const char *notice = login->notice ? login->notice : "DOGEOS";
         bytes = snprintf(out, capacity, "%s   %s SIGN IN", notice, advance);
     } else if (state.kind == DOGEOS_SIGNED_IN) {
-        bytes = snprintf(out, capacity, "%s   %s LOG OUT", signed_in, advance);
+        bytes = snprintf(out, capacity, "%s%s   %s LOG OUT", signed_in, badge, advance);
     } else {
         const char *code = state.kind == DOGEOS_PAIRING ? state.text : "WAITING";
         bytes = snprintf(out, capacity, "DOGEOS   %s   %s CANCEL", code, cancel);
@@ -248,7 +252,7 @@ static rover_status_t login_live_prompt(char *out, size_t capacity, const rover_
     out[0] = '\0';
     if (!label)
         return ROVER_OK;
-    int bytes = snprintf(out, capacity, "DOGEOS   %s", label);
+    int bytes = snprintf(out, capacity, "DOGEOS   %s%s", label, badge);
 #endif
     return bytes >= 0 && (size_t)bytes < capacity ? ROVER_OK : ROVER_ERR_DRAW;
 }
